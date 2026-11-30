@@ -754,29 +754,47 @@ class TestStreamingProjection:
         assert usage_seen["total_tokens"] == 7
 
     @pytest.mark.asyncio
-    async def test_stream_http_error_yields_error_chunk(self):
+    async def test_a_stream_llama_server_refuses_is_returned_as_its_error(self):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(400, json={"error": {"message": "boom"}})
 
         infer = _infer_with_client(handler)
         result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
-        chunks = [chunk async for chunk in result]
-        assert any("boom" in c for c in chunks)
-        # An SSE stream always terminates with [DONE], even on an in-band error,
-        # so clients waiting for it (rather than connection close) don't hang.
-        assert chunks[-1] == "data: [DONE]\n\n"
+
+        assert isinstance(result, ErrorResponse)
+        assert result._http_status == 400
+        assert result.error.message == "boom"
 
     @pytest.mark.asyncio
-    async def test_stream_transport_error_yields_error_chunk(self):
-        # Simulates a dropped connection / crashed subprocess mid-stream: httpx
-        # raises TransportError rather than handing back a Response at all.
+    async def test_a_stream_llama_server_cannot_be_reached_for_is_a_502(self):
         def handler(request: httpx.Request) -> httpx.Response:
-            raise httpx.ReadError("connection reset")
+            raise httpx.ConnectError("connection refused")
+
+        infer = _infer_with_client(handler)
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+
+        assert isinstance(result, ErrorResponse)
+        assert result._http_status == 502
+        assert "connection refused" in result.error.message
+
+    @pytest.mark.asyncio
+    async def test_a_stream_that_fails_after_it_started_ends_with_an_error_chunk(self):
+        class _DropsAfterOneChunk(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}\n\n'
+                raise httpx.ReadError("connection reset")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_DropsAfterOneChunk(), headers={"content-type": "text/event-stream"})
 
         infer = _infer_with_client(handler)
         result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
         chunks = [chunk async for chunk in result]
+
+        assert "Hel" in chunks[0]
         assert any("connection reset" in c for c in chunks)
+        # An SSE stream always terminates with [DONE], even on an in-band error,
+        # so clients waiting for it (rather than connection close) don't hang.
         assert chunks[-1] == "data: [DONE]\n\n"
 
     @pytest.mark.asyncio
@@ -1151,24 +1169,32 @@ class TestResponsesProjection:
         assert "inline mid-stream error detail" not in events[-1]["response"]["error"]["message"]
 
     @pytest.mark.asyncio
-    async def test_stream_disconnect_ends_without_hanging(self):
+    async def test_a_stream_llama_server_refuses_is_returned_as_its_error(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json={"error": {"code": 400, "message": "reasoning_effort not supported"}})
+
+        infer = _infer_with_client(handler)
+        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
+
+        assert isinstance(result, ErrorResponse)
+        assert result._http_status == 400
+        assert result.error.message == "reasoning_effort not supported"
+
+    @pytest.mark.asyncio
+    async def test_a_client_leaving_before_llama_server_answers_ends_without_hanging(self):
         async def handler(request: httpx.Request) -> httpx.Response:
             await asyncio.sleep(10)
             return httpx.Response(200, content=b"data: [DONE]\n\n")  # pragma: no cover - never reached
 
         infer = _infer_with_client(handler)
         with patch.object(BaseInfer, "_poll_disconnected_ids", staticmethod(_poll_disconnected_via_fakes)):
-            result = await infer.create_response(
-                _responses_request(stream=True), _DisconnectingRawRequest(disconnect_after=0.05)
+            result = await asyncio.wait_for(
+                infer.create_response(_responses_request(stream=True), _DisconnectingRawRequest(disconnect_after=0.05)),
+                timeout=5,
             )
 
-            # translator.start()'s two events are synchronous and yield immediately;
-            # the disconnect bites once the generator blocks on the (never-answered) HTTP call.
-            events = [chunk async for chunk in result]
-        types = [e["type"] for e in events]
-        assert "response.created" in types
-        assert "response.completed" not in types
-        assert "response.failed" not in types
+        assert isinstance(result, ErrorResponse)
+        assert "disconnect" in result.error.message.lower()
 
 
 class TestTimeToFirstToken:

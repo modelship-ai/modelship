@@ -733,6 +733,14 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         prepared: _VllmPrepared,
         raw_request: RawRequestProxy,
     ) -> AsyncGenerator[str, None]:
+        return self._stream_chat_completion(request, prepared, raw_request)
+
+    async def _stream_chat_completion(
+        self,
+        request: ChatCompletionRequest,
+        prepared: _VllmPrepared,
+        raw_request: RawRequestProxy,
+    ) -> AsyncGenerator[str, None]:
         """Streaming chat path via `engine_ops`, bypassing `OpenAIServingChat`.
         Rendering already succeeded in `_prepare_chat` — this only drives generation."""
         request_id = f"chatcmpl-{base_request_id(raw_request)}"
@@ -1006,15 +1014,14 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         chunks = self.run_cancellable_stream(stream, raw_request)
         if logger.isEnabledFor(TRACE):
             chunks = _trace_chunks(chunks, request_id)
-        async for event in self._stream_responses(
+        return self._stream_responses(
             request,
             chunks,
             request_id=request_id,
             raw_request=raw_request,
             client_error=_vllm_stream_error,
             response_id=response_id,
-        ):
-            yield event
+        )
 
     async def create_embedding(
         self, request: EmbeddingRequest, raw_request: RawRequestProxy

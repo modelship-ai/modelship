@@ -237,7 +237,7 @@ async def test_a_chat_stream_is_timed_to_its_first_token():
     ):
         mock_ops.stream_chat_completion = MagicMock(side_effect=fake_stream)
         request = ChatCompletionRequest(model="m", messages=[{"role": "user", "content": "hi"}], stream=True)
-        [chunk async for chunk in infer._create_chat_completion_stream(request, MagicMock(), raw_request)]
+        [chunk async for chunk in await infer._create_chat_completion_stream(request, MagicMock(), raw_request)]
 
     assert observe.call_args.args[1] is raw_request
 
