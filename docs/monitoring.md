@@ -305,7 +305,7 @@ Cluster-scoped metrics are **not** per-gateway, because the thing they measure i
 
 | Metric | Type | Tags | Description |
 |---|---|---|---|
-| `ray_modelship_request_total` | Counter | `model`, `operation`, `status`, `gateway` | Requests by model and API method (`status`: `ok`, `error`, `cancelled` when the client left first) |
+| `ray_modelship_request_total` | Counter | `model`, `operation`, `status`, `gateway` | Requests by model and API method (`status`: `ok`, `error`, `cancelled` when the client left before the response was complete) |
 | `ray_modelship_request_duration_seconds` | Histogram | `model`, `operation`, `status`, `gateway` | End-to-end request latency |
 | `ray_modelship_request_errors_total` | Counter | `model`, `operation`, `error_type`, `gateway` | Errors: `validation_error`, `inference_error`, `stream_error` (a failure after the stream started), `model_not_found`, `model_not_ready`, `http_<status>` (rejected before dispatch), `unhandled` |
 | `ray_modelship_stream_chunks_total` | Counter | `model`, `gateway` | Streaming chunks emitted |

@@ -175,10 +175,13 @@ class RequestTracker:
         self._last_chunk_final = final
 
     def finish(self, status: str, error_type: str | None = None, cause: BaseException | None = None) -> None:
-        """`cause` is the exception that ended the request, when one did."""
+        """`cause` is the exception that ended the request, when one did. A cancellation after the terminal frame
+        is recorded as ok, since the client has the whole response."""
         if self._finished:
             return
         self._finished = True
+        if status == "cancelled" and self._last_chunk_final:
+            status = "ok"
         duration = time.monotonic() - self._start
         tags = {"model": self.model, "operation": self.operation}
         REQUEST_TOTAL.inc(tags={**tags, "status": status})

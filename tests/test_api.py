@@ -678,7 +678,7 @@ class TestHandleResponse:
             await body.aclose()
 
         [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
-        assert "status=cancelled cause=GeneratorExit" in line
+        assert "status=ok cause=GeneratorExit" in line
         assert line.endswith("chunks=2 last_chunk_final=True")
 
     @pytest.mark.asyncio
@@ -772,6 +772,30 @@ class TestRequestOutcomes:
         await body.aclose()
 
         assert request_outcomes() == [("m", "create_chat_completion", "cancelled", None)]
+
+    @pytest.mark.asyncio
+    async def test_a_client_leaving_after_the_final_chunk_is_recorded_as_ok(self, api, request_outcomes):
+        waiting = asyncio.Event()
+
+        async def mock_gen():
+            yield "data: chunk1\n\n"
+            yield "data: [DONE]\n\n"
+            waiting.set()
+            await asyncio.Event().wait()  # the model replica hasn't ended its stream yet
+
+        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+
+        async def consume():
+            async for _ in result.body_iterator:
+                pass
+
+        task = asyncio.create_task(consume())
+        await waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert request_outcomes() == [("m", "create_chat_completion", "ok", None)]
 
     @pytest.mark.asyncio
     async def test_an_error_chunk_mid_stream_is_recorded_as_a_stream_error(self, api, request_outcomes):
