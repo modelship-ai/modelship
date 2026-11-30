@@ -663,6 +663,25 @@ class TestHandleResponse:
         assert body["error"]["type"] == "api_error"
 
     @pytest.mark.asyncio
+    async def test_a_stream_closed_after_its_final_chunk_logs_that_it_was_sent(self, api, caplog):
+        import logging
+
+        async def mock_gen():
+            yield "data: chunk1\n\n"
+            yield "data: [DONE]\n\n"
+
+        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        body = result.body_iterator
+        assert [await anext(body), await anext(body)] == ["data: chunk1\n\n", "data: [DONE]\n\n"]
+
+        with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
+            await body.aclose()
+
+        [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
+        assert "status=cancelled cause=GeneratorExit" in line
+        assert line.endswith("chunks=2 last_chunk_final=True")
+
+    @pytest.mark.asyncio
     async def test_stream_error_for_responses_endpoint_yields_response_failed_event(self, api):
         """Typed `event:` framing, and the event must continue the stream it terminates:
         same response id, next sequence number."""

@@ -24,7 +24,7 @@ from starlette.websockets import WebSocketState
 from modelship.deploy import gateway_coordinator
 from modelship.infer.infer_config import get_disconnect_registry
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
-from modelship.logging import configure_logging, get_logger
+from modelship.logging import TRACE, configure_logging, get_logger
 from modelship.metrics import (
     GATEWAY_RECONCILES_TOTAL,
     GATEWAY_WATCH_ERRORS_TOTAL,
@@ -178,6 +178,17 @@ def _is_failure_chunk(chunk: Any) -> bool:
     return isinstance(chunk, str) and chunk.startswith((ERROR_SSE_PREFIX, RESPONSE_FAILED_SSE_PREFIX))
 
 
+_FINAL_SSE_PREFIXES = (
+    "data: [DONE]",
+    RESPONSE_FAILED_SSE_PREFIX,
+    *(f"event: {kind}\n" for kind in TERMINAL_EVENT_TYPES),
+)
+
+
+def _is_final_chunk(chunk: Any) -> bool:
+    return isinstance(chunk, str) and chunk.startswith(_FINAL_SSE_PREFIXES)
+
+
 @contextlib.contextmanager
 def _recorded(tracker: RequestTracker):
     try:
@@ -185,11 +196,11 @@ def _recorded(tracker: RequestTracker):
     except HTTPException as exc:
         tracker.finish("error", f"http_{exc.status_code}")
         raise
-    except asyncio.CancelledError:
-        tracker.finish("cancelled")
+    except asyncio.CancelledError as exc:
+        tracker.finish("cancelled", cause=exc)
         raise
-    except BaseException:
-        tracker.finish("error", "unhandled")
+    except BaseException as exc:
+        tracker.finish("error", "unhandled", cause=exc)
         raise
 
 
@@ -511,29 +522,32 @@ class ModelshipAPI:
             # Held for _stream_error_chunk: opening frame carries the Responses
             # envelope, last one the sequence number. Parsed only on the error path.
             last = first
-            status, error_type = "ok", None
+            status, error_type, cause = "ok", None, None
             try:
                 STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                 if _is_failure_chunk(first):
                     status, error_type = "error", "stream_error"
+                tracker.chunk_sent(_is_final_chunk(first))
                 yield first
                 async for chunk in response_gen:
                     STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                     if _is_failure_chunk(chunk):
                         status, error_type = "error", "stream_error"
                     last = chunk
+                    tracker.chunk_sent(_is_final_chunk(chunk))
                     yield chunk
-            except Exception:
-                status, error_type = "error", "stream_error"
+            except Exception as exc:
+                status, error_type, cause = "error", "stream_error", exc
                 logger.exception("stream failed mid-response endpoint=%s model=%s", endpoint, model)
                 yield _stream_error_chunk(endpoint, model, first, last)
                 yield "data: [DONE]\n\n"
-            except BaseException:
+            except BaseException as exc:
+                cause = exc
                 if status == "ok":
                     status, error_type = "cancelled", None
                 raise
             finally:
-                tracker.finish(status, error_type)
+                tracker.finish(status, error_type, cause)
 
         return StreamingResponse(content=_stream(), media_type=stream_media_type)
 
@@ -643,7 +657,7 @@ class ModelshipAPI:
                 request.stream,
                 request.max_tokens,
             )
-            logger.debug("chat_completion full request: %s", request.model_dump_json())
+            logger.log(TRACE, "chat_completion full request: %s", request.model_dump_json())
             response_gen = handle.generate.options(stream=True, session_id=affinity.chat_key(request, identity)).remote(
                 request, headers, None, req_id, identity
             )
@@ -1173,7 +1187,7 @@ class ModelshipAPI:
         self._set_request_id(req_id)
         identity = self._set_identity(raw_request)
         logger.info("speech model=%s voice=%s format=%s", request.model, request.voice, request.response_format)
-        logger.debug("speech full request: %s", request.model_dump_json())
+        logger.log(TRACE, "speech full request: %s", request.model_dump_json())
         tracker = RequestTracker(request.model, "create_speech")
         with _recorded(tracker):
             handle = self._get_handle(request.model, tracker)

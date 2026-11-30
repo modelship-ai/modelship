@@ -82,7 +82,7 @@ The API binds to `0.0.0.0:8000` by default, but if you're on a remote machine, m
 
 ## Getting more diagnostic detail
 
-- Set `MSHIP_LOG_LEVEL=DEBUG` for verbose logs.
+- Set `MSHIP_LOG_LEVEL=DEBUG` for verbose logs. Each request then logs how it ended (`request finished: ... status=... duration=...`, with the exception that ended a cancelled one and, for a stream, how many chunks went out and whether the last was the final one), and each `llama_server` or `vllm` request logs its prompt tokens, how many came from the prompt cache, and how long reading and generating took. Neither line carries prompt or response text.
 - Set `MSHIP_LOG_LEVEL=TRACE` to log full request/response payloads (and enable llama.cpp `verbose` mode).
 - The Ray dashboard is **always on**, publish port `8265` to reach it. It binds to `127.0.0.1` inside the container by default — pass `--ray-dashboard-host 0.0.0.0` (or a specific interface) to `mship start` to expose it beyond the container. This is the exposure vector behind ShadowRay/CVE-2023-48022, so only do this on a trusted/private network, with `--enable-ray-auth`; `start` warns without it. Prometheus metrics on `8079` are exported regardless.
 - Ray cluster authentication is **off by default**. Pass `--enable-ray-auth` to `mship start` to require a bearer token for the dashboard and cluster-internal RPC — the dashboard UI will then ask for one on first load; retrieve it with `docker exec <container> cat /home/modelship/.ray/auth_token` and paste it in once. The OpenAI API on `8000` and Prometheus metrics on `8079` are never gated by this either way.
