@@ -456,7 +456,8 @@ class BaseInfer[Prepared](ABC):
         comes back here as a plain `ErrorResponse`, matching `create_response` and
         OpenAI's own behavior: a streaming request that fails before any token is
         produced gets a normal HTTP 4xx JSON body, not a `200` SSE stream carrying
-        an error chunk.
+        an error chunk. The streaming seam may refuse the request too, when its engine
+        rejects it before sending anything.
         """
         # A chat template renders the tools whatever the tool_choice.
         if request.tool_choice == "none" and request.tools:
@@ -465,7 +466,7 @@ class BaseInfer[Prepared](ABC):
         if isinstance(prepared, ErrorResponse):
             return prepared
         if request.stream:
-            return self._create_chat_completion_stream(request, prepared, raw_request)
+            return await self._create_chat_completion_stream(request, prepared, raw_request)
         return await self._create_chat_completion_no_stream(request, prepared, raw_request)
 
     async def create_response(
@@ -478,7 +479,7 @@ class BaseInfer[Prepared](ABC):
         if isinstance(prepared, ErrorResponse):
             return prepared
         if request.stream:
-            return self._create_response_stream(request, prepared, raw_request, response_id=response_id)
+            return await self._create_response_stream(request, prepared, raw_request, response_id=response_id)
         return await self._create_response_no_stream(request, prepared, raw_request)
 
     async def _prepare_chat(
@@ -495,13 +496,15 @@ class BaseInfer[Prepared](ABC):
         """Responses counterpart of `_prepare_chat`."""
         return _NOT_SUPPORTED
 
-    def _create_chat_completion_stream(
+    async def _create_chat_completion_stream(
         self, request: ChatCompletionRequest, prepared: Prepared, raw_request: RawRequestProxy
-    ) -> AsyncGenerator[str, None]:
+    ) -> ErrorResponse | AsyncGenerator[str, None]:
         """Streaming chat seam. `prepared` is whatever `_prepare_chat` returned —
         rendering/validation already succeeded, so this only drives generation and
-        encodes SSE chunks. Unreachable unless a loader overrides `_prepare_chat`
-        without overriding this."""
+        encodes SSE chunks. It returns an `ErrorResponse` instead of the stream when
+        the engine refuses the request before sending anything, so the client gets an
+        HTTP error. Unreachable unless a loader overrides `_prepare_chat` without
+        overriding this."""
         raise NotImplementedError
 
     async def _create_chat_completion_no_stream(
@@ -510,14 +513,14 @@ class BaseInfer[Prepared](ABC):
         """Non-streaming chat seam. See `_create_chat_completion_stream`."""
         raise NotImplementedError
 
-    def _create_response_stream(
+    async def _create_response_stream(
         self,
         request: ResponsesRequest,
         prepared: Prepared,
         raw_request: RawRequestProxy,
         *,
         response_id: str | None = None,
-    ) -> AsyncGenerator[dict[str, Any], None]:
+    ) -> ErrorResponse | AsyncGenerator[dict[str, Any], None]:
         """Streaming Responses seam. See `_create_chat_completion_stream`. `response_id`
         is forwarded straight to `_stream_responses`."""
         raise NotImplementedError

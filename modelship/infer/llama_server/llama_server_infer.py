@@ -465,6 +465,33 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
 
     async def _create_chat_completion_stream(
         self, request: ChatCompletionRequest, prepared: dict[str, Any], raw_request: RawRequestProxy
+    ) -> ErrorResponse | AsyncGenerator[str, None]:
+        request_id = f"chat-{base_request_id(raw_request)}"
+        upstream = await self._open_stream(prepared, request_id, raw_request)
+        if isinstance(upstream, ErrorResponse):
+            return upstream
+        return self._relay_chat_stream(upstream, request_id, raw_request)
+
+    async def _open_stream(
+        self, payload: dict[str, Any], request_id: str, raw_request: RawRequestProxy
+    ) -> ErrorResponse | httpx.Response:
+        """Send a streamed request and wait for llama-server's status, which it sends before reading the prompt.
+        A request it refuses comes back as an `ErrorResponse`, so the client gets an HTTP error rather than a
+        stream that fails at once."""
+        assert self._client is not None
+        try:
+            return await self.run_cancellable(_send_stream_request(self._client, payload, request_id), raw_request)
+        except ClientDisconnectedError:
+            logger.info("chat request %s aborted: client disconnected", request_id)
+            return create_error_response("Client disconnected")
+        except _LlamaServerStreamError as e:
+            return create_error_response(str(e), status_code=e.status_code)
+        except httpx.HTTPError as e:
+            logger.warning("chat request %s failed: %s", request_id, e)
+            return create_error_response(f"llama-server request failed: {e}", err_type="api_error", status_code=502)
+
+    async def _relay_chat_stream(
+        self, upstream: httpx.Response, request_id: str, raw_request: RawRequestProxy
     ) -> AsyncGenerator[str, None]:
         """Race the llama-server SSE stream against the client's disconnect signal.
 
@@ -473,8 +500,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         (and its `httpx` stream against llama-server) running to completion,
         holding a `--parallel` slot until the response finishes on its own.
         """
-        request_id = f"chat-{base_request_id(raw_request)}"
-        stream = self._stream_chat_completion_body(prepared, request_id, raw_request)
+        stream = self._stream_chat_completion_body(upstream, request_id, raw_request)
         try:
             async for chunk in self.run_cancellable_stream(stream, raw_request):
                 yield chunk
@@ -483,12 +509,12 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             return
 
     async def _stream_chat_completion_body(
-        self, payload: dict[str, Any], request_id: str, raw_request: RawRequestProxy
+        self, upstream: httpx.Response, request_id: str, raw_request: RawRequestProxy
     ) -> AsyncGenerator[str, None]:
         assert self._client is not None
         trace = logger.isEnabledFor(TRACE)
         buffered: list[str] = []
-        stream = _raw_stream_chunks(self._client, payload, model_name=self.model_config.name, request_id=request_id)
+        stream = _raw_stream_chunks(self._client, upstream, model_name=self.model_config.name, request_id=request_id)
         try:
             async for chunk in self._observe_first_token(stream, raw_request):
                 if trace:
@@ -517,23 +543,25 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         raw_request: RawRequestProxy,
         *,
         response_id: str | None = None,
-    ) -> AsyncGenerator[dict[str, Any], None]:
+    ) -> ErrorResponse | AsyncGenerator[dict[str, Any], None]:
         """Native streaming Responses path: feeds `BaseInfer._stream_responses` directly
         from `_raw_stream_chunks`'s typed chunks, same source `_stream_chat_completion_body`
         uses — no chat SSE text round trip."""
         assert self._client is not None
         request_id = f"resp-{base_request_id(raw_request)}"
-        stream = _raw_stream_chunks(self._client, prepared, model_name=self.model_config.name, request_id=request_id)
+        upstream = await self._open_stream(prepared, request_id, raw_request)
+        if isinstance(upstream, ErrorResponse):
+            return upstream
+        stream = _raw_stream_chunks(self._client, upstream, model_name=self.model_config.name, request_id=request_id)
         chunks = self.run_cancellable_stream(stream, raw_request)
-        async for event in self._stream_responses(
+        return self._stream_responses(
             request,
             chunks,
             request_id=request_id,
             raw_request=raw_request,
             client_error=_llama_stream_error,
             response_id=response_id,
-        ):
-            yield event
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -762,7 +790,7 @@ def _project_stream_chunk(data: dict, *, model_name: str, request_id: str) -> Ch
 
 
 class _LlamaServerStreamError(Exception):
-    """A llama-server streaming request failed after the response started.
+    """A llama-server streaming request failed: refused with an HTTP error status, or failed after it started.
 
     Raised generically so both the chat and Responses streaming wrappers can
     encode it in their own wire format (chat SSE error chunk vs a Responses
@@ -780,26 +808,32 @@ def _llama_stream_error(exc: Exception) -> str | None:
     return None
 
 
+async def _send_stream_request(client: httpx.AsyncClient, payload: dict[str, Any], request_id: str) -> httpx.Response:
+    """Send a streamed chat request and return the response once its status arrives, still unread. Raises
+    `_LlamaServerStreamError` for an HTTP error status; `httpx.HTTPError` propagates for a transport failure."""
+    response = await client.send(client.build_request("POST", "/v1/chat/completions", json=payload), stream=True)
+    if response.is_error:
+        try:
+            await response.aread()
+        finally:
+            await response.aclose()
+        detail = _extract_error_detail(response)
+        logger.warning("chat request %s failed: %s", request_id, detail)
+        raise _LlamaServerStreamError(detail, response.status_code)
+    return response
+
+
 async def _raw_stream_chunks(
-    client: httpx.AsyncClient, payload: dict[str, Any], *, model_name: str, request_id: str
+    client: httpx.AsyncClient, resp: httpx.Response, *, model_name: str, request_id: str
 ) -> AsyncGenerator[ChatCompletionStreamResponse, None]:
-    """Open the llama-server SSE stream and yield typed chunks.
+    """Yield typed chunks from a stream `_send_stream_request` opened, and close it.
 
     Shared by `_stream_chat_completion_body` (chat) and `_create_response_stream`
     (Responses) — both need the same parsed chunks, just encoded differently.
-    Raises `_LlamaServerStreamError` for a failure after the connection opens
-    (HTTP error status, inline `error` field); `httpx.HTTPError` propagates
-    uncaught for transport-level failures, same as before this was factored out.
+    Raises `_LlamaServerStreamError` for an inline `error` field; `httpx.HTTPError`
+    propagates uncaught for transport-level failures. `client` counts reasoning tokens.
     """
-    async with client.stream("POST", "/v1/chat/completions", json=payload) as resp:
-        try:
-            resp.raise_for_status()
-        except httpx.HTTPStatusError as e:
-            await e.response.aread()
-            detail = _extract_error_detail(e.response)
-            logger.warning("chat request %s failed: %s", request_id, detail)
-            raise _LlamaServerStreamError(detail, e.response.status_code) from e
-
+    try:
         done = False
         reasoning: dict[int, list[str]] = {}
         async for line in resp.aiter_lines():
@@ -838,6 +872,8 @@ async def _raw_stream_chunks(
                 if choice.delta.reasoning:
                     reasoning.setdefault(choice.index, []).append(choice.delta.reasoning)
             yield chunk
+    finally:
+        await resp.aclose()
 
 
 def _project_embedding_response(data: dict, *, model_name: str) -> EmbeddingResponse:
