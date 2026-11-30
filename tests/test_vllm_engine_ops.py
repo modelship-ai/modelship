@@ -26,6 +26,7 @@ from vllm.parser import ParserManager as VllmParserManager
 from vllm.renderers.online_renderer import OnlineRenderer as VllmOnlineRenderer
 from vllm.tokenizers import TokenizerLike as VllmTokenizerLike
 
+from modelship.infer import engine_stats
 from modelship.infer.vllm import engine_ops
 from modelship.openai.protocol import ChatCompletionRequest
 
@@ -221,7 +222,7 @@ def _res(text: str, token_ids: list[int], finish_reason: str | None):
     output = SimpleNamespace(
         index=0, text=text, token_ids=token_ids, finish_reason=finish_reason, logprobs=None, stop_reason=None
     )
-    return SimpleNamespace(prompt_token_ids=[1, 2], outputs=[output])
+    return SimpleNamespace(prompt_token_ids=[1, 2], outputs=[output], num_cached_tokens=None, metrics=None)
 
 
 async def _drive_stream(monkeypatch, parser_cls, *, results=None, vllm_req=None, tokenizer=None) -> list[Any]:
@@ -257,7 +258,7 @@ async def _drive_stream(monkeypatch, parser_cls, *, results=None, vllm_req=None,
 @pytest.mark.asyncio
 async def test_a_finished_stream_counts_its_tokens(monkeypatch):
     record = Mock()
-    monkeypatch.setattr(engine_ops, "record_engine_tokens", record)
+    monkeypatch.setattr(engine_stats, "record_engine_tokens", record)
 
     await _drive_stream(monkeypatch, _TrapParser)
 
@@ -740,3 +741,25 @@ class TestVllmParserAcceptsOurRequest:
         manager = VllmStructuredOutputManager(vllm_config)
 
         assert manager.reasoner_cls is VllmReasoningParserManager.get_reasoning_parser("deepseek_r1")
+
+
+class TestRequestStats:
+    """`request_stats` reads the cached tokens and the engine's timestamps off the last `RequestOutput`."""
+
+    def test_reads_cached_tokens_and_timings(self):
+        metrics = SimpleNamespace(scheduled_ts=10.0, first_token_ts=10.5, last_token_ts=12.0)
+        res = SimpleNamespace(num_cached_tokens=24, metrics=metrics)
+
+        stats = engine_ops.request_stats(res, prompt_tokens=32, generated_tokens=6)
+
+        assert stats == engine_stats.EngineRequestStats(32, 24, 6, prompt_seconds=0.5, generation_seconds=1.5)
+
+    def test_without_engine_stats_the_times_are_unknown(self):
+        res = SimpleNamespace(num_cached_tokens=None, metrics=None)
+
+        stats = engine_ops.request_stats(res, prompt_tokens=32, generated_tokens=6)
+
+        assert stats == engine_stats.EngineRequestStats(32, 0, 6)
+
+    def test_a_request_with_no_output_counts_its_tokens(self):
+        assert engine_ops.request_stats(None, 0, 0) == engine_stats.EngineRequestStats(0, 0, 0)

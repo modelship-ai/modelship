@@ -20,9 +20,13 @@ Both APIs expose the same ``inc`` / ``set`` / ``observe`` surface, so the no-op
 stubs below cover either and call sites stay identical.
 """
 
+import logging
 import time
 
+from modelship.logging import get_logger
 from modelship.utils.runtime_env import env_setting
+
+logger = get_logger("metrics")
 
 _ENABLED = env_setting("MSHIP_METRICS").lower() == "true"
 
@@ -151,21 +155,49 @@ class _CreatedStampedCounter:
 
 
 class RequestTracker:
+    """One gateway request, from arrival to its end: the gateway endpoints call `finish` once with how it ended,
+    which records the request metrics and logs the outcome at DEBUG. A response streamed to its client, over SSE or
+    the Responses WebSocket, also reports each chunk it sends through `chunk_sent`; a background response, which
+    the client polls, sends none."""
+
     def __init__(self, model: str, operation: str):
         self.model = model
         self.operation = operation
         self._start = time.monotonic()
         self._finished = False
+        self._chunks = 0
+        self._last_chunk_final = False
 
-    def finish(self, status: str, error_type: str | None = None) -> None:
+    def chunk_sent(self, final: bool) -> None:
+        """`final` is whether the chunk is the stream's terminal frame: `[DONE]`, or a terminal or failed Responses
+        event."""
+        self._chunks += 1
+        self._last_chunk_final = final
+
+    def finish(self, status: str, error_type: str | None = None, cause: BaseException | None = None) -> None:
+        """`cause` is the exception that ended the request, when one did."""
         if self._finished:
             return
         self._finished = True
+        duration = time.monotonic() - self._start
         tags = {"model": self.model, "operation": self.operation}
         REQUEST_TOTAL.inc(tags={**tags, "status": status})
         if status == "error":
             REQUEST_ERRORS_TOTAL.inc(tags={**tags, "error_type": error_type})
-        REQUEST_DURATION_SECONDS.observe(time.monotonic() - self._start, tags={**tags, "status": status})
+        REQUEST_DURATION_SECONDS.observe(duration, tags={**tags, "status": status})
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("request finished: %s", self._outcome(status, error_type, cause, duration))
+
+    def _outcome(self, status: str, error_type: str | None, cause: BaseException | None, duration: float) -> str:
+        parts = [f"operation={self.operation}", f"model={self.model}", f"status={status}"]
+        if error_type:
+            parts.append(f"error={error_type}")
+        if cause is not None:
+            parts.append(f"cause={type(cause).__name__}")
+        parts.append(f"duration={duration:.2f}s")
+        if self._chunks:
+            parts.append(f"chunks={self._chunks} last_chunk_final={self._last_chunk_final}")
+        return " ".join(parts)
 
 
 def record_engine_tokens(model: str, loader: str, prompt: int, generated: int) -> None:

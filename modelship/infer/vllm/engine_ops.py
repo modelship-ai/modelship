@@ -34,8 +34,8 @@ from vllm.sampling_params import SamplingParams as VllmSamplingParams
 from vllm.tokenizers import TokenizerLike as VllmTokenizerLike
 from vllm.v1.engine.async_llm import AsyncLLM as VllmAsyncLLM
 
+from modelship.infer.engine_stats import EngineRequestStats
 from modelship.logging import get_logger
-from modelship.metrics import record_engine_tokens
 from modelship.openai.protocol import (
     ChatCompletionLogProb,
     ChatCompletionLogProbs,
@@ -443,6 +443,7 @@ async def stream_chat_completion(
     accumulated_text: list[list[str]] = [[] for _ in range(num_choices)]
     first_iteration = True
     num_prompt_tokens = 0
+    last_res: VllmRequestOutput | None = None
 
     async for res in generate(
         engine,
@@ -453,6 +454,7 @@ async def stream_chat_completion(
         parser=parsers[0],
         chat_template_kwargs=render.effective_chat_template_kwargs(vllm_req),
     ):
+        last_res = res
         if res.prompt_token_ids is not None:
             num_prompt_tokens = len(res.prompt_token_ids)
 
@@ -569,7 +571,7 @@ async def stream_chat_completion(
             )
 
     completion_tokens = sum(previous_num_tokens)
-    record_engine_tokens(model_name, "vllm", num_prompt_tokens, completion_tokens)
+    request_stats(last_res, num_prompt_tokens, completion_tokens).report(model_name, "vllm", request_id)
 
     if include_usage:
         reasoning_tokens = None
@@ -591,6 +593,20 @@ async def stream_chat_completion(
                 else None,
             ),
         )
+
+
+def request_stats(res: VllmRequestOutput | None, prompt_tokens: int, generated_tokens: int) -> EngineRequestStats:
+    """Stats of a finished request from its last `RequestOutput`. The times need vLLM's stats logging, which
+    modelship leaves on unless `disable_log_stats` is set; without it they are None."""
+    stats = res.metrics if res is not None else None
+    first, last, scheduled = (stats.first_token_ts, stats.last_token_ts, stats.scheduled_ts) if stats else (0, 0, 0)
+    return EngineRequestStats(
+        prompt_tokens=prompt_tokens,
+        cached_tokens=(res.num_cached_tokens or 0) if res is not None else 0,
+        generated_tokens=generated_tokens,
+        prompt_seconds=first - scheduled if first and scheduled else None,
+        generation_seconds=last - first if first and last else None,
+    )
 
 
 def _continuous_usage(prompt_tokens: int, completion_tokens: int) -> UsageInfo:

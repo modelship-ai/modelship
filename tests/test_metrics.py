@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -94,3 +96,24 @@ def test_an_error_chunk_starts_with_the_prefix_the_gateway_detects():
 
 def test_a_failed_event_starts_with_the_prefix_the_gateway_detects():
     assert encode_sse_event({"type": "response.failed", "response": {}}).startswith(RESPONSE_FAILED_SSE_PREFIX)
+
+
+def test_a_finished_request_logs_how_it_ended(caplog):
+    tracker = RequestTracker("m", "create_chat_completion")
+    tracker.chunk_sent(final=False)
+    tracker.chunk_sent(final=True)
+
+    with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
+        tracker.finish("cancelled", cause=asyncio.CancelledError())
+
+    [line] = [r.getMessage() for r in caplog.records]
+    assert line.startswith("request finished: operation=create_chat_completion model=m status=cancelled")
+    assert "cause=CancelledError" in line
+    assert line.endswith("chunks=2 last_chunk_final=True")
+
+
+def test_a_request_logs_nothing_above_debug(caplog):
+    with caplog.at_level(logging.INFO, logger="modelship.metrics"):
+        RequestTracker("m", "create_embeddings").finish("ok")
+
+    assert not caplog.records

@@ -10,10 +10,10 @@ import httpx
 from pydantic import ValidationError
 
 from modelship.infer.base_infer import BaseInfer, ClientDisconnectedError
+from modelship.infer.engine_stats import EngineRequestStats
 from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig, ModelUsecase, RawRequestProxy
 from modelship.infer.server_process import ServerProcess, close_client
 from modelship.logging import TRACE, get_logger
-from modelship.metrics import record_engine_tokens
 from modelship.openai.protocol import (
     ChatCompletionLogProbs,
     ChatCompletionRequest,
@@ -29,6 +29,7 @@ from modelship.openai.protocol import (
     EmbeddingResponseData,
     ErrorResponse,
     FunctionCall,
+    PromptTokenUsageInfo,
     ResponseObject,
     ResponsesRequest,
     ToolCall,
@@ -458,7 +459,8 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             return create_error_response(message or "Unknown error returned from llama-server", status_code=502)
         reasoning = [(choice.get("message") or {}).get("reasoning_content") for choice in data.get("choices", [])]
         await _add_reasoning_tokens(self._client, data, reasoning, request_id)
-        _record_timings(self.model_config.name, data.get("timings") or {})
+        if timings := data.get("timings"):
+            _report_timings(self.model_config.name, request_id, timings)
         return data
 
     async def _create_chat_completion_stream(
@@ -612,22 +614,31 @@ def _project_tool_calls(raw_tool_calls: list[dict] | None) -> list[ToolCall]:
     return tool_calls
 
 
-def _record_timings(model_name: str, timings: dict) -> None:
-    record_engine_tokens(
-        model_name,
-        "llama_server",
-        timings.get("prompt_n", 0) + timings.get("cache_n", 0),
-        timings.get("predicted_n", 0),
-    )
+def _report_timings(model_name: str, request_id: str, timings: dict) -> None:
+    """`prompt_n` counts only the prompt tokens llama-server read; `cache_n` the ones it reused."""
+    cached = timings.get("cache_n", 0) or 0
+    EngineRequestStats(
+        prompt_tokens=(timings.get("prompt_n", 0) or 0) + cached,
+        cached_tokens=cached,
+        generated_tokens=timings.get("predicted_n", 0) or 0,
+        prompt_seconds=_ms_to_seconds(timings.get("prompt_ms")),
+        generation_seconds=_ms_to_seconds(timings.get("predicted_ms")),
+    ).report(model_name, "llama_server", request_id)
+
+
+def _ms_to_seconds(value: Any) -> float | None:
+    return value / 1000 if isinstance(value, int | float) else None
 
 
 def _project_usage(raw_usage: dict | None) -> UsageInfo:
     usage = raw_usage or {}
     reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     return UsageInfo(
         prompt_tokens=usage.get("prompt_tokens", 0) or 0,
         completion_tokens=usage.get("completion_tokens", 0) or 0,
         total_tokens=usage.get("total_tokens", 0) or 0,
+        prompt_tokens_details=PromptTokenUsageInfo(cached_tokens=cached_tokens) if cached_tokens is not None else None,
         completion_tokens_details=CompletionTokenUsageInfo(reasoning_tokens=reasoning_tokens)
         if reasoning_tokens is not None
         else None,
@@ -819,7 +830,7 @@ async def _raw_stream_chunks(
                     message or "Unknown mid-stream error from llama-server", status if isinstance(status, int) else 500
                 )
             if timings := data.get("timings"):
-                _record_timings(model_name, timings)
+                _report_timings(model_name, request_id, timings)
             if data.get("usage"):
                 await _add_reasoning_tokens(client, data, ["".join(parts) for parts in reasoning.values()], request_id)
             chunk = _project_stream_chunk(data, model_name=model_name, request_id=request_id)

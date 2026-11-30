@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from vllm.exceptions import VLLMValidationError as VllmValidationError
 
+from modelship.infer.vllm import engine_ops
 from modelship.infer.vllm.capabilities import VllmCapabilities
 from modelship.infer.vllm.vllm_infer import VllmInfer
 from modelship.openai.protocol import (
@@ -179,18 +180,19 @@ async def test_stream_success_produces_native_responses_events():
 async def test_a_non_streaming_request_counts_its_tokens(create, request_):
     infer = _make_infer()
     final = SimpleNamespace(
-        prompt_token_ids=[1, 2, 3], outputs=[SimpleNamespace(token_ids=[4, 5])], num_cached_tokens=0
+        prompt_token_ids=[1, 2, 3], outputs=[SimpleNamespace(token_ids=[4, 5])], num_cached_tokens=0, metrics=None
     )
 
     with (
         patch("modelship.infer.vllm.vllm_infer.engine_ops") as mock_ops,
         patch("modelship.infer.vllm.vllm_infer.build_response_from_parsed"),
         patch("modelship.infer.vllm.vllm_infer.build_from_parsed"),
-        patch("modelship.infer.vllm.vllm_infer.record_engine_tokens") as record,
+        patch("modelship.infer.engine_stats.record_engine_tokens") as record,
         patch.object(VllmInfer, "_make_parsers"),
     ):
         mock_ops.consume_final_output = AsyncMock(return_value=final)
         mock_ops.build_choices.return_value = ([MagicMock()], ["stop"], [None], None)
+        mock_ops.request_stats = engine_ops.request_stats
         await getattr(infer, create)(request_, MagicMock(), _FakeRawRequest())
 
     record.assert_called_once_with("m", "vllm", 3, 2)

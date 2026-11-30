@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import stat
 import sys
@@ -19,7 +20,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from modelship.infer import base_infer
+from modelship.infer import base_infer, engine_stats
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import (
     LlamaServerConfig,
@@ -1208,6 +1209,52 @@ class TestTimeToFirstToken:
         histogram.observe.assert_called_once()
 
 
+class TestCachedTokens:
+    """llama-server's `prompt_tokens_details.cached_tokens` reaches the client, a 0 included."""
+
+    @staticmethod
+    def _infer(body: str) -> LlamaServerInfer:
+        return _infer_with_client(lambda _request: httpx.Response(200, content=body.encode()))
+
+    @pytest.mark.parametrize("cached", [0, 24])
+    @pytest.mark.asyncio
+    async def test_a_response_carries_the_cached_tokens(self, cached):
+        body = json.dumps(
+            {
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hi"}}],
+                "usage": {
+                    "prompt_tokens": 32,
+                    "completion_tokens": 6,
+                    "total_tokens": 38,
+                    "prompt_tokens_details": {"cached_tokens": cached},
+                },
+            }
+        )
+
+        response = await self._infer(body).create_chat_completion(_request(), RawRequestProxy(None, {}))
+
+        assert response.usage.prompt_tokens_details.cached_tokens == cached
+
+    @pytest.mark.asyncio
+    async def test_a_streams_usage_carries_the_cached_tokens(self):
+        infer = self._infer(
+            'data: {"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\n'
+            'data: {"choices":[],"usage":{"prompt_tokens":32,"completion_tokens":6,"total_tokens":38,'
+            '"prompt_tokens_details":{"cached_tokens":24}}}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        chunks = [json.loads(c[len("data: ") :]) async for c in result if c.startswith("data: {")]
+
+        assert chunks[-1]["usage"]["prompt_tokens_details"] == {"cached_tokens": 24}
+
+    def test_usage_without_details_has_none(self):
+        usage = llama_server_infer._project_usage({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4})
+
+        assert usage.prompt_tokens_details is None
+
+
 class TestEngineTokens:
     _TIMINGS = '"timings":{"cache_n":24,"prompt_n":8,"predicted_n":6}'
 
@@ -1222,7 +1269,7 @@ class TestEngineTokens:
             f'data: {{"choices":[{{"index":0,"delta":{{}},"finish_reason":"stop"}}],{self._TIMINGS}}}\n\n'
             "data: [DONE]\n\n"
         )
-        with patch.object(llama_server_infer, "record_engine_tokens") as record:
+        with patch.object(engine_stats, "record_engine_tokens") as record:
             result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
             [chunk async for chunk in result]
 
@@ -1236,7 +1283,7 @@ class TestEngineTokens:
             f"{self._TIMINGS}}}\n\n"
             "data: [DONE]\n\n"
         )
-        with patch.object(llama_server_infer, "record_engine_tokens") as record:
+        with patch.object(engine_stats, "record_engine_tokens") as record:
             result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
             [event async for event in result]
 
@@ -1245,7 +1292,7 @@ class TestEngineTokens:
     @pytest.mark.asyncio
     async def test_a_cancelled_stream_counts_nothing(self):
         infer = self._infer('data: {"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}\n\n')
-        with patch.object(llama_server_infer, "record_engine_tokens") as record:
+        with patch.object(engine_stats, "record_engine_tokens") as record:
             result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
             await anext(result)
             await result.aclose()
@@ -1261,10 +1308,23 @@ class TestEngineTokens:
                 "timings": {"cache_n": 24, "prompt_n": 8, "predicted_n": 6},
             }
         )
-        with patch.object(llama_server_infer, "record_engine_tokens") as record:
+        with patch.object(engine_stats, "record_engine_tokens") as record:
             await self._infer(body).create_chat_completion(_request(), RawRequestProxy(None, {}))
 
         record.assert_called_once_with("test-model", "llama_server", 32, 6)
+
+    @pytest.mark.asyncio
+    async def test_a_request_logs_what_it_read_reused_and_generated(self, caplog):
+        body = json.dumps(
+            {
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hi"}}],
+                "timings": {"cache_n": 24, "prompt_n": 8, "prompt_ms": 400.0, "predicted_n": 6, "predicted_ms": 300.0},
+            }
+        )
+        with caplog.at_level(logging.DEBUG, logger="modelship.infer.engine_stats"):
+            await self._infer(body).create_chat_completion(_request(), RawRequestProxy(None, {}))
+
+        assert "prompt 32 tokens (24 cached, 8 read in 0.40s), generated 6 tokens in 0.30s" in caplog.text
 
     def test_timings_per_token_never_reaches_llama_server(self):
         request = _request(timings_per_token=True)
