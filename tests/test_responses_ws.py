@@ -457,6 +457,19 @@ class TestClientLeaving:
         assert request_outcomes() == [("m", "create_response_ws", "cancelled", None)]
 
     @pytest.mark.asyncio
+    async def test_a_turn_whose_client_left_after_its_final_event_is_recorded_as_ok(self, api, request_outcomes):
+        ws = _FakeWebSocket()
+
+        async def gen():
+            yield _terminal("resp_1")
+            ws.client_state = WebSocketState.DISCONNECTED
+
+        _wire(api, "m", gen())
+        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
+
+        assert request_outcomes() == [("m", "create_response_ws", "ok", None)]
+
+    @pytest.mark.asyncio
     async def test_a_client_leaving_after_a_failed_event_is_recorded_as_a_stream_error(self, api, request_outcomes):
         ws = _FakeWebSocket()
 
