@@ -539,7 +539,10 @@ class ModelshipAPI:
             except Exception as exc:
                 status, error_type, cause = "error", "stream_error", exc
                 logger.exception("stream failed mid-response endpoint=%s model=%s", endpoint, model)
-                yield _stream_error_chunk(endpoint, model, first, last)
+                error_chunk = _stream_error_chunk(endpoint, model, first, last)
+                tracker.chunk_sent(_is_final_chunk(error_chunk))
+                yield error_chunk
+                tracker.chunk_sent(final=True)
                 yield "data: [DONE]\n\n"
             except BaseException as exc:
                 cause = exc
@@ -917,11 +920,13 @@ class ModelshipAPI:
                 if isinstance(item, ErrorResponse):
                     status, error_type = "error", "inference_error"
                     await websocket.send_text(error_ws_frame(item))
+                    tracker.chunk_sent(final=False)
                     continue
                 if not isinstance(item, dict):
                     continue  # pragma: no cover - ResponseObject is unreachable; WS always forces stream=True
                 await websocket.send_text(json.dumps(item))
                 event_type = item.get("type")
+                tracker.chunk_sent(event_type == "response.failed" or event_type in TERMINAL_EVENT_TYPES)
                 if event_type == "response.failed":
                     status, error_type = "error", "stream_error"
                 elif event_type in TERMINAL_EVENT_TYPES:

@@ -8,6 +8,7 @@ plumbing (`responses_ws` itself is a thin reader-task/auth wrapper around this).
 
 import asyncio
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -98,6 +99,16 @@ class TestWsTurns:
         # store:false turn caches locally, not in the global store
         assert "resp_1" in conn_cache
         assert api._state_store.get("responses/unscoped/resp_1") is None
+
+    @pytest.mark.asyncio
+    async def test_a_turn_logs_the_events_it_sent(self, api, caplog):
+        _wire(api, "m", _events({"type": "response.created", "sequence_number": 0}, _terminal("resp_1")))
+
+        with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
+            await api._run_ws_turn(_FakeWebSocket(), "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
+
+        [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
+        assert line.endswith("chunks=2 last_chunk_final=True")
 
     @pytest.mark.asyncio
     async def test_store_not_false_persists_to_global_store_not_conn_cache(self, api):

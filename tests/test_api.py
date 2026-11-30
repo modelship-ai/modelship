@@ -682,6 +682,24 @@ class TestHandleResponse:
         assert line.endswith("chunks=2 last_chunk_final=True")
 
     @pytest.mark.asyncio
+    async def test_a_stream_that_fails_mid_response_counts_its_error_frames(self, api, caplog):
+        import logging
+
+        async def mock_gen():
+            yield "data: chunk1\n\n"
+            raise RuntimeError("boundary dropped")
+            yield  # pragma: no cover — unreachable, keeps this an async generator
+
+        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
+            chunks = [chunk async for chunk in result.body_iterator]
+
+        [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
+        assert len(chunks) == 3
+        assert "status=error error=stream_error cause=RuntimeError" in line
+        assert line.endswith("chunks=3 last_chunk_final=True")
+
+    @pytest.mark.asyncio
     async def test_stream_error_for_responses_endpoint_yields_response_failed_event(self, api):
         """Typed `event:` framing, and the event must continue the stream it terminates:
         same response id, next sequence number."""

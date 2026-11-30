@@ -156,8 +156,9 @@ class _CreatedStampedCounter:
 
 class RequestTracker:
     """One gateway request, from arrival to its end: the gateway endpoints call `finish` once with how it ended,
-    which records the request metrics and logs the outcome at DEBUG. A streamed response also reports each chunk
-    it hands to the server through `chunk_sent`."""
+    which records the request metrics and logs the outcome at DEBUG. A response streamed to its client, over SSE or
+    the Responses WebSocket, also reports each chunk it sends through `chunk_sent`; a background response, which
+    the client polls, sends none."""
 
     def __init__(self, model: str, operation: str):
         self.model = model
@@ -168,7 +169,8 @@ class RequestTracker:
         self._last_chunk_final = False
 
     def chunk_sent(self, final: bool) -> None:
-        """`final` is whether the chunk is the stream's terminal frame (`[DONE]` or a terminal Responses event)."""
+        """`final` is whether the chunk is the stream's terminal frame: `[DONE]`, or a terminal or failed Responses
+        event."""
         self._chunks += 1
         self._last_chunk_final = final
 
