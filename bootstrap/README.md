@@ -19,7 +19,7 @@ mship bootstrap --thin      # coordinator/head only, no capacity
 mship deploy --config models.yaml
 ```
 
-`bootstrap` installs a pinned Python 3.12.10 environment for that role and records
+`bootstrap` installs a pinned Python 3.12.15 environment for that role and records
 it, so `deploy` needs no variant flag afterwards and installs nothing. Nothing to
 pin and nothing to match across machines: every node lands on the same footing, so
 a new one joins the cluster by running the same two commands. After upgrading

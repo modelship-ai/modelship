@@ -2005,11 +2005,7 @@ transformers==5.17.0 \
     #   mship-engine
     #   vllm
     #   xgrammar
-triton==3.6.0 ; sys_platform == 'darwin' or sys_platform == 'emscripten' \
-    --hash=sha256:374f52c11a711fd062b4bfbb201fd9ac0a5febd28a96fb41b4a0f51dde3157f4 \
-    --hash=sha256:74caf5e34b66d9f3a429af689c1c7128daba1d8208df60e81106b115c00d6fca
-    # via humming-kernels
-triton==3.8.0 ; sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' \
+triton==3.8.0 ; sys_platform != 'win32' \
     --hash=sha256:a9c404c69ed4a39e8ec632eaf6b9fe058a060bf98979c177f6ef666f06bb8d50 \
     --hash=sha256:e91ffa46d095b252248297292dd22bcbacd53a125a0c2eefbbbf74925a320bc3
     # via

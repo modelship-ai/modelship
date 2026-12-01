@@ -76,7 +76,7 @@ class TestProvision:
         with patch.object(engine, "_run") as run:
             engine.provision(VARIANTS["thin"], "/usr/bin/uv", "0.8.0")
         venv_cmd, sync_cmd = run.call_args_list[0][0][0], run.call_args_list[1][0][0]
-        assert venv_cmd[:4] == ["/usr/bin/uv", "venv", "--python", engine.PYTHON_VERSION]
+        assert venv_cmd[:5] == ["/usr/bin/uv", "venv", "--clear", "--python", engine.PYTHON_VERSION]
         assert sync_cmd[:3] == ["/usr/bin/uv", "pip", "sync"]
 
     @pytest.mark.parametrize("name", sorted(VARIANTS))
@@ -93,12 +93,25 @@ class TestProvision:
             assert "unsafe-first-match" in sync_cmd
 
     def test_existing_venv_is_not_recreated(self, home):
-        python = paths.venv_python("cpu")
-        os.makedirs(os.path.dirname(python), exist_ok=True)
-        open(python, "w").close()
+        _make_venv("cpu", engine.PYTHON_VERSION)
         with patch.object(engine, "_run") as run:
             engine.provision(VARIANTS["cpu"], "/usr/bin/uv", "0.8.0")
         assert all(call[0][0][1] != "venv" for call in run.call_args_list)
+
+    @pytest.mark.parametrize("recorded", ["3.12.10", None])
+    def test_a_venv_on_another_python_is_recreated(self, home, recorded):
+        _make_venv("cpu", recorded)
+        with patch.object(engine, "_run") as run:
+            engine.provision(VARIANTS["cpu"], "/usr/bin/uv", "0.8.0")
+        venv_cmd = run.call_args_list[0][0][0]
+        assert venv_cmd[1:5] == ["venv", "--clear", "--python", engine.PYTHON_VERSION]
+
+    def test_a_venv_without_its_interpreter_is_recreated(self, home):
+        _make_venv("cpu", engine.PYTHON_VERSION)
+        os.remove(paths.venv_python("cpu"))
+        with patch.object(engine, "_run") as run:
+            engine.provision(VARIANTS["cpu"], "/usr/bin/uv", "0.8.0")
+        assert run.call_args_list[0][0][0][1] == "venv"
 
     def test_missing_venv_is_recreated(self, home):
         """Self-heal: `rm -rf` on the env directory recovers on the next run."""
@@ -118,6 +131,16 @@ class TestProvision:
             with pytest.raises(engine.EngineError):
                 engine.provision(VARIANTS["thin"], "/usr/bin/uv", "0.8.0")
         assert not os.path.exists(paths.pins_copy("thin"))
+
+
+def _make_venv(name: str, python_version: str | None) -> None:
+    """A venv's interpreter, plus the pyvenv.cfg `uv venv` writes when *python_version* is set."""
+    python = paths.venv_python(name)
+    os.makedirs(os.path.dirname(python), exist_ok=True)
+    open(python, "w").close()
+    if python_version is not None:
+        with open(os.path.join(paths.venv_dir(name), "pyvenv.cfg"), "w") as f:
+            f.write(f"home = /opt/python/bin\nimplementation = CPython\nversion_info = {python_version}\n")
 
 
 def _provision_env(name: str, version: str | None = "0.8.0") -> None:

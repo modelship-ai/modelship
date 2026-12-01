@@ -20,7 +20,7 @@ def _no_local_ray_nodes():
 
 class TestGuardPythonVersion:
     def test_matching_version_passes(self):
-        with patch.object(launcher.sys, "version_info", (3, 12, 10, "final", 0)):
+        with patch.object(launcher.sys, "version_info", (3, 12, 15, "final", 0)):
             launcher._guard_python_version()  # no raise
 
     def test_mismatched_version_exits(self):

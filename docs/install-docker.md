@@ -111,7 +111,7 @@ directory, Ray version, and the `llama-server` binary in use.
 ## What is in the image
 
 ```
-/opt/mship/envs/<variant>/.venv                              the engine environment (CPython 3.12.10)
+/opt/mship/envs/<variant>/.venv                              the engine environment (CPython 3.12.15)
 /opt/mship/builds/<variant>/llama.cpp/<release>/             llama-server
 /opt/mship/builds/<variant>/stable-diffusion.cpp/<release>/  sd-server
 /opt/mship/env                                               the variant the image was built for

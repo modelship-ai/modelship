@@ -50,7 +50,7 @@ Docker images run the same commands: `docker run ghcr.io/modelship-ai/modelship:
 mship bootstrap --cuda|--cpu|--vulkan|--metal|--thin
 ```
 
-Provisions a pinned Python 3.12.10 environment for the role, the matching `llama-server` binary where the role serves models, and records the role. It takes no other arguments. After `uv tool upgrade mship`, run it again: the other commands refuse to run against an environment built by a different `mship` version. Details and platform prerequisites: [Native install](install-native.md).
+Provisions a pinned Python 3.12.15 environment for the role, the matching `llama-server` binary where the role serves models, and records the role. It takes no other arguments. After `uv tool upgrade mship`, run it again: the other commands refuse to run against an environment built by a different `mship` version. Details and platform prerequisites: [Native install](install-native.md).
 
 ## `mship start`
 

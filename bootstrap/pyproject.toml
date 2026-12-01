@@ -1,7 +1,7 @@
 [project]
 name = "mship"
 version = "0.11.0"
-description = "Installer for modelship — provisions a pinned Python 3.12.10 environment for the selected node variant and runs the mship engine inside it."
+description = "Installer for modelship — provisions a pinned Python 3.12.15 environment for the selected node variant and runs the mship engine inside it."
 authors = [
     { name = "Alex Margarit" }
 ]

@@ -1,7 +1,7 @@
 """Provisioning the engine environment: one per variant, no version in the path.
 
 `uv pip sync` is declarative, so upgrades converge in place and a partial
-environment repairs itself.
+environment repairs itself. An environment on another Python is recreated first.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from importlib import resources
 from . import gates, paths
 from .variants import VARIANTS, Variant, engine_requirement, read_recorded
 
-PYTHON_VERSION = "3.12.10"
+PYTHON_VERSION = "3.12.15"
 
 
 class EngineError(RuntimeError):
@@ -37,8 +37,9 @@ def provision(variant: Variant, uv: str, version: str) -> str:
 
     requirements = _write_requirements(variant, version)
 
-    if not os.path.isfile(paths.venv_python(variant.name)):
-        _run([uv, "venv", "--python", PYTHON_VERSION, venv], "create the engine environment")
+    if not os.path.isfile(paths.venv_python(variant.name)) or _venv_python_version(venv) != PYTHON_VERSION:
+        # --clear: an environment on another Python can't take the engine, whose wheel requires this one.
+        _run([uv, "venv", "--clear", "--python", PYTHON_VERSION, venv], "create the engine environment")
 
     _run(
         [uv, "pip", "sync", "--python", venv, *variant.index_args, requirements],
@@ -47,6 +48,19 @@ def provision(variant: Variant, uv: str, version: str) -> str:
     # Only now — a failed sync must not leave the stamp is_current reads.
     os.replace(requirements, paths.pins_copy(variant.name))
     return paths.venv_python(variant.name)
+
+
+def _venv_python_version(venv: str) -> str | None:
+    """The Python version `uv venv` recorded in *venv*'s pyvenv.cfg; None when it has none."""
+    try:
+        with open(os.path.join(venv, "pyvenv.cfg")) as f:
+            for line in f:
+                key, _, value = line.partition("=")
+                if key.strip() == "version_info":
+                    return value.strip()
+    except OSError:
+        pass
+    return None
 
 
 def is_current(variant: Variant, version: str) -> bool:

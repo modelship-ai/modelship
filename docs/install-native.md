@@ -36,7 +36,7 @@ The `mship` package is a small installer that runs on any Python 3.10+. Bootstra
 1. Refuses unsupported platforms (Windows, musl/Alpine, glibc older than 2.39 for
    every variant but `--thin`, and `--vulkan` off Linux) before downloading anything.
 2. Checks the variant's build prerequisites — `--cuda` needs `nvcc`.
-3. Provisions `~/.modelship/envs/<variant>/` on **CPython 3.12.10**, installing from a
+3. Provisions `~/.modelship/envs/<variant>/` on **CPython 3.12.15**, installing from a
    hash-pinned dependency list shipped inside the package.
 4. Fetches the pinned `llama-server` build for the platform, plus its CUDA backend
    for `--cuda` or its Vulkan backend for `--vulkan`.
