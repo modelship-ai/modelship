@@ -9,7 +9,8 @@ import ray
 from ray import serve
 from ray.exceptions import ActorDiedError, ActorUnavailableError
 
-from modelship.deploy.deploy_coordinator import POLL_SECONDS, find_coordinator
+from modelship.deploy.deploy_coordinator import find_coordinator
+from modelship.deploy.node_leases import POLL_SECONDS
 from modelship.logging import get_logger
 
 logger = get_logger("deploy_leases")

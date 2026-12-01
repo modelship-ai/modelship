@@ -8,9 +8,8 @@ or replica can:
   own worker actor (`deploy/worker.py`), and a gateway's version is committed only
   when one succeeds;
 - each gateway's routing version, which the gateway coordinator routes by;
-- one deploy lease per node, granted to a replica and freed once it reports it
-  finished loading, or Serve lists it RUNNING or no longer lists it, so loads on
-  one node run one at a time (the replica's side is `deploy_leases.py`);
+- one deploy lease per node, so loads on one node run one at a time (`node_leases.py`;
+  the replica's side is `deploy_leases.py`);
 - a per-app count of replicas that die before running, shared with backend deaths; at 3 per replica an app
   no request owns is deleted (`replica_deaths.py`), and a deploy bringing it up fails;
 - fatal init errors, reported by a replica and read back by the worker, which
@@ -35,6 +34,7 @@ from ray.exceptions import RayActorError
 
 from modelship.deploy.gateway_sizing import GATEWAY_SIZING_ENV_VARS, gateway_sizing
 from modelship.deploy.ledger import DeployRequest, Version, commit_version, pipeline_apps, read_versions
+from modelship.deploy.node_leases import NodeLeases
 from modelship.deploy.replica_deaths import ReplicaDeaths, Stop
 from modelship.deploy.replica_listing import ServeSnapshot, read_serve_snapshot
 from modelship.logging import configure_logging, get_logger, serve_logging_config
@@ -58,23 +58,11 @@ logger = get_logger("deploy_coordinator")
 COORDINATOR_ACTOR_NAME = "modelship-deploy-coordinator"
 COORDINATOR_NAMESPACE = "modelship"
 
-POLL_SECONDS = 2.0
 _WATCH_SECONDS = 10.0
-# checks in a row that don't list a lease's replica before it is freed
-_UNLISTED_CHECKS = 2
-_LEASE_NAMESPACE = "deploy-leases"
 _SWITCH_TIMEOUT_ENV = "MSHIP_DEPLOY_SWITCH_TIMEOUT_S"
 _CANCEL_GRACE_ENV = "MSHIP_DEPLOY_CANCEL_GRACE_S"
 _DEFAULT_SWITCH_TIMEOUT_S = 60.0
 _DEFAULT_CANCEL_GRACE_S = 30.0
-
-
-class _Lease(NamedTuple):
-    # the holder's Serve replica
-    app: str
-    deployment: str
-    replica: str
-    label: str
 
 
 class _Routing(NamedTuple):
@@ -141,10 +129,6 @@ def _model_tags(deployment_name: str) -> dict[str, str] | None:
     return {"gateway": parsed[0], "model": parsed[1]} if parsed is not None else None
 
 
-def _lease_key(node_id: str) -> str:
-    return f"{_LEASE_NAMESPACE}/{node_id}"
-
-
 def _kill(handle) -> None:
     with contextlib.suppress(Exception):
         ray.kill(handle)
@@ -153,9 +137,8 @@ def _kill(handle) -> None:
 @ray.remote(num_cpus=0)
 class DeployCoordinator:
     """Cluster-wide deploy bookkeeping: per-gateway deploy queues and routing versions, per-node
-    deploy leases, per-app counts of replicas that die before running, and fatal errors. A lease is
-    freed once its replica reports it finished loading, Serve lists it RUNNING, or doesn't list it on
-    `_UNLISTED_CHECKS` checks in a row; at 3 deaths per replica an app no request owns is deleted (`replica_deaths.py`)."""
+    deploy leases (`node_leases.py`), per-app counts of replicas that die before running, and fatal errors; at 3
+    deaths per replica an app no request owns is deleted (`replica_deaths.py`)."""
 
     def __init__(self):
         # nothing else configures logging in this process
@@ -168,10 +151,7 @@ class DeployCoordinator:
         # per gateway: the requests begun, so a stop decided from a read that predates one is dropped
         self._request_starts: defaultdict[str, int] = defaultdict(int)
         self._serve_unreadable = False
-        self._leases: dict[str, _Lease] = {}
-        # node -> checks in a row that didn't list its lease's replica
-        self._unlisted: dict[str, int] = {}
-        self._leases_loaded = asyncio.create_task(self._load_leases())
+        self._leases = NodeLeases(self._store)
         self._watcher = asyncio.create_task(self._watch_replicas_forever())
         self._switch_timeout = _seconds_env(_SWITCH_TIMEOUT_ENV, _DEFAULT_SWITCH_TIMEOUT_S)
         self._cancel_grace = _seconds_env(_CANCEL_GRACE_ENV, _DEFAULT_CANCEL_GRACE_S)
@@ -189,45 +169,12 @@ class DeployCoordinator:
         self._tasks: set[asyncio.Task] = set()
 
     async def acquire(self, key: str, holder: dict) -> str | None:
-        """Grants node *key*'s deploy lease to *holder* (app, deployment, replica, label) and stores it.
-        None when granted, else what holds the node up."""
-        if not self._leases_loaded.done():
-            return "deploy lease service starting"
-        lease = _Lease(**holder)
-        held = self._leases.get(key)
-        if held is not None:
-            return None if held == lease else f"held by {held.label}"
-        self._leases[key] = lease
-        self._unlisted.pop(key, None)
-        try:
-            await self._store.set_async(_lease_key(key), lease._asdict())
-        except Exception as e:
-            logger.warning("Could not store the deploy lease on node %s: %s", key, e)
-            if self._leases.get(key) == lease:
-                del self._leases[key]
-            return "deploy lease store unavailable"
-        return None
-
-    async def _load_leases(self) -> None:
-        """Reads back the stored deploy leases, retrying until the store answers."""
-        while True:
-            try:
-                keys = await self._store.list_async(_LEASE_NAMESPACE)
-                for key in keys:
-                    value = await self._store.get_async(key)
-                    if not isinstance(value, dict):
-                        continue
-                    try:
-                        self._leases[key.removeprefix(f"{_LEASE_NAMESPACE}/")] = _Lease(**value)
-                    except TypeError:
-                        logger.warning("Ignoring an unreadable deploy lease at %s: %r", key, value)
-                return
-            except Exception as e:
-                logger.warning("Could not read the deploy leases, retrying: %s", e)
-                await asyncio.sleep(POLL_SECONDS)
+        """Grants node *key*'s deploy lease to *holder* (app, deployment, replica, label); None when granted,
+        else what holds the node up (`node_leases.py`)."""
+        return await self._leases.acquire(key, holder)
 
     async def _watch_replicas_forever(self) -> None:
-        await self._leases_loaded
+        await self._leases.loaded
         while True:
             await asyncio.sleep(_WATCH_SECONDS)
             await self._watch_replicas()
@@ -239,7 +186,7 @@ class DeployCoordinator:
         snapshot = await self._read_serve()
         if snapshot is None:
             return
-        await self._check_leases(snapshot.replica_states())
+        await self._leases.check(snapshot.replica_states())
         # The decisions and the stops' registration run with no await between them, so `_drain` waits for
         # every delete it could race.
         for stop in self._deaths.observe(snapshot, in_flight=lambda app: self._in_flight(app, starts)):
@@ -295,30 +242,6 @@ class DeployCoordinator:
             await asyncio.to_thread(serve.delete, app, _blocking=False)
         except Exception as e:
             logger.warning("Could not delete %s; retrying at the next check: %s", app, e)
-
-    async def _check_leases(self, states: dict[tuple[str, str, str], str]) -> None:
-        """Frees each lease whose replica *states* lists RUNNING, or hasn't listed on `_UNLISTED_CHECKS` checks."""
-        for key, lease in list(self._leases.items()):
-            state = states.get((lease.app, lease.deployment, lease.replica))
-            if state is None:
-                self._unlisted[key] = self._unlisted.get(key, 0) + 1
-                if self._unlisted[key] < _UNLISTED_CHECKS:
-                    continue
-                logger.info("Freeing the deploy lease on node %s: %s is gone", key, lease.label)
-            elif state != "RUNNING":
-                self._unlisted.pop(key, None)
-                continue
-            await self._release(key, lease)
-
-    async def _release(self, key: str, lease: _Lease) -> None:
-        # the store key goes first, so a grant during the delete is refused rather than deleted
-        try:
-            await self._store.delete_async(_lease_key(key))
-        except Exception as e:
-            logger.warning("Could not delete the deploy lease on node %s from the store: %s", key, e)
-        if self._leases.get(key) == lease:
-            del self._leases[key]
-        self._unlisted.pop(key, None)
 
     async def submit(self, request: DeployRequest) -> dict:
         """Queues *request* on its gateway. Returns its id, the request it waits behind, and a ref to its outcome."""
@@ -632,9 +555,7 @@ class DeployCoordinator:
     async def replica_initialised(self, deployment_name: str, replica: str) -> None:
         """*replica* finished loading: its death is no load death, and the node lease it holds is freed."""
         self._deaths.note_initialised(replica)
-        for key, lease in list(self._leases.items()):
-            if lease.app == deployment_name and lease.replica == replica:
-                await self._release(key, lease)
+        await self._leases.release_holder(deployment_name, replica)
 
     def replica_stopping(self, deployment_name: str, replica: str) -> None:
         """Serve is stopping *replica*: a death it reports nothing else about is Serve's doing."""

@@ -1,4 +1,4 @@
-"""The deploy coordinator, driven directly: node leases, replica-death counts and stops, and the per-gateway
+"""The deploy coordinator, driven directly: its node-lease wiring, replica-death counts and stops, and the per-gateway
 deploy queue with fake workers. Placement options live in test_actor_placement.py."""
 
 import asyncio
@@ -19,7 +19,6 @@ from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, Se
 from modelship.deploy.strategy import ServeApp
 from modelship.infer.infer_config import ModelshipModelConfig
 from modelship.state import MemoryStoreActor
-from modelship.state.base import StateStoreUnavailableError
 from modelship.utils.config_schema import parse_pipeline
 
 # The plain class behind @ray.remote; its methods are ordinary coroutines.
@@ -31,6 +30,12 @@ _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
 def no_logging_setup(monkeypatch):
     # the actor configures logging for its whole process, here pytest's
     monkeypatch.setattr(deploy_coordinator, "configure_logging", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def memory_store(monkeypatch):
+    # each deploy coordinator gets its own store, shared by its ledger and its node leases
+    monkeypatch.setattr(deploy_coordinator, "get_state_store", _MemoryStore)
 
 
 @pytest.fixture
@@ -49,14 +54,13 @@ def metrics(monkeypatch) -> SimpleNamespace:
 def _fresh():
     coord = _Coord()
     coord._watcher.cancel()
-    coord._store = _MemoryStore()
     return coord
 
 
 async def _loaded(coord=None):
     """A fresh deploy coordinator once its stored leases are read back."""
     coord = coord or _fresh()
-    await coord._leases_loaded
+    await coord._leases.loaded
     return coord
 
 
@@ -66,42 +70,6 @@ def _holder(replica: str = "r1") -> dict:
 
 def _replica(holder: dict) -> tuple[str, str, str]:
     return holder["app"], holder["deployment"], holder["replica"]
-
-
-@pytest.mark.asyncio
-class TestGrants:
-    async def test_granted_once_the_stored_leases_are_read_back(self):
-        coord = _fresh()
-        assert await coord.acquire("node", _holder()) == "deploy lease service starting"
-        await _loaded(coord)
-        assert await coord.acquire("node", _holder()) is None
-
-    async def test_one_holder_per_node(self):
-        coord = await _loaded()
-        assert await coord.acquire("node", _holder("r1")) is None
-        assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
-        assert await coord.acquire("other-node", _holder("r2")) is None
-
-    async def test_the_holders_retry_is_granted(self):
-        coord = await _loaded()
-        await coord.acquire("node", _holder())
-        assert await coord.acquire("node", _holder()) is None
-
-    async def test_a_grant_is_stored(self):
-        coord = await _loaded()
-        await coord.acquire("node", _holder())
-        assert coord._store.get("deploy-leases/node") == _holder()
-
-    async def test_a_failed_store_write_refuses_and_leaves_the_node_free(self, monkeypatch):
-        coord = await _loaded()
-
-        async def unavailable(*args, **kwargs):
-            raise StateStoreUnavailableError("down")
-
-        monkeypatch.setattr(coord._store, "set_async", unavailable)
-        assert await coord.acquire("node", _holder("r1")) == "deploy lease store unavailable"
-        monkeypatch.undo()
-        assert await coord.acquire("node", _holder("r2")) is None
 
 
 def _snapshot(states: dict) -> ServeSnapshot:
@@ -119,19 +87,12 @@ def _snapshot(states: dict) -> ServeSnapshot:
 
 @pytest.mark.asyncio
 class TestReplicaReports:
-    async def test_a_replica_that_finished_loading_frees_its_nodes_lease(self):
+    async def test_a_replica_that_finished_loading_is_noted_and_frees_its_nodes_lease(self):
         coord = await _loaded()
         await coord.acquire("node", _holder("r1"))
         await coord.replica_initialised("g.a-1", "r1")
-        assert coord._store.get("deploy-leases/node") is None
         assert await coord.acquire("node", _holder("r2")) is None
         assert coord._deaths._reported["r1"].initialised
-
-    async def test_another_replica_finishing_frees_nothing(self):
-        coord = await _loaded()
-        await coord.acquire("node", _holder("r1"))
-        await coord.replica_initialised("g.a-1", "r2")
-        assert await coord.acquire("node", _holder("r3")) == "held by a/r1"
 
     async def test_a_stopping_replica_is_noted(self):
         coord = _fresh()
@@ -141,6 +102,8 @@ class TestReplicaReports:
 
 @pytest.mark.asyncio
 class TestLeaseChecks:
+    """The watch feeds Serve's replica states to the node leases (test_node_leases.py)."""
+
     @pytest.fixture
     def replicas(self, monkeypatch) -> dict:
         states: dict = {}
@@ -154,33 +117,6 @@ class TestLeaseChecks:
         await coord._watch_replicas()
         assert coord._store.get("deploy-leases/node") is None
         assert await coord.acquire("node", _holder("r2")) is None
-
-    @pytest.mark.parametrize("state", ["STARTING", "RECOVERING", "STOPPING"])
-    async def test_a_replica_still_loading_keeps_its_lease(self, replicas, state):
-        coord = await _loaded()
-        await coord.acquire("node", _holder("r1"))
-        replicas[_replica(_holder("r1"))] = state
-        await coord._watch_replicas()
-        await coord._watch_replicas()
-        assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
-
-    async def test_an_unlisted_replica_is_freed_on_the_second_check(self, replicas):
-        coord = await _loaded()
-        await coord.acquire("node", _holder("r1"))
-        await coord._watch_replicas()
-        assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
-        await coord._watch_replicas()
-        assert await coord.acquire("node", _holder("r2")) is None
-
-    async def test_a_replica_listed_again_between_checks_is_kept(self, replicas):
-        coord = await _loaded()
-        await coord.acquire("node", _holder("r1"))
-        await coord._watch_replicas()
-        replicas[_replica(_holder("r1"))] = "STARTING"
-        await coord._watch_replicas()
-        del replicas[_replica(_holder("r1"))]
-        await coord._watch_replicas()
-        assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
 
     async def test_a_failed_read_frees_nothing(self, monkeypatch):
         coord = await _loaded()
@@ -200,18 +136,6 @@ class TestLeaseChecks:
         monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: reads.append(1) or _snapshot({}))
         await (await _loaded())._watch_replicas()
         assert reads == [1]
-
-    async def test_a_restarted_deploy_coordinator_keeps_the_leases_it_reads_back(self, replicas):
-        first = await _loaded()
-        await first.acquire("node", _holder("r1"))
-        restarted = _Coord()
-        restarted._watcher.cancel()
-        restarted._store = first._store
-        await _loaded(restarted)
-        assert await restarted.acquire("node", _holder("r2")) == "held by a/r1"
-        replicas[_replica(_holder("r1"))] = "RUNNING"
-        await restarted._watch_replicas()
-        assert await restarted.acquire("node", _holder("r2")) is None
 
 
 @pytest.mark.asyncio

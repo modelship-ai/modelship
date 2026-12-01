@@ -9,6 +9,7 @@ from ray.exceptions import ActorUnavailableError
 
 from modelship.deploy import deploy_coordinator, deploy_leases
 from modelship.deploy.deploy_leases import DeployLeaseError, wait_for_deploy_lease
+from modelship.deploy.node_leases import NodeLease
 from modelship.state import MemoryStoreActor
 
 _Coord = deploy_coordinator.DeployCoordinator.__ray_metadata__.modified_class
@@ -21,13 +22,13 @@ _HOLDER = {"app": "g.qwen-1", "deployment": "ModelDeployment", "replica": "r1", 
 def no_logging_setup(monkeypatch):
     # the actor configures logging for its whole process, here pytest's
     monkeypatch.setattr(deploy_coordinator, "configure_logging", lambda: None)
+    monkeypatch.setattr(deploy_coordinator, "get_state_store", _MemoryStore)
 
 
 async def _leases():
     leases = _Coord()
     leases._watcher.cancel()
-    leases._store = _MemoryStore()
-    await leases._leases_loaded
+    await leases._leases.loaded
     return leases
 
 
@@ -78,7 +79,7 @@ class TestWaitForDeployLease:
         waiting = asyncio.ensure_future(wait_for_deploy_lease("qwen"))
         await asyncio.sleep(0.05)
         assert not waiting.done()
-        await leases._release("node-a", deploy_coordinator._Lease(**incumbent))
+        await leases._leases.release("node-a", NodeLease(**incumbent))
         await asyncio.wait_for(waiting, 1)
 
     async def test_an_unreachable_deploy_coordinator_is_retried_then_raises(self, monkeypatch):
