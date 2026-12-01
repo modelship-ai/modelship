@@ -15,7 +15,7 @@ from importlib import resources
 from . import gates, paths
 from .variants import VARIANTS, Variant, engine_requirement, read_recorded
 
-PYTHON_VERSION = "3.12.10"
+PYTHON_VERSION = "3.12.15"
 
 
 class EngineError(RuntimeError):

@@ -16,7 +16,7 @@ classifiers = [
     "Topic :: Home Automation",
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
-requires-python = "==3.12.10"
+requires-python = "==3.12.15"
 dependencies = [
     "argparse>=1.4.0",
     "asyncio>=4.0.0",

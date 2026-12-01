@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from modelship.utils.config_schema import ModelshipConfig, ModelshipModelConfig
 
-_REQUIRED_PYTHON = (3, 12, 10)
+_REQUIRED_PYTHON = (3, 12, 15)
 
 
 _COMMANDS = ("start", "join", "deploy", "stop", "info")

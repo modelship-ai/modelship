@@ -85,7 +85,7 @@ NO_VARIANT_ERROR = (
     "error: no variant selected\n\n"
     + "".join(f"  mship bootstrap --{n:<8} {VARIANTS[n].summary}\n" for n in VARIANT_ORDER)
     + (
-        "\nBootstrapping provisions a pinned Python 3.12.10 environment for the variant\n"
+        "\nBootstrapping provisions a pinned Python 3.12.15 environment for the variant\n"
         "(several GB for --cuda). `mship deploy` then needs no variant flag.\n"
     )
 )

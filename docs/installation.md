@@ -14,7 +14,7 @@ the same cluster.
 ## Requirements
 
 - **Docker**, or any **Python 3.10+** for a native install — `mship` provisions the
-  CPython 3.12.10 the engine needs itself
+  CPython 3.12.15 the engine needs itself
 - **NVIDIA GPU** (optional) — 16 GB+ VRAM recommended for a full stack (LLM +
   TTS + STT + embeddings) via vLLM; 8 GB is sufficient for lighter setups.
   Not required when using the vLLM or llama.cpp backends on CPU

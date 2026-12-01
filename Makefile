@@ -32,7 +32,7 @@ wheel:
 bootstrap:
 	@case "$(VARIANT)" in cuda|cpu|vulkan|metal) ;; *) echo "Error: usage: make bootstrap VARIANT=cuda|cpu|vulkan|metal" >&2; exit 1;; esac
 	@$(MAKE) wheel
-	uv venv --allow-existing --python 3.12.10 $(BOOTSTRAP_DIR)/venv
+	uv venv --allow-existing --python 3.12.15 $(BOOTSTRAP_DIR)/venv
 	uv pip install --python $(BOOTSTRAP_DIR)/venv/bin/python --reinstall --no-cache dist/mship-*.whl
 	@if [ -n "$$MSHIP_LLAMA_SERVER_BIN" ]; then echo "Ignoring MSHIP_LLAMA_SERVER_BIN=$$MSHIP_LLAMA_SERVER_BIN: mship bootstrap provisions llama-server"; fi
 	cd $(BOOTSTRAP_DIR) && env -u MSHIP_LLAMA_SERVER_BIN MSHIP_HOME=$(BOOTSTRAP_DIR)/home UV_FIND_LINKS=$(CURDIR)/dist \
