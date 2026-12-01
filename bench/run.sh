@@ -27,7 +27,8 @@ NUM_WARMUPS=20
 REPEATS=3
 READY_TIMEOUT=900
 # On: both arms run preflight. Off: both run a copy of the config with `preflight: false`
-# on every model and fall back to loader/pydantic defaults.
+# on every model, which skips preflight's recommendations and checks; the engine settings
+# derived from the memory budget (vLLM's gpu_memory_utilization, llama-server's -fitt) stay.
 PREFLIGHT="on"
 # One device id, or a comma-separated list. Pins both arms to the same physical
 # GPU, which a host with unlike GPUs needs.
@@ -99,24 +100,6 @@ TS="$(date -u +%Y%m%dT%H%M%SZ)"
 RESULTS_DIR="$BENCH_DIR/results/$TS"
 mkdir -p "$RESULTS_DIR"
 
-if [[ "$PREFLIGHT" == "off" ]]; then
-    # Text edit, as yaml_scalar reads it: `preflight: false` under each model's `- name:` line.
-    PREFLIGHT_OFF_CONFIG="$RESULTS_DIR/$(basename "$CONFIG")"
-    python3 - "$CONFIG" "$PREFLIGHT_OFF_CONFIG" <<'PY'
-import re, sys
-out = []
-for line in open(sys.argv[1]).read().splitlines():
-    if re.match(r"^\s+preflight:", line):
-        continue
-    out.append(line)
-    m = re.match(r"^(\s*)-(\s+)name:", line)
-    if m:
-        out.append(" " * (len(m.group(1)) + 1 + len(m.group(2))) + "preflight: false")
-open(sys.argv[2], "w").write("\n".join(out) + "\n")
-PY
-    CONFIG="$PREFLIGHT_OFF_CONFIG"
-fi
-
 CACHE_DIR="${MSHIP_CACHE_DIR:-$REPO_ROOT/models-cache}"
 mkdir -p "$CACHE_DIR"
 
@@ -138,6 +121,20 @@ if [[ -n "${NUM_CPUS:-}" ]]; then
     # per worker, and setting it container-wide would override that for the gateway too.
     OMP_THREADS=$(awk -v n="$NUM_CPUS" 'BEGIN {v = int(n); print (v < 1 ? 1 : v)}')
     BASELINE_ENV_ARGS+=(-e "OMP_NUM_THREADS=$OMP_THREADS")
+fi
+
+if [[ "$PREFLIGHT" == "off" ]]; then
+    # After the yaml_scalar reads above: the round-trip drops the config's comments.
+    # The image's python, which has PyYAML; only the `models:` entries get the field.
+    PREFLIGHT_OFF_CONFIG="$RESULTS_DIR/$(basename "$CONFIG")"
+    docker run --rm -i --entrypoint python "$IMAGE" -c '
+import sys, yaml
+data = yaml.safe_load(sys.stdin)
+for model in data.get("models") or []:
+    model["preflight"] = False
+yaml.safe_dump(data, sys.stdout, sort_keys=False)
+' < "$CONFIG" > "$PREFLIGHT_OFF_CONFIG"
+    CONFIG="$PREFLIGHT_OFF_CONFIG"
 fi
 
 LOAD_SHAPE_ARGS=(--max-concurrency "$CONCURRENCY")
