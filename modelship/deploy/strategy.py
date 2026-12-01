@@ -59,11 +59,12 @@ def serve_apps() -> dict[str, ServeApp]:
     apps = {}
     for name, app in client.get_serve_details().get("applications", {}).items():
         deployment = app["deployments"].get(name)
-        apps[name] = ServeApp(ApplicationStatus(app["status"]), _set_scaling(deployment) if deployment else None)
+        apps[name] = ServeApp(ApplicationStatus(app["status"]), set_scaling(deployment) if deployment else None)
     return apps
 
 
-def _set_scaling(deployment: dict) -> dict:
+def set_scaling(deployment: dict) -> dict:
+    """The replica-count fields a deployment in Serve's details is set to, shaped as `serve_scaling`."""
     config = deployment["deployment_config"]
     autoscaling = config.get("autoscaling_config")
     if autoscaling is None:

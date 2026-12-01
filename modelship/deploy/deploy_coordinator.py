@@ -34,6 +34,7 @@ from ray.exceptions import RayActorError
 
 from modelship.deploy.gateway_sizing import GATEWAY_SIZING_ENV_VARS, gateway_sizing
 from modelship.deploy.ledger import DeployRequest, Version, commit_version, pipeline_apps, read_versions
+from modelship.deploy.replica_listing import read_serve_snapshot
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.metrics import (
     BACKEND_DEATHS_TOTAL,
@@ -55,7 +56,7 @@ COORDINATOR_ACTOR_NAME = "modelship-deploy-coordinator"
 COORDINATOR_NAMESPACE = "modelship"
 
 POLL_SECONDS = 2.0
-_LEASE_CHECK_SECONDS = 10.0
+_WATCH_SECONDS = 10.0
 # checks in a row that don't list a lease's replica before it is freed
 _UNLISTED_CHECKS = 2
 _LEASE_NAMESPACE = "deploy-leases"
@@ -139,21 +140,6 @@ def _lease_key(node_id: str) -> str:
     return f"{_LEASE_NAMESPACE}/{node_id}"
 
 
-def _replica_states() -> dict[tuple[str, str, str], str]:
-    """(app, deployment, replica id) -> state, for every replica Serve lists."""
-    from ray.serve.context import _get_global_client
-
-    client = _get_global_client()
-    assert client is not None
-    details = client.get_serve_details()
-    return {
-        (app, deployment, replica["replica_id"]): replica["state"]
-        for app, app_details in details.get("applications", {}).items()
-        for deployment, deployment_details in app_details.get("deployments", {}).items()
-        for replica in deployment_details.get("replicas", [])
-    }
-
-
 def _kill(handle) -> None:
     with contextlib.suppress(Exception):
         ray.kill(handle)
@@ -177,7 +163,7 @@ class DeployCoordinator:
         # node -> checks in a row that didn't list its lease's replica
         self._unlisted: dict[str, int] = {}
         self._leases_loaded = asyncio.create_task(self._load_leases())
-        self._lease_checker = asyncio.create_task(self._check_leases_forever())
+        self._watcher = asyncio.create_task(self._watch_replicas_forever())
         self._switch_timeout = _seconds_env(_SWITCH_TIMEOUT_ENV, _DEFAULT_SWITCH_TIMEOUT_S)
         self._cancel_grace = _seconds_env(_CANCEL_GRACE_ENV, _DEFAULT_CANCEL_GRACE_S)
         # queued and running requests by id, until their outcome is collected
@@ -231,21 +217,25 @@ class DeployCoordinator:
                 logger.warning("Could not read the deploy leases, retrying: %s", e)
                 await asyncio.sleep(POLL_SECONDS)
 
-    async def _check_leases_forever(self) -> None:
+    async def _watch_replicas_forever(self) -> None:
         await self._leases_loaded
         while True:
-            await asyncio.sleep(_LEASE_CHECK_SECONDS)
-            await self._check_leases()
+            await asyncio.sleep(_WATCH_SECONDS)
+            await self._watch_replicas()
 
-    async def _check_leases(self) -> None:
-        """Frees each lease whose replica Serve lists RUNNING, or hasn't listed on `_UNLISTED_CHECKS` checks."""
+    async def _watch_replicas(self) -> None:
+        """Reads Serve's replicas once and checks the deploy leases against them."""
         if not self._leases:
             return
         try:
-            states = await asyncio.to_thread(_replica_states)
+            snapshot = await asyncio.to_thread(read_serve_snapshot)
         except Exception as e:
             logger.warning("Could not read Serve's replicas to check the deploy leases: %s", e)
             return
+        await self._check_leases(snapshot.replica_states())
+
+    async def _check_leases(self, states: dict[tuple[str, str, str], str]) -> None:
+        """Frees each lease whose replica *states* lists RUNNING, or hasn't listed on `_UNLISTED_CHECKS` checks."""
         for key, lease in list(self._leases.items()):
             state = states.get((lease.app, lease.deployment, lease.replica))
             if state is None:
