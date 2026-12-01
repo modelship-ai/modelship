@@ -1,6 +1,7 @@
 """Waiting for a node's deploy lease from the deploy coordinator, so replicas sharing a node load
-their models one at a time. The deploy coordinator frees it once the replica reports it finished
-loading (`replica_reports.py`), or Serve lists it RUNNING or no longer lists it."""
+their models one at a time, GPU models before CPU models (`node_leases.py`). The deploy coordinator
+frees it once the replica reports it finished loading (`replica_reports.py`), or Serve lists it
+RUNNING or no longer lists it."""
 
 import asyncio
 import time

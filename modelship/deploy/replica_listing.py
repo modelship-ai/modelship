@@ -1,11 +1,15 @@
 """Serve's replicas as the deploy coordinator reads them.
 
-One read of Serve's details per deploy coordinator check: each deployment's live replicas, the replicas Serve
-stopped lately (`recent_dead_replicas`), its status and its replica ceiling. `get_serve_details` is a private
-Ray call; `TestServeStillListsReplicas` fails loudly if a Ray bump changes it. Used by the deploy
-coordinator's lease check and its replica-death count (`replica_deaths.py`).
+One read of Serve's details: each deployment's live replicas with their nodes, the replicas Serve stopped lately
+(`recent_dead_replicas`), its status and its replica ceiling. `get_serve_details` is a private Ray call;
+`TestServeStillListsReplicas` fails loudly if a Ray bump changes it. The deploy coordinator reads it through one
+`SnapshotReader`, for its lease check and its replica-death count (`replica_deaths.py`) every 10 s and for the
+node leases' GPU-first check (`node_leases.py`) on demand.
 """
 
+import asyncio
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -59,6 +63,37 @@ def read_serve_snapshot() -> ServeSnapshot:
             for deployment, details in app_details.get("deployments", {}).items()
         ]
     )
+
+
+class SnapshotReader:
+    """Reads Serve's replicas for the deploy coordinator: one read in flight at a time, which concurrent callers
+    share, and the last read kept for callers that accept it."""
+
+    def __init__(self, read: Callable[[], ServeSnapshot] | None = None):
+        # None: `read_serve_snapshot`, looked up at each read
+        self._read = read
+        # (monotonic time the read started, its snapshot)
+        self._last: tuple[float, ServeSnapshot] | None = None
+        self._in_flight: asyncio.Task[ServeSnapshot] | None = None
+
+    async def read(self, max_age: float) -> ServeSnapshot:
+        """A snapshot whose read started less than *max_age* seconds ago, or the read in flight, or a new read.
+        Raises like `read_serve_snapshot`, to every caller sharing the read."""
+        if self._last is not None and time.monotonic() - self._last[0] < max_age:
+            return self._last[1]
+        if self._in_flight is None:
+            self._in_flight = asyncio.create_task(self._fetch())
+        # A caller cancelled while waiting doesn't cancel the read the others share.
+        return await asyncio.shield(self._in_flight)
+
+    async def _fetch(self) -> ServeSnapshot:
+        started = time.monotonic()
+        try:
+            snapshot = await asyncio.to_thread(self._read or read_serve_snapshot)
+        finally:
+            self._in_flight = None
+        self._last = (started, snapshot)
+        return snapshot
 
 
 def replica_ceiling(scaling: dict) -> int:

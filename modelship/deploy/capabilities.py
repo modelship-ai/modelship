@@ -63,8 +63,13 @@ def runs_on_gpu(loader: str) -> bool:
     return any(GPU in loaders.get(loader, ()) for loaders in VARIANT_LOADERS.values())
 
 
+def uses_gpu(loader: str, num_gpus: float) -> bool:
+    """Whether a deploy of *loader* reserving *num_gpus* runs on a GPU; `sherpa_onnx` never does."""
+    return num_gpus > 0 and runs_on_gpu(loader)
+
+
 def capable_variants(loader: str, num_gpus: float) -> tuple[str, ...]:
-    device = GPU if num_gpus > 0 and runs_on_gpu(loader) else CPU
+    device = GPU if uses_gpu(loader, num_gpus) else CPU
     return tuple(variant for variant, loaders in VARIANT_LOADERS.items() if device in loaders.get(loader, ()))
 
 

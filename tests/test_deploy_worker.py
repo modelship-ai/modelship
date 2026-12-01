@@ -259,6 +259,12 @@ class TestSucceeds:
         assert cluster.ledger.commits == [[A]]
         assert cluster.serve.pinned[0].name == "a"
 
+    def test_gpu_models_are_submitted_before_cpu_models_in_their_own_order(self, cluster):
+        gpu1, gpu2 = _raw("g1", num_gpus=1), _raw("g2", num_gpus=0.5)
+        _run(cluster, [A, gpu1, B, gpu2])
+        submits = [name for event, name in cluster.serve.events if event == "submit"]
+        assert submits == [_app_name(gpu1), _app_name(gpu2), _app_name(A), _app_name(B)]
+
     def test_apps_are_submitted_with_the_workers_serve_logging(self, cluster, monkeypatch):
         monkeypatch.setattr(worker, "serve_logging_config", lambda: "worker-logging")
         _run(cluster, [A])

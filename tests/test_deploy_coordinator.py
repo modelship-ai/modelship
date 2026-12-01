@@ -11,7 +11,7 @@ import pytest
 from ray.exceptions import RayActorError
 from ray.serve.schema import ApplicationStatus, LoggingConfig
 
-from modelship.deploy import deploy_coordinator, strategy
+from modelship.deploy import deploy_coordinator, replica_listing, strategy
 from modelship.deploy import worker as worker_module
 from modelship.deploy.ledger import DeployRequest, Version, commit_version, read_versions
 from modelship.deploy.replica_deaths import DEATHS_PER_REPLICA
@@ -30,6 +30,8 @@ _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
 def no_logging_setup(monkeypatch):
     # the actor configures logging for its whole process, here pytest's
     monkeypatch.setattr(deploy_coordinator, "configure_logging", lambda: None)
+    # Serve holds no app, so the node leases can't tell a model's class (gpu_first.is_gpu_model)
+    monkeypatch.setattr(strategy, "live_app", lambda app: None)
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +109,7 @@ class TestLeaseChecks:
     @pytest.fixture
     def replicas(self, monkeypatch) -> dict:
         states: dict = {}
-        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: _snapshot(states))
+        monkeypatch.setattr(replica_listing, "read_serve_snapshot", lambda: _snapshot(states))
         return states
 
     async def test_a_running_replica_frees_its_lease(self, replicas):
@@ -125,7 +127,7 @@ class TestLeaseChecks:
         def unreadable():
             raise RuntimeError("controller restarting")
 
-        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", unreadable)
+        monkeypatch.setattr(replica_listing, "read_serve_snapshot", unreadable)
         await coord._watch_replicas()
         await coord._watch_replicas()
         assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
@@ -133,7 +135,7 @@ class TestLeaseChecks:
     async def test_serve_is_read_while_no_lease_is_held(self, monkeypatch):
         # the replica deaths are counted from the same read
         reads = []
-        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: reads.append(1) or _snapshot({}))
+        monkeypatch.setattr(replica_listing, "read_serve_snapshot", lambda: reads.append(1) or _snapshot({}))
         await (await _loaded())._watch_replicas()
         assert reads == [1]
 
@@ -759,7 +761,7 @@ def deletes(monkeypatch) -> list:
 def listed(monkeypatch) -> list[ServeSnapshot]:
     """Serve's replicas as the next read returns them: the app `_STOPPED` with one replica loading."""
     snapshots = [_snapshot({(_STOPPED, "ModelDeployment", "r9"): "STARTING"})]
-    monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: snapshots[0])
+    monkeypatch.setattr(replica_listing, "read_serve_snapshot", lambda: snapshots[0])
     return snapshots
 
 
@@ -782,7 +784,7 @@ async def _watch(coord) -> None:
 class TestStops:
     async def test_one_read_feeds_the_leases_and_the_deaths(self, workers, listed, deletes, monkeypatch):
         reads = []
-        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: reads.append(1) or listed[0])
+        monkeypatch.setattr(replica_listing, "read_serve_snapshot", lambda: reads.append(1) or listed[0])
         coord = await _loaded(_ledger())
         await _at_limit(coord)
         await coord.acquire("node", {**_holder("r9"), "app": _STOPPED})
@@ -838,7 +840,7 @@ class TestStops:
             coord._request_starts["g"] += 1
             return listed[0]
 
-        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", read)
+        monkeypatch.setattr(replica_listing, "read_serve_snapshot", read)
         await _watch(coord)
         assert deletes == []
 

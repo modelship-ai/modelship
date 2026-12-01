@@ -8,8 +8,8 @@ or replica can:
   own worker actor (`deploy/worker.py`), and a gateway's version is committed only
   when one succeeds;
 - each gateway's routing version, which the gateway coordinator routes by;
-- one deploy lease per node, so loads on one node run one at a time (`node_leases.py`;
-  the replica's side is `deploy_leases.py`);
+- one deploy lease per node, so loads on one node run one at a time, GPU models'
+  before CPU models' (`node_leases.py`; the replica's side is `deploy_leases.py`);
 - a per-app count of replicas that die before running, shared with backend deaths; at 3 per replica an app
   no request owns is deleted (`replica_deaths.py`), and a deploy bringing it up fails;
 - fatal init errors, reported by a replica and read back by the worker, which
@@ -33,10 +33,11 @@ from ray import serve
 from ray.exceptions import RayActorError
 
 from modelship.deploy.gateway_sizing import GATEWAY_SIZING_ENV_VARS, gateway_sizing
+from modelship.deploy.gpu_first import GpuFirst
 from modelship.deploy.ledger import DeployRequest, Version, commit_version, pipeline_apps, read_versions
 from modelship.deploy.node_leases import NodeLeases
 from modelship.deploy.replica_deaths import ReplicaDeaths, Stop
-from modelship.deploy.replica_listing import ServeSnapshot, read_serve_snapshot
+from modelship.deploy.replica_listing import ServeSnapshot, SnapshotReader
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.metrics import (
     BACKEND_DEATHS_TOTAL,
@@ -136,9 +137,9 @@ def _kill(handle) -> None:
 
 @ray.remote(num_cpus=0)
 class DeployCoordinator:
-    """Cluster-wide deploy bookkeeping: per-gateway deploy queues and routing versions, per-node
-    deploy leases (`node_leases.py`), per-app counts of replicas that die before running, and fatal errors; at 3
-    deaths per replica an app no request owns is deleted (`replica_deaths.py`)."""
+    """Cluster-wide deploy bookkeeping: per-gateway deploy queues and routing versions, per-node deploy leases
+    (GPU models load before CPU models, `node_leases.py`), per-app counts of replicas that die before running, and
+    fatal errors; at 3 deaths per replica an app no request owns is deleted (`replica_deaths.py`)."""
 
     def __init__(self):
         # nothing else configures logging in this process
@@ -151,7 +152,9 @@ class DeployCoordinator:
         # per gateway: the requests begun, so a stop decided from a read that predates one is dropped
         self._request_starts: defaultdict[str, int] = defaultdict(int)
         self._serve_unreadable = False
-        self._leases = NodeLeases(self._store)
+        self._serve = SnapshotReader()
+        self._gpu_first = GpuFirst(self._deaths.initialised)
+        self._leases = NodeLeases(self._store, self._serve, self._gpu_first)
         self._watcher = asyncio.create_task(self._watch_replicas_forever())
         self._switch_timeout = _seconds_env(_SWITCH_TIMEOUT_ENV, _DEFAULT_SWITCH_TIMEOUT_S)
         self._cancel_grace = _seconds_env(_CANCEL_GRACE_ENV, _DEFAULT_CANCEL_GRACE_S)
@@ -187,6 +190,7 @@ class DeployCoordinator:
         if snapshot is None:
             return
         await self._leases.check(snapshot.replica_states())
+        self._gpu_first.observe(snapshot)
         # The decisions and the stops' registration run with no await between them, so `_drain` waits for
         # every delete it could race.
         for stop in self._deaths.observe(snapshot, in_flight=lambda app: self._in_flight(app, starts)):
@@ -194,7 +198,7 @@ class DeployCoordinator:
 
     async def _read_serve(self) -> ServeSnapshot | None:
         try:
-            snapshot = await asyncio.to_thread(read_serve_snapshot)
+            snapshot = await self._serve.read(0)
         except Exception as e:
             if not self._serve_unreadable:
                 logger.warning("Could not read Serve's replicas; retrying every %.0f s: %s", _WATCH_SECONDS, e)

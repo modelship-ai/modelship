@@ -16,6 +16,7 @@ from modelship.deploy.capabilities import (
     node_labels,
     runs_on,
     runs_on_gpu,
+    uses_gpu,
 )
 from modelship.utils.config_schema import ModelLoader
 from modelship.utils.variant import VARIANTS, VariantError
@@ -175,3 +176,18 @@ class TestCapabilitiesModuleIsRayFree:
             timeout=30,
         )
         assert result.returncode == 0, result.stderr
+
+
+class TestUsesGpu:
+    @pytest.mark.parametrize(
+        ("loader", "num_gpus", "gpu"),
+        [
+            ("llama_server", 1, True),
+            ("llama_server", 0.5, True),
+            ("llama_server", 0, False),
+            ("vllm", 2, True),
+            ("sherpa_onnx", 1, False),
+        ],
+    )
+    def test_a_gpu_reserved_on_a_loader_with_a_gpu_backend(self, loader, num_gpus, gpu):
+        assert uses_gpu(loader, num_gpus) is gpu

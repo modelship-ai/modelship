@@ -15,6 +15,7 @@ from ray import serve
 from ray.serve.schema import ApplicationStatus, ApplicationStatusOverview
 
 from modelship.deploy.actor_options import build_cache_env_vars, build_deployment_options, total_gpu_reservation
+from modelship.deploy.capabilities import uses_gpu
 from modelship.deploy.config import resolve_all_model_sources
 from modelship.deploy.diff import Diff, Rescale
 from modelship.deploy.ledger import DeployRequest, to_config
@@ -200,6 +201,11 @@ def restore_scaling(gateway_name: str, rescales: list[Rescale]) -> None:
             time.sleep(POLL_SECONDS)
 
 
+def _cpu_model(config: ModelshipModelConfig | PipelineConfig) -> bool:
+    """Sort key putting GPU models first, the order otherwise kept."""
+    return not (isinstance(config, ModelshipModelConfig) and uses_gpu(config.loader.value, config.num_gpus))
+
+
 @dataclass
 class _Add:
     config: ModelshipModelConfig | PipelineConfig
@@ -330,7 +336,8 @@ class Run:
     def _bring_up(self, adds: list[ModelshipModelConfig] | list[PipelineConfig]) -> None:
         """Submits *adds* and polls until every one is RUNNING, retrying a failed deploy."""
         gateway = self._request.gateway
-        pending = {c.deployment_name(gateway): _Add(c) for c in adds}
+        # GPU models are submitted first, so their replicas reach their nodes before CPU models' (`gpu_first.py`).
+        pending = {c.deployment_name(gateway): _Add(c) for c in sorted(adds, key=_cpu_model)}
         if not pending:
             return
         self._ledger.forget_deaths(list(pending))

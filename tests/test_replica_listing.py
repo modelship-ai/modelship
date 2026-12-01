@@ -1,6 +1,9 @@
-"""Serve's replicas as the deploy coordinator reads them (`read_serve_snapshot`), and the Ray names it relies on."""
+"""Serve's replicas as the deploy coordinator reads them (`read_serve_snapshot`, `SnapshotReader`), and the Ray
+names it relies on."""
 
+import asyncio
 import inspect
+import threading
 from types import SimpleNamespace
 from unittest.mock import create_autospec
 
@@ -10,7 +13,14 @@ import ray.serve.context
 from ray.serve.context import _get_global_client
 from ray.serve.exceptions import RayServeException
 
-from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot, read_serve_snapshot
+from modelship.deploy import replica_listing
+from modelship.deploy.replica_listing import (
+    ListedDeployment,
+    ListedReplica,
+    ServeSnapshot,
+    SnapshotReader,
+    read_serve_snapshot,
+)
 
 
 def _deployment(replicas=(), dead=(), target=1, config=None) -> dict:
@@ -108,6 +118,74 @@ class TestReadServeSnapshot:
         }
 
 
+class _Reads:
+    """A Serve read that counts its calls, each returning a new snapshot; `gate`, when set, holds each call until set."""
+
+    def __init__(self):
+        self.calls = 0
+        self.gate: threading.Event | None = None
+        self.error: Exception | None = None
+
+    def __call__(self) -> ServeSnapshot:
+        self.calls += 1
+        if self.gate is not None:
+            self.gate.wait(2)
+        if self.error is not None:
+            raise self.error
+        return ServeSnapshot([])
+
+
+@pytest.mark.asyncio
+class TestSnapshotReader:
+    async def test_a_fresh_enough_snapshot_is_reused_and_an_older_one_read_again(self, monkeypatch):
+        reads = _Reads()
+        reader = SnapshotReader(reads)
+        now = [100.0]
+        monkeypatch.setattr(replica_listing.time, "monotonic", lambda: now[0])
+        first = await reader.read(2.0)
+        now[0] += 1.5
+        assert await reader.read(2.0) is first
+        assert reads.calls == 1
+        now[0] += 1.0
+        assert await reader.read(2.0) is not first
+        assert reads.calls == 2
+
+    async def test_max_age_zero_always_reads(self):
+        reads = _Reads()
+        reader = SnapshotReader(reads)
+        await reader.read(0)
+        await reader.read(0)
+        assert reads.calls == 2
+
+    async def test_concurrent_reads_share_one_call(self):
+        reads = _Reads()
+        reads.gate = threading.Event()
+        reader = SnapshotReader(reads)
+        waiting = asyncio.gather(*(reader.read(0) for _ in range(3)))
+        await asyncio.sleep(0.05)
+        reads.gate.set()
+        first, second, third = await waiting
+        assert first is second is third
+        assert reads.calls == 1
+
+    async def test_a_failed_read_raises_to_every_waiter_and_the_next_call_reads_again(self):
+        reads = _Reads()
+        reads.gate = threading.Event()
+        reads.error = RuntimeError("controller restarting")
+        reader = SnapshotReader(reads)
+        waiting = asyncio.gather(*(reader.read(2.0) for _ in range(2)), return_exceptions=True)
+        await asyncio.sleep(0.05)
+        reads.gate.set()
+        assert [type(e) for e in await waiting] == [RuntimeError, RuntimeError]
+        reads.error = None
+        await reader.read(2.0)
+        assert reads.calls == 2
+
+    async def test_reads_serve_by_default(self, monkeypatch):
+        monkeypatch.setattr(replica_listing, "read_serve_snapshot", lambda: ServeSnapshot([]))
+        assert await SnapshotReader().read(0) == ServeSnapshot([])
+
+
 class TestServeStillListsReplicas:
     """Fails loudly if a Ray bump changes what the deploy coordinator reads of Serve's replicas."""
 
@@ -167,6 +245,13 @@ class TestServeStillListsReplicas:
         assert "await self.shutdown()" in inspect.getsource(Replica._perform_graceful_shutdown)
         assert "await self._user_callable_wrapper.call_destructor()" in inspect.getsource(Replica.shutdown)
         assert "self._callable.__del__" in inspect.getsource(UserCallableWrapper.call_destructor)
+
+    def test_a_replica_is_listed_with_its_node_before_its_constructor_runs(self):
+        # the node leases' GPU-first check finds a loading GPU replica's node from the listing (gpu_first.py)
+        from ray.serve._private.deployment_state import ActorReplicaWrapper, DeploymentReplica
+
+        assert "assert self._node_id is not None" in inspect.getsource(ActorReplicaWrapper.check_ready)
+        assert "node_id=self._actor.node_id" in inspect.getsource(DeploymentReplica.check_started)
 
     def test_the_replica_states_it_tells_apart(self):
         from ray.serve._private.common import ReplicaState

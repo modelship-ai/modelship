@@ -15,6 +15,8 @@ one still in `__init__`). A replica Serve lists as dead is judged by what it tol
 - nothing: it crashed, was killed (e.g. out of memory) or was lost with its node: counted. A load that takes its
   node down is the model's fault, and a node lost for another reason adds at most one count per app.
 
+`GpuFirst` (`gpu_first.py`) reads whether a replica reported it finished loading (`initialised`).
+
 A backend death a replica reports counts too, once per replica whichever way it is seen. A death in an app a
 running deploy request owns is not counted, since the request's worker owns it. The count resets once Serve
 reports the app's deployment HEALTHY: every target replica runs.
@@ -136,6 +138,11 @@ class ReplicaDeaths:
 
     def note_initialised(self, replica: str) -> None:
         self._reported.setdefault(replica, _Reported()).initialised = True
+
+    def initialised(self, replica: str) -> bool:
+        """Whether *replica* reported it finished loading."""
+        reported = self._reported.get(replica)
+        return reported is not None and reported.initialised
 
     def note_stopping(self, replica: str) -> None:
         self._reported.setdefault(replica, _Reported()).stopping = True

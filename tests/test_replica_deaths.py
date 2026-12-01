@@ -212,6 +212,14 @@ class TestPruning:
         assert (deaths._reported, deaths._judged) == ({}, set())
         assert set(deaths._apps) == {APP}
 
+    def test_initialised_reflects_the_report_until_the_replica_is_unlisted(self):
+        deaths = _watched(_deployment(live=[("r1", "STARTING")]))
+        assert not deaths.initialised("r1")
+        deaths.note_initialised("r1")
+        assert deaths.initialised("r1")
+        deaths.observe(_snapshot(_deployment()), _idle)
+        assert not deaths.initialised("r1")
+
 
 class TestCrashLooping:
     """The worker's contract, as the backend-death counter had it."""
