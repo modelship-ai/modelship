@@ -1,6 +1,7 @@
 """End-to-end: the deploy coordinator stops a committed model whose replicas keep dying while loading, the model
 answers 503 while it is stopped, and a bare `mship deploy` brings it back."""
 
+import contextlib
 import threading
 import time
 
@@ -84,10 +85,8 @@ def _keep_killing(app: str, kill, stop: threading.Event, kills: list[int]) -> No
         for replica in _replicas(app):
             if replica.get("state") not in ("RUNNING", "STARTING") or not replica.get("pid"):
                 continue
-            try:
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 kills.append(kill(replica))
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                pass
         time.sleep(0.3)
 
 
