@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import httpx
@@ -38,13 +38,15 @@ class ServerProcess:
         self._recent_log_lines: deque[str] = deque(maxlen=_RECENT_LOG_LINES)
         self._stopping = False
 
-    async def launch(self, args: list[str], *, cwd: str | None = None) -> None:
+    async def launch(self, args: list[str], *, cwd: str | None = None, env: Mapping[str, str] | None = None) -> None:
+        """`env` replaces the inherited environment when given."""
         logger.info("%s launch args for '%s': %s", self.label, self.model_name, args)
         proc = await asyncio.get_running_loop().run_in_executor(
             None,
             lambda: subprocess.Popen(
                 args,
                 cwd=cwd,
+                env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
