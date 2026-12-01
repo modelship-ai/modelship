@@ -396,6 +396,8 @@ Each GPU-capable loader sizes and enforces its share differently:
 | `stable_diffusion_cpp` | Soft — sd.cpp's `--max-vram` is the budget less the CUDA context and driver allocations, which sit outside it |
 | `sherpa_onnx` | N/A — never touches a GPU; `num_gpus` is ignored (forced to `0`) |
 
+A CPU model (`num_gpus: 0`) on a GPU node waits for that node's GPU models to load, their download included, since it sizes itself to the RAM they leave.
+
 A fractional deploy is sized to the smaller of its **declared share of the GPU's total capacity** and the memory free when it loads; when free memory falls short of the share, it logs a warning naming both numbers and comes out below its share.
 
 On a `cuda` node whose GPU is integrated (an NVIDIA DGX Spark's GB10), the GPU's memory is also system RAM, and NVIDIA's monitoring library can't report it. Preflight asks CUDA whether the GPU is integrated, the same check llama.cpp and vLLM make, and sizes deploys from `/proc/meminfo`: the GPU's total is the node's RAM, and what's free is `MemAvailable` less a reserve of 5% of RAM, Ray's out-of-memory headroom (5% at Ray's default `RAY_memory_usage_threshold` of 0.95) and 1 GiB. A whole-GPU `vllm` deploy gets `gpu_memory_utilization` from that free memory less 1 GiB, at most 0.9, as on any GPU. Fractions are of the node's RAM: keep them summing to **at most 0.85** there, so the OS and Ray stay under Ray's threshold.
