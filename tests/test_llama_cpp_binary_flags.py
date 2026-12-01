@@ -41,6 +41,7 @@ _SERVE_FLAGS = [
     "-ts",
     "-ot",
     "--device",
+    "-fitt",
     "--threads",
     "--chat-template",
     "--chat-template-file",

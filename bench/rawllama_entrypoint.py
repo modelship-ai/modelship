@@ -23,9 +23,11 @@ from pathlib import Path  # noqa: E402
 import yaml  # noqa: E402
 
 from modelship.hardware import discover_hardware  # noqa: E402
+from modelship.hardware.budget import memory_budget  # noqa: E402
+from modelship.hardware.limits import llama_fit_margin_mib  # noqa: E402
 from modelship.infer.infer_config import LlamaServerConfig, ModelLoader, ModelshipConfig  # noqa: E402
 from modelship.infer.llama_server.llama_server_infer import serve_args  # noqa: E402
-from modelship.preflight import merge_with_user_overrides, run_preflight  # noqa: E402
+from modelship.preflight import recommend_and_merge  # noqa: E402
 from modelship.utils.sources import resolve_model_source  # noqa: E402
 
 CONFIG_PATH = Path(os.environ.get("MSHIP_CONFIG", "/modelship/config/models.yaml"))
@@ -66,9 +68,10 @@ def main() -> int:
 
     # The same recommendation/override merge the actor runs; MSHIP_PREFLIGHT
     # applies to both arms.
-    recommendation = run_preflight(m, discover_hardware())
-    print(f"rawllama preflight recommendation: {recommendation or 'none'}", flush=True)
-    merged = merge_with_user_overrides(recommendation, user_config.model_dump(exclude_unset=True), model_name=m.name)
+    hw = discover_hardware()
+    budget = memory_budget(m, hw)
+    merged = recommend_and_merge(m, hw, budget, user_config.model_dump(exclude_unset=True))
+    print(f"rawllama merged config: {merged or 'none'}", flush=True)
     k = user_config.model_copy(update=merged)
 
     # Preflight reads free RAM/VRAM, which moves between the two phases. The
@@ -77,6 +80,7 @@ def main() -> int:
     n_gpu_layers = int(_pinned("N_GPU_LAYERS", k.n_gpu_layers))
     tensor_split = _pinned("TENSOR_SPLIT", ",".join(str(v) for v in k.tensor_split) if k.tensor_split else "")
     override_tensor = _pinned("OVERRIDE_TENSOR", ",".join(k.override_tensor) if k.override_tensor else "")
+    fit_margin = _pinned("FIT_MARGIN_MIB", str(llama_fit_margin_mib(budget) or ""))
     k = k.model_copy(
         update={
             "n_ctx": n_ctx_total // k.parallel,
@@ -94,7 +98,7 @@ def main() -> int:
         "0.0.0.0",
         "--port",
         "8000",
-        *serve_args(model_path, m, k),
+        *serve_args(model_path, m, k, int(fit_margin) if fit_margin else None),
         # /v1/models reports this as "id"; no --api-key, matching vanilla llama-server.
         "--alias",
         m.name,

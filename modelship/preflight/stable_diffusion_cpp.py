@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import math
 import os
 from typing import Any
 
-from modelship.hardware import HardwareProfile, gpu_share_bytes
+from modelship.hardware import HardwareProfile
+from modelship.hardware.budget import MemoryBudget
+from modelship.hardware.limits import sd_max_vram_gib
 from modelship.infer.infer_config import ModelshipModelConfig, StableDiffusionCppConfig
 from modelship.logging import get_logger
-from modelship.utils.variant import current_variant
 
 logger = get_logger("preflight.stable_diffusion_cpp")
 
@@ -20,24 +20,19 @@ _GIB = 1024**3
 # generate model + satellites, so what's left is what matters.
 _VAE_TILING_RAM_THRESHOLD_BYTES = 8 * _GIB
 
-# GPU memory sd.cpp's `--max-vram` budget doesn't count: the CUDA context and ggml-cuda's pool, the Vulkan and
-# Metal drivers' own allocations.
-_UNCOUNTED_GIB = {"cuda": 1.0, "vulkan": 0.25, "metal": 0.25}
 # Compute buffers on top of the weights at full speed; below it sd.cpp cuts graphs or tiles the VAE.
 _COMPUTE_HEADROOM_GIB = 0.5
-# Least budget passed: `--max-vram 0` means no budget.
-_MIN_BUDGET_GIB = 0.25
 
 
 class StableDiffusionCppPreflight:
-    """CPU: VAE tiling on low-RAM hosts. Fractional `num_gpus`: a `--max-vram` budget inside the share, and
-    `--auto-fit off` (weights stay on the GPU) when they fit it. A whole GPU keeps sd.cpp's own fitting."""
+    """CPU: VAE tiling on low-RAM hosts. Fractional `num_gpus`: `--auto-fit off` (weights stay on the GPU) when
+    they fit the `--max-vram` the loader derives from the budget. A whole GPU keeps sd.cpp's own fitting."""
 
-    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
+    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
         if config.num_gpus <= 0:
             return self._recommend_cpu(config, hw)
         if config.num_gpus < 1:
-            return self._recommend_share(config, hw)
+            return self._recommend_share(config, budget)
         return {}
 
     def _recommend_cpu(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
@@ -59,52 +54,29 @@ class StableDiffusionCppPreflight:
             )
         return rec
 
-    def _recommend_share(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
-        if not hw.gpus:
+    def _recommend_share(self, config: ModelshipModelConfig, budget: MemoryBudget) -> dict[str, Any]:
+        max_vram = sd_max_vram_gib(config, budget)
+        if max_vram is None:
             logger.warning(
                 "preflight stable_diffusion_cpp '%s': no GPU visible; leaving sd.cpp's defaults", config.name
             )
             return {}
-        gpu = hw.gpus[0]
-        share = gpu_share_bytes(config, gpu)
-        if gpu.available_bytes < share:
-            logger.warning(
-                "preflight stable_diffusion_cpp '%s': %.2f GiB free on GPU %d, less than its %.2f GiB share",
-                config.name,
-                gpu.available_bytes / _GIB,
-                gpu.index,
-                share / _GIB,
-            )
-
-        uncounted = _UNCOUNTED_GIB.get(current_variant(), 1.0)
-        budget = math.floor((share / _GIB - uncounted) * 100) / 100
-        if budget < _MIN_BUDGET_GIB:
-            logger.warning(
-                "preflight stable_diffusion_cpp '%s': a %.2f GiB share leaves %.2f GiB after %.2f GiB sd.cpp "
-                "doesn't count; budgeting %.2f GiB",
-                config.name,
-                share / _GIB,
-                budget,
-                uncounted,
-                _MIN_BUDGET_GIB,
-            )
-            budget = _MIN_BUDGET_GIB
 
         weights = _weights_bytes(config) / _GIB
-        fits = weights > 0 and weights + _COMPUTE_HEADROOM_GIB <= budget
+        fits = weights > 0 and weights + _COMPUTE_HEADROOM_GIB <= max_vram
         if weights == 0:
             logger.warning(
                 "preflight stable_diffusion_cpp '%s': model size unreadable; sd.cpp's auto-fit places the weights "
                 "within a %.2f GiB budget",
                 config.name,
-                budget,
+                max_vram,
             )
         elif fits:
             logger.info(
                 "preflight stable_diffusion_cpp '%s': %.2f GiB of weights fit a %.2f GiB budget → auto_fit off",
                 config.name,
                 weights,
-                budget,
+                max_vram,
             )
         else:
             logger.warning(
@@ -113,9 +85,9 @@ class StableDiffusionCppPreflight:
                 config.name,
                 weights,
                 _COMPUTE_HEADROOM_GIB,
-                budget,
+                max_vram,
             )
-        return {"max_vram": budget, "auto_fit": not fits}
+        return {"auto_fit": not fits}
 
 
 def _weights_bytes(config: ModelshipModelConfig) -> int:

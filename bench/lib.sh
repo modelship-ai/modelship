@@ -545,6 +545,8 @@ pin_baseline_engine_args() {
         ngl=$(grep -o "'-ngl', '[0-9-]*'" <<< "$args_line" | grep -oE -- '-?[0-9]+' | tail -1)
         # Emitted only for a multi-GPU split.
         ts=$(grep -o "'-ts', '[0-9.,]*'" <<< "$args_line" | grep -oE -- '[0-9.,]+' | tail -1) || true
+        # Emitted only when the replica's memory budget is known.
+        fitt=$(grep -o "'-fitt', '[0-9]*'" <<< "$args_line" | grep -oE -- '[0-9]+' | tail -1) || true
         [[ -n "$ctx" ]] && BASELINE_ENV_ARGS+=(-e "BENCH_PIN_N_CTX_TOTAL=$ctx")
         [[ -n "$ngl" ]] && BASELINE_ENV_ARGS+=(-e "BENCH_PIN_N_GPU_LAYERS=$ngl")
         # Emitted only for a MoE model whose experts don't all fit on the GPU.
@@ -552,7 +554,9 @@ pin_baseline_engine_args() {
         # Pinned even when empty: phase A launching without a split is itself
         # the value to replay, and fit-params re-derives one from free VRAM.
         BASELINE_ENV_ARGS+=(-e "BENCH_PIN_TENSOR_SPLIT=$ts" -e "BENCH_PIN_OVERRIDE_TENSOR=$ot")
-        echo "  baseline pinned to phase A: -c ${ctx:-unset} -ngl ${ngl:-unset} -ts ${ts:-none} -ot ${ot:-none}"
+        BASELINE_ENV_ARGS+=(-e "BENCH_PIN_FIT_MARGIN_MIB=$fitt")
+        echo "  baseline pinned to phase A: -c ${ctx:-unset} -ngl ${ngl:-unset} -ts ${ts:-none} -ot ${ot:-none}" \
+            "-fitt ${fitt:-none}"
     fi
 }
 

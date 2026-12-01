@@ -222,8 +222,8 @@ Notes:
   extracts what the modelship arm actually launched with and passes it to the
   baseline, which logs both the pinned and the derived value — for vllm
   `gpu_memory_utilization` and `max_model_len`, for llama_server `-c`, `-ngl`,
-  the `-ts` tensor split and the `-ot` expert overrides, all of which `fit-params`
-  sizes from free VRAM.
+  the `-ts` tensor split, the `-ot` expert overrides and the `-fitt` margin, all
+  of which are sized from free VRAM.
   The flag
   translation still runs independently, so a translation bug still fails the run.
 - **Launch parity check**: after both phases run, the harness extracts each
@@ -252,7 +252,7 @@ Notes:
   the bench client, so the harness reads a `# bench-tokenizer: <repo-id>` comment
   from the yaml (inert to modelship). `--tokenizer` overrides it.
 - vLLM: `gpu_memory_utilization` is not a config key — `resolve_gpu_memory_utilization()`
-  derives it (fractional `num_gpus` > preflight > loader default) and both arms
+  derives it (preflight > memory budget > loader default) and both arms
   call it. Setting it in the yaml is a hard error.
 - vLLM, multi-slot (`tp × pp > 1`): modelship forces
   `distributed_executor_backend="ray"` because its actor sits in a 0-GPU

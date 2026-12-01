@@ -48,7 +48,7 @@ marked for it (env vars work as fallbacks; CLI wins over env):
 | `--otel-endpoint` | start, join | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OpenTelemetry OTLP endpoint (e.g. `http://collector:4317`) for this node's actors |
 | `--no-metrics` | start | `MSHIP_METRICS` | enabled | Disable modelship's own Prometheus metrics on the whole cluster. Ray's node exporter has no off switch and falls back to a random port |
 | `--metrics-port` | start, join | `MSHIP_METRICS_PORT` | `8079` on start, random on join | This node's Prometheus metrics port. A joiner's random port is listed in the head's service-discovery file; pin it where the scraper targets a fixed port, e.g. a Kubernetes PodMonitor |
-| `--no-preflight` | start, deploy | `MSHIP_PREFLIGHT` | enabled | Disable preflight hardware auto-sizing and its check that a model fits; models run on loader/library defaults plus explicit config. Useful for benchmarking |
+| `--no-preflight` | start, deploy | `MSHIP_PREFLIGHT` | enabled | Disable preflight hardware auto-sizing and its check that a model fits; models run on loader/library defaults plus explicit config, and each engine still gets the deploy's [memory budget](#the-memory-budget). Useful for benchmarking |
 | `--trusted-identity-header` | start, deploy | `MSHIP_TRUSTED_IDENTITY_HEADER` | — | Header name (e.g. `X-Consumer-Id`) a fronting credentials layer sets with a caller identity it already resolved and authorized. See [Trusted identity header](#trusted-identity-header) |
 | `--max-request-body-bytes` | start, deploy | `MSHIP_MAX_REQUEST_BODY_BYTES` | `52428800` | Max request body size in bytes |
 | `--responses-ttl-s` | start, deploy | `MSHIP_RESPONSES_TTL_S` | `2592000` | TTL in seconds for stored `/v1/responses` conversation state, at least `86400` (24 hours); `<=0` disables expiry |
@@ -364,6 +364,23 @@ If it's unset (the default), or a request doesn't carry the header, the caller l
 
 For `sherpa_onnx`, `provider` is always `cpu` and the thread count is derived from `num_cpus`; neither is user-supplied.
 
+## The memory budget
+
+Every replica of a loader with a memory setting works out how much memory it may use when it loads, and passes it to its engine, with preflight on or off:
+
+- A fractional `num_gpus`: the smaller of its share of the GPU's total and the memory free at load. Loads on a node run one at a time, so the free figure is current; the share caps it because Ray has promised the rest of the GPU to other deploys.
+- A whole GPU: the memory free on each of its GPUs, less 1 GiB.
+- `num_gpus: 0`: the node's free RAM (a container memory limit counts) less a reserve of 5% of its RAM, Ray's out-of-memory headroom (5% at Ray's default `RAY_memory_usage_threshold` of 0.95) and 1 GiB.
+
+| Loader | Setting |
+|---|---|
+| `vllm` | `gpu_memory_utilization`: the budget over the GPU's total (host RAM on CPU), at most the share or `0.9` |
+| `llama_server` | `-fitt`, the memory llama.cpp leaves free on each device when it fits a context or offload you left unset |
+| `stable_diffusion_cpp` | `max_vram` on a fractional `num_gpus`; a whole GPU and the CPU keep sd.cpp's own fit against free memory |
+| `diffusers` | `torch.cuda.set_per_process_memory_fraction` on a fractional `num_gpus` |
+
+A value you set in the model's config wins. When the probe reads no GPU or no RAM, the engine keeps its own defaults and the replica logs a warning. Each replica logs its budget once, with the figures it came from and the setting it became. So a whole-GPU `vllm` deploy next to other memory users loads with a smaller KV cache instead of failing at startup, and a fractional deploy can come out below its share when the GPU has less free.
+
 ## Sharing one GPU
 
 A fractional `num_gpus` (`0 < n < 1`) lets two or more deploys share one physical GPU via Ray's own fractional scheduling — e.g. a `vllm` model at `0.7` and a `llama_server` model at `0.3` on the same card. Keep fractions on one GPU summing to **at most 0.9**: the remaining headroom covers each engine's fixed pre-allocation overhead (CUDA context, etc.) outside the declared share.
@@ -372,16 +389,16 @@ Each GPU-capable loader sizes and enforces its share differently:
 
 | Loader | Enforcement |
 |---|---|
-| `vllm` | Hard — allocates `total VRAM × gpu_memory_utilization` (a fractional `num_gpus` sets this directly) and fails at startup if it doesn't fit |
-| `diffusers` | Hard — `torch.cuda.set_per_process_memory_fraction` caps the process; allocating past it OOMs |
-| `llama_server` | Static — preflight sizes `n_ctx`/`n_gpu_layers` to fit the declared share; llama.cpp allocates upfront and never grows |
+| `vllm` | Hard — allocates `total VRAM × gpu_memory_utilization`, from the [memory budget](#the-memory-budget), and fails at startup if it doesn't fit |
+| `diffusers` | Hard — `torch.cuda.set_per_process_memory_fraction` caps the process at the budget; allocating past it OOMs |
+| `llama_server` | Static — llama.cpp fits unset `n_ctx`/`n_gpu_layers` inside the budget, and preflight checks the fit up front; it allocates upfront and never grows |
 | `whispercpp` | None (Metal only) — `num_gpus > 0` is a plain on/off switch, no VRAM knob to size |
-| `stable_diffusion_cpp` | Soft — preflight sets sd.cpp's `--max-vram` budget inside the share; the CUDA context and driver allocations sit outside it, so preflight leaves room for them |
+| `stable_diffusion_cpp` | Soft — sd.cpp's `--max-vram` is the budget less the CUDA context and driver allocations, which sit outside it |
 | `sherpa_onnx` | N/A — never touches a GPU; `num_gpus` is ignored (forced to `0`) |
 
-Preflight sizes a fractional deploy from its **declared share of the GPU's total capacity**, not free VRAM at that moment; if free VRAM falls short, it logs a warning naming both numbers.
+A fractional deploy is sized to the smaller of its **declared share of the GPU's total capacity** and the memory free when it loads; when free memory falls short of the share, it logs a warning naming both numbers and comes out below its share.
 
-On a `cuda` node whose GPU is integrated (an NVIDIA DGX Spark's GB10), the GPU's memory is also system RAM, and NVIDIA's monitoring library can't report it. Preflight asks CUDA whether the GPU is integrated, the same check llama.cpp and vLLM make, and sizes deploys from `/proc/meminfo`: the GPU's total is the node's RAM, and what's free is `MemAvailable` less a reserve of 5% of RAM, Ray's out-of-memory headroom (5% at Ray's default `RAY_memory_usage_threshold` of 0.95) and 1 GiB. A whole-GPU `vllm` deploy gets `gpu_memory_utilization` set to that free share, at most 0.9, since 0.9 of the total would be more than is free. Fractions are of the node's RAM: keep them summing to **at most 0.85** there, so the OS and Ray stay under Ray's threshold.
+On a `cuda` node whose GPU is integrated (an NVIDIA DGX Spark's GB10), the GPU's memory is also system RAM, and NVIDIA's monitoring library can't report it. Preflight asks CUDA whether the GPU is integrated, the same check llama.cpp and vLLM make, and sizes deploys from `/proc/meminfo`: the GPU's total is the node's RAM, and what's free is `MemAvailable` less a reserve of 5% of RAM, Ray's out-of-memory headroom (5% at Ray's default `RAY_memory_usage_threshold` of 0.95) and 1 GiB. A whole-GPU `vllm` deploy gets `gpu_memory_utilization` from that free memory less 1 GiB, at most 0.9, as on any GPU. Fractions are of the node's RAM: keep them summing to **at most 0.85** there, so the OS and Ray stay under Ray's threshold.
 
 On a `vulkan` node whose GPU is integrated (an AMD APU such as Strix Halo), the GPU's memory is system RAM. Preflight sizes a `llama_server` deploy, whole or fractional, against what is really free: on AMD, the free part of the BIOS carve-out plus the free GTT, capped by `MemAvailable` less the same reserve as on a DGX Spark. It reads `/proc/meminfo`, not the container's memory limit, because GTT allocations don't count against `docker run --memory`. llama.cpp's own free figure ignores RAM that other processes hold, so without this a model loaded next to a `vllm` CPU deploy would be sized as if that RAM were still free.
 
@@ -435,7 +452,7 @@ Example: model: lmstudio-community/Qwen2.5-7B-Instruct-GGUF:*Q4_K_M.gguf
 
 Chat/generation, embeddings, transcription, and translation. Configured via `vllm_engine_kwargs`.
 
-Two vLLM settings are **not** keys here, because modelship derives them and setting them is a config error: `model` (the engine always loads the resolved top-level `model:`) and `gpu_memory_utilization` (a fractional `num_gpus` for a shared GPU, else a preflight recommendation, else `0.9` — `0.4` on CPU, where vLLM reads it as a *host RAM* fraction instead of VRAM).
+Two vLLM settings are **not** keys here, because modelship derives them and setting them is a config error: `model` (the engine always loads the resolved top-level `model:`) and `gpu_memory_utilization` (preflight's recommendation when it makes one, else the [memory budget](#the-memory-budget) over the GPU's total, at most the share or `0.9`; on CPU, where vLLM reads it as a *host RAM* fraction instead of VRAM, the RAM budget over the node's RAM; `0.9`, or `0.4` on CPU, when the probe reads nothing). A tensor- or pipeline-parallel deploy keeps `0.9`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -490,7 +507,7 @@ vllm_engine_kwargs:
 
 Installable via the `vllm-cpu` extra (paired with `num_gpus: 0`) for quantized chat with no GPU — safetensors, or AWQ/GPTQ/compressed-tensors quants (CPU backend supports AWQ/GPTQ on x86 plus INT8 W8A8); GGUF is rejected here too.
 
-`gpu_memory_utilization` means *host RAM* fraction on CPU, not VRAM — modelship's default drops to `0.4` (vLLM's own `0.9` would try to reserve 90% of node RAM and fail at worker init). Since it isn't a settable key, preflight's recommendation (from actual free RAM and the model's weight footprint) always applies when it can compute one; the `0.4` fallback only kicks in when preflight declines (e.g. unreadable `config.json`). Set `max_model_len` explicitly for finer control. vLLM also reads `VLLM_CPU_KVCACHE_SPACE` (fixed GiB budget) and `VLLM_CPU_OMP_THREADS_BIND` (thread pinning) directly from the environment — vLLM-native, not modelship config.
+`gpu_memory_utilization` means *host RAM* fraction on CPU, not VRAM (vLLM's own `0.9` would try to reserve 90% of node RAM and fail at worker init). Since it isn't a settable key, preflight's recommendation (the model's weights plus about four full-length sequences of KV cache, inside the RAM budget) applies when it can compute one; otherwise the RAM [budget](#the-memory-budget) over the node's RAM does, and `0.4` only when RAM can't be read. Set `max_model_len` explicitly for finer control. vLLM also reads `VLLM_CPU_KVCACHE_SPACE` (fixed GiB budget) and `VLLM_CPU_OMP_THREADS_BIND` (thread pinning) directly from the environment — vLLM-native, not modelship config.
 
 Minimum config — preflight fills in the rest:
 
@@ -669,7 +686,7 @@ Runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `s
 
 `num_gpus` is `0` (CPU), a fraction below `1` (shares one GPU), or `1`. sd-server queues requests and generates one at a time. A client that disconnects cancels its request, queued or running; a running one stops at the end of its current sampling step.
 
-On a fractional `num_gpus`, preflight passes sd.cpp a GPU budget (`max_vram`): the share of the GPU's total, less what sd.cpp doesn't count (1 GiB on `cuda`, 0.25 GiB on `vulkan` and `metal`). When the model's files plus 0.5 GiB fit that budget, it sets `auto_fit: false` and the weights stay on the GPU, with sd.cpp splitting a large image's compute to stay inside the budget. When they don't, it leaves sd.cpp's auto-fit on and logs a warning. Auto-fit puts what doesn't fit on the GPU in RAM, up to the free RAM less 2 GiB or 10%, and reads the rest from disk as it runs. It reads the node's free RAM, not a container's memory limit. A whole GPU keeps sd.cpp's own fitting.
+On a fractional `num_gpus`, the loader passes sd.cpp a GPU budget (`max_vram`), with preflight on or off: the [memory budget](#the-memory-budget) (the smaller of the share and the memory free at load), less what sd.cpp doesn't count (1 GiB on `cuda`, 0.25 GiB on `vulkan` and `metal`). When the model's files plus 0.5 GiB fit that budget, preflight sets `auto_fit: false` and the weights stay on the GPU, with sd.cpp splitting a large image's compute to stay inside the budget. When they don't, it leaves sd.cpp's auto-fit on and logs a warning. Auto-fit puts what doesn't fit on the GPU in RAM, up to the free RAM less 2 GiB or 10%, and reads the rest from disk as it runs. It reads the node's free RAM, not a container's memory limit. A whole GPU keeps sd.cpp's own fitting.
 
 Configured via `stable_diffusion_cpp_config`:
 
@@ -686,7 +703,7 @@ Configured via `stable_diffusion_cpp_config`:
 | `flash_attn` | string | sd.cpp's (`auto`) | `on`, `off`, `auto`, or module assignments such as `auto,vae=off` (`--flash-attn`) |
 | `clip_on_cpu` / `vae_on_cpu` | bool | `false` | Run the text encoder / VAE on the CPU on a GPU deploy (`--backend te=cpu,vae=cpu,<gpu>`) |
 | `offload_to_cpu` | bool | `false` | Keep weights in RAM and move them to the GPU when needed (`--offload-to-cpu`) |
-| `max_vram` | float | set by preflight | GPU budget in GiB (`--max-vram`) |
+| `max_vram` | float | the memory budget on a fractional `num_gpus` | GPU budget in GiB (`--max-vram`) |
 | `auto_fit` | bool | set by preflight | sd.cpp's placement of weights by free memory (`--auto-fit`) |
 | `diffusion_model_path` / `clip_l_path` / `clip_g_path` / `t5xxl_path` / `vae_path` | string | — | Standalone component paths for split checkpoints (pre-placed local paths) |
 

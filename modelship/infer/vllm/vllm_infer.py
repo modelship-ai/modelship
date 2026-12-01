@@ -59,13 +59,14 @@ from vllm.usage.usage_lib import UsageContext as VllmUsageContext
 from vllm.v1.engine.async_llm import AsyncLLM as VllmAsyncLLM
 
 from modelship.hardware import discover_hardware
+from modelship.hardware.budget import log_budget, memory_budget
+from modelship.hardware.limits import resolve_gpu_memory_utilization
 from modelship.infer.base_infer import MINIMAL_WAV, BaseInfer, ClientDisconnectedError
 from modelship.infer.infer_config import (
     ModelshipModelConfig,
     ModelUsecase,
     RawRequestProxy,
     VllmEngineConfig,
-    resolve_gpu_memory_utilization,
 )
 from modelship.infer.vllm import engine_ops
 from modelship.infer.vllm.capabilities import VllmCapabilities
@@ -110,7 +111,7 @@ from modelship.openai.utils.chat import (
     truncate_messages_to_fit,
 )
 from modelship.openai.utils.responses import build_response_from_parsed, responses_validation_error
-from modelship.preflight import merge_with_user_overrides, run_preflight
+from modelship.preflight import recommend_and_merge
 from modelship.utils import base_request_id
 from modelship.utils.socket_dir import session_socket_dir
 
@@ -340,16 +341,14 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         # Preflight: hardware-aware safe defaults the user can override.
         # User-supplied values always win; divergences are logged so
         # misconfigured deploys are visible without spelunking vLLM logs.
-        recommendation = run_preflight(model_config, discover_hardware())
-        if recommendation:
-            logger.info("preflight recommendation for '%s': %s", model_config.name, recommendation)
-        else:
-            logger.info("preflight recommendation for '%s': none", model_config.name)
-        config_engine_kwargs = merge_with_user_overrides(recommendation, user_overrides, model_name=model_config.name)
+        hw = discover_hardware()
+        budget = memory_budget(model_config, hw)
+        config_engine_kwargs = recommend_and_merge(model_config, hw, budget, user_overrides)
         # Derived, not a config key: popped before the kwargs model, which forbids it.
         self._gpu_memory_utilization = resolve_gpu_memory_utilization(
-            model_config, config_engine_kwargs.pop("gpu_memory_utilization", None)
+            model_config, budget, config_engine_kwargs.pop("gpu_memory_utilization", None)
         )
+        log_budget(model_config, budget, f"gpu_memory_utilization={self._gpu_memory_utilization}")
 
         self.vllm_engine_kwargs: VllmEngineConfig = VllmEngineConfig(**config_engine_kwargs)
         # Derived at the engine boundary, so logged beside the kwargs dump

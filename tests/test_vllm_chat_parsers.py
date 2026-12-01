@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from modelship.hardware import HardwareProfile
 from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig, ModelUsecase, VllmEngineConfig
 from modelship.infer.vllm import vllm_infer
 from modelship.infer.vllm.vllm_infer import VllmInfer, _ChatParsers
@@ -79,9 +80,9 @@ def _build(
         assert template is not None
         return SimpleNamespace(get_chat_template=lambda: template, get_vocab=lambda: {"<think>": 1, "</think>": 2})
 
-    monkeypatch.setattr(vllm_infer, "run_preflight", lambda config, hw: {})
-    monkeypatch.setattr(vllm_infer, "discover_hardware", lambda: None)
-    monkeypatch.setattr(vllm_infer, "resolve_gpu_memory_utilization", lambda config, recommended: 0.9)
+    monkeypatch.setattr(vllm_infer, "recommend_and_merge", lambda config, hw, budget, user, derived=None: dict(user))
+    monkeypatch.setattr(vllm_infer, "discover_hardware", HardwareProfile)
+    monkeypatch.setattr(vllm_infer, "resolve_gpu_memory_utilization", lambda config, budget, recommended: 0.9)
     monkeypatch.setattr(vllm_infer, "VllmAsyncEngineArgs", EngineArgs)
     monkeypatch.setattr(vllm_infer, "VllmAsyncLLM", Engine)
     monkeypatch.setattr(

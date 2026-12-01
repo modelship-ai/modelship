@@ -18,7 +18,6 @@ from modelship.infer.infer_config import (
     ModelUsecase,
     StableDiffusionCppConfig,
     VllmEngineConfig,
-    resolve_gpu_memory_utilization,
 )
 from modelship.utils.config_schema import parse_deployment_name
 
@@ -359,19 +358,6 @@ class TestModelshipModelConfig:
             num_gpus=0.70,
         )
         assert config.num_gpus == 0.70
-
-    @pytest.mark.parametrize(("num_gpus", "expected"), [(0.5, 0.5), (1, 0.9), (0, 0.4)])
-    def test_gpu_memory_utilization_resolves_from_num_gpus(self, num_gpus, expected):
-        """A fractional num_gpus is the share Ray reserved, so it caps vLLM too;
-        anything else takes the loader-appropriate default (0.4 on CPU)."""
-        config = ModelshipModelConfig(
-            name="test-llm",
-            model="some-model",
-            usecase=ModelUsecase.generate,
-            loader=ModelLoader.vllm,
-            num_gpus=num_gpus,
-        )
-        assert resolve_gpu_memory_utilization(config) == expected
 
     @pytest.mark.parametrize(("key", "value"), [("gpu_memory_utilization", 0.6), ("model", "other/m")])
     @pytest.mark.parametrize("num_gpus", [0, 0.5, 1])

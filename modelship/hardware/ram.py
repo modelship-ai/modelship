@@ -191,3 +191,11 @@ def shared_gpu_free_bytes() -> int | None:
         logger.debug("preflight: psutil available-RAM probe failed", exc_info=True)
         return None
     return max(0, int(mem.available) - ram_reserve_bytes(int(mem.total)))
+
+
+def physical_ram_mib() -> int:
+    """All physical RAM in MiB, the figure llama.cpp's CPU device reports as free; 0 when unreadable."""
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 1024**2
+    except (ValueError, OSError):
+        return 0

@@ -25,8 +25,6 @@ from modelship.utils.config_schema import (
     StableDiffusionCppConfig,
     VllmEngineConfig,
     WhispercppConfig,
-    default_gpu_memory_utilization,
-    resolve_gpu_memory_utilization,
 )
 
 __all__ = [
@@ -44,10 +42,8 @@ __all__ = [
     "StableDiffusionCppConfig",
     "VllmEngineConfig",
     "WhispercppConfig",
-    "default_gpu_memory_utilization",
     "get_disconnect_registry",
     "reset_disconnect_registry",
-    "resolve_gpu_memory_utilization",
 ]
 
 _logger = get_logger("config")

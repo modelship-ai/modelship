@@ -10,7 +10,9 @@ import httpx
 from pydantic import ValidationError
 
 from modelship.hardware import discover_hardware
+from modelship.hardware.budget import log_budget, memory_budget
 from modelship.hardware.devices import device_args
+from modelship.hardware.limits import llama_fit_margin_mib
 from modelship.infer.base_infer import BaseInfer, ClientDisconnectedError
 from modelship.infer.engine_stats import EngineRequestStats
 from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig, ModelUsecase, RawRequestProxy
@@ -52,7 +54,7 @@ from modelship.openai.utils.chat import (
     truncate_messages_to_fit,
 )
 from modelship.openai.utils.responses import build_response_from_parsed, responses_validation_error
-from modelship.preflight import merge_with_user_overrides, run_preflight
+from modelship.preflight import recommend_and_merge
 from modelship.utils import base_request_id, random_uuid
 from modelship.utils.socket_dir import session_socket_dir
 from modelship.utils.variant import current_variant
@@ -62,8 +64,11 @@ logger = get_logger("infer.llama_server")
 _STARTUP_TIMEOUT_S = float(os.environ.get("MSHIP_LLAMA_SERVER_STARTUP_TIMEOUT", "900"))
 
 
-def serve_args(model_path: str, model_config: ModelshipModelConfig, config: LlamaServerConfig) -> list[str]:
-    """`llama serve`'s flags after `--host`. bench/rawllama_entrypoint.py launches with them too."""
+def serve_args(
+    model_path: str, model_config: ModelshipModelConfig, config: LlamaServerConfig, fit_margin_mib: int | None
+) -> list[str]:
+    """`llama serve`'s flags after `--host`; `fit_margin_mib` is `llama_fit_margin_mib`'s, None when the budget is
+    empty. bench/rawllama_entrypoint.py launches with them too."""
     args = [
         "-m",
         model_path,
@@ -89,6 +94,8 @@ def serve_args(model_path: str, model_config: ModelshipModelConfig, config: Llam
         str(config.cache_ram_mib),
     ]
     args += device_args(model_config.num_gpus)
+    if fit_margin_mib is not None:
+        args += ["-fitt", str(fit_margin_mib)]
     if model_config.num_gpus > 0:
         args += ["-ngl", str(config.n_gpu_layers)]
         if config.tensor_split:
@@ -137,12 +144,13 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         user_config = model_config.llama_server_config or LlamaServerConfig()
         user_overrides = user_config.model_dump(exclude_unset=True)
 
-        recommendation = run_preflight(model_config, discover_hardware())
-        if recommendation:
-            logger.info("preflight recommendation for '%s': %s", model_config.name, recommendation)
-        else:
-            logger.info("preflight recommendation for '%s': none", model_config.name)
-        merged = merge_with_user_overrides(recommendation, user_overrides, model_name=model_config.name)
+        hw = discover_hardware()
+        budget = memory_budget(model_config, hw)
+        self._fit_margin_mib = llama_fit_margin_mib(budget)
+        log_budget(
+            model_config, budget, "no -fitt" if self._fit_margin_mib is None else f"-fitt {self._fit_margin_mib}"
+        )
+        merged = recommend_and_merge(model_config, hw, budget, user_overrides)
         self.config = user_config.model_copy(update=merged)
 
         self._server: ServerProcess | None = None
@@ -202,7 +210,13 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
     async def _launch(self, binary: str, model_path: str) -> None:
         self._socket = os.path.join(session_socket_dir(), f"llama-{secrets.token_hex(4)}.sock")
 
-        args = [binary, "serve", "--host", self._socket, *serve_args(model_path, self.model_config, self.config)]
+        args = [
+            binary,
+            "serve",
+            "--host",
+            self._socket,
+            *serve_args(model_path, self.model_config, self.config, self._fit_margin_mib),
+        ]
 
         self._server = ServerProcess("llama-server", self.model_config.name, self.backend_died)
         await self._server.launch(args)

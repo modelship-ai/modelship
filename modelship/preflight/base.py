@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from typing import Any, Protocol
 
+from modelship.hardware.budget import MemoryBudget
 from modelship.hardware.profile import HardwareProfile
 from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig
 from modelship.logging import get_logger
@@ -15,8 +16,8 @@ class ModelNotSizedError(Exception):
 
 
 class BasePreflight(Protocol):
-    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
-        """Return a dict keyed on the loader config's field names. Empty dict
+    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
+        """Return a dict keyed on the loader config's field names, sized within `budget`. Empty dict
         means no recommendation (estimator can't reason about this config)."""
         ...
 
@@ -32,13 +33,13 @@ def get_preflight(loader: ModelLoader) -> BasePreflight | None:
     return _REGISTRY.get(loader)
 
 
-def run_preflight(config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
+def run_preflight(config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
     """Look up the loader's estimator and run it. Returns `{}` if no estimator
     is registered, the estimator declines (no resolved path, missing config,
     etc.) or it fails. Raises only `ModelNotSizedError`."""
     if os.environ.get("MSHIP_PREFLIGHT", "true").lower() == "false":
         logger.info(
-            "preflight disabled via MSHIP_PREFLIGHT=false for '%s'; using loader defaults + user config",
+            "preflight disabled via MSHIP_PREFLIGHT=false for '%s'; using the memory budget + user config",
             config.name,
         )
         return {}
@@ -50,12 +51,26 @@ def run_preflight(config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str
     if impl is None:
         return {}
     try:
-        return impl.recommend(config, hw)
+        return impl.recommend(config, hw, budget)
     except ModelNotSizedError:
         raise
     except Exception:
         logger.exception("preflight estimator raised for '%s'; ignoring recommendation", config.name)
         return {}
+
+
+def recommend_and_merge(
+    config: ModelshipModelConfig,
+    hw: HardwareProfile,
+    budget: MemoryBudget,
+    user_overrides: dict[str, Any],
+    derived: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A loader's config keys: what it `derived` from the budget, then preflight's recommendation, then the
+    user's config, each over the one before."""
+    recommendation = run_preflight(config, hw, budget)
+    logger.info("preflight recommendation for '%s': %s", config.name, recommendation or "none")
+    return merge_with_user_overrides({**(derived or {}), **recommendation}, user_overrides, model_name=config.name)
 
 
 def merge_with_user_overrides(

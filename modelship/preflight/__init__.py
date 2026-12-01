@@ -19,6 +19,7 @@ from modelship.preflight.base import (
     BasePreflight,
     ModelNotSizedError,
     merge_with_user_overrides,
+    recommend_and_merge,
     run_preflight,
 )
 
@@ -26,5 +27,6 @@ __all__ = [
     "BasePreflight",
     "ModelNotSizedError",
     "merge_with_user_overrides",
+    "recommend_and_merge",
     "run_preflight",
 ]
