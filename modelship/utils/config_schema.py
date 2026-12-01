@@ -336,7 +336,7 @@ class ModelshipModelConfig(_StrictModel):
         elif self.loader == ModelLoader.llama_server:
             key = "llama_server_config.n_ctx"
             server = self.llama_server_config
-            fixed = server is not None and "n_ctx" in server.model_fields_set
+            fixed = server is not None and server.n_ctx is not None
         else:
             return self
         if not fixed:
