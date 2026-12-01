@@ -29,6 +29,7 @@ from modelship.openai.api import ModelshipAPI
 from modelship.utils.runtime_env import GATEWAY_ENV_VARS, build_env_vars, env_setting
 from modelship.utils.socket_dir import is_private_dir, socket_root
 from modelship.utils.variant import current_variant
+from modelship.worker_setup import WORKER_RUNTIME_ENV
 
 if TYPE_CHECKING:
     from ray._private.node import Node
@@ -358,7 +359,13 @@ def start_head(lib_level: int) -> int:
     _check_ports_free(ports)
     prune_ray_sessions()
     # "local" always starts a new instance, ignoring RAY_ADDRESS and the discovery marker.
-    ray.init(address="local", ignore_reinit_error=True, logging_level=lib_level, **init_kwargs)
+    ray.init(
+        address="local",
+        ignore_reinit_error=True,
+        logging_level=lib_level,
+        runtime_env=WORKER_RUNTIME_ENV,
+        **init_kwargs,
+    )
     _pin_ray_log_levels(lib_level)
     return init_kwargs["num_gpus"]
 
@@ -405,7 +412,7 @@ def _with_default_port(address: str, port: int) -> str:
 def attach_cluster(lib_level: int) -> None:
     """Connect this process as a driver to the cluster of a node on this machine."""
     try:
-        ray.init(address="auto", ignore_reinit_error=True, logging_level=lib_level)
+        ray.init(address="auto", ignore_reinit_error=True, logging_level=lib_level, runtime_env=WORKER_RUNTIME_ENV)
     # A wrong token raises ConnectionError; a missing one in token mode, AuthenticationError.
     except (ConnectionError, AuthenticationError):
         sys.exit(

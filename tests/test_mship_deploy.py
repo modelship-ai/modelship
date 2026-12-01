@@ -1720,6 +1720,11 @@ class TestStartHead:
             assert serve_utils.start_head(20) == 1
         assert mock_init.call_args.kwargs["num_gpus"] == 1
 
+    def test_names_the_worker_setup_hook_for_its_job(self):
+        from modelship.worker_setup import WORKER_RUNTIME_ENV
+
+        assert self._init_call({})["runtime_env"] == WORKER_RUNTIME_ENV
+
     @pytest.mark.parametrize(
         ("count", "error", "mask", "reason"),
         [
