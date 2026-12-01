@@ -8,11 +8,11 @@ once `DEATHS_PER_REPLICA` times its replica ceiling of its replicas died.
 A death seen in Serve's list is not counted when the replica:
 - was seen running, or was recovered after a Serve controller restart;
 - was stopped at the read its deployment's target dropped (a scale-down);
-- was lost with its node, or stopped on a draining one;
 - belongs to an app a running deploy request owns;
 - reported a sizing refusal (`ModelNotSizedError`), which is retried until it fits.
 
-The count resets once every target replica of the app runs.
+The count resets once every target replica of the app runs. A replica lost with its node counts: a load that
+takes its node down is the model's fault, and a node lost for another reason adds at most one count per app.
 """
 
 from collections.abc import Callable
@@ -33,7 +33,7 @@ _RECOVERING = "RECOVERING"
 _STOPPING = "STOPPING"
 _DELETING = "DELETING"
 _DEPLOY_FAILED = "DEPLOY_FAILED"
-_UNREPORTED = "exited without reporting an error (killed, e.g. out of memory, or crashed)"
+_UNREPORTED = "exited without reporting an error (crashed, killed, e.g. out of memory, or lost with its node)"
 
 
 class Lifecycle(Enum):
@@ -99,13 +99,11 @@ class ReplicaDeaths:
         self._apps: dict[str, _AppDeaths] = {}
         # the first read only marks what's already dead as judged
         self._baselined = False
-        self._nodes_unknown = False
 
     def observe(self, snapshot: ServeSnapshot, in_flight: Callable[[str], bool]) -> list[Stop]:
         """Counts the load deaths *snapshot* shows; the apps to stop, none of them *in_flight*."""
         baseline = not self._baselined
         self._baselined = True
-        nodes_known = self._check_nodes(snapshot)
         listed_ids: set[str] = set()
         unhealthy: set[str] = set()
         apps: set[str] = set()
@@ -121,7 +119,7 @@ class ReplicaDeaths:
             apps.add(listed.app)
             deaths = self._apps.setdefault(listed.app, _AppDeaths())
             deaths.limit = _limit(listed.ceiling)
-            self._observe_deployment(listed, deaths, baseline, nodes_known, snapshot, in_flight)
+            self._observe_deployment(listed, deaths, baseline, in_flight)
             if not _healthy(listed):
                 unhealthy.add(listed.app)
         stops = []
@@ -169,26 +167,11 @@ class ReplicaDeaths:
                 deaths.reset()
                 deaths.pending_reason = None
 
-    def _check_nodes(self, snapshot: ServeSnapshot) -> bool:
-        if snapshot.nodes_error is None:
-            if self._nodes_unknown:
-                logger.info("Ray's nodes can be read again; counting replica deaths")
-            self._nodes_unknown = False
-            return True
-        if not self._nodes_unknown:
-            logger.warning(
-                "Could not read Ray's nodes; not counting replica deaths until it can: %s", snapshot.nodes_error
-            )
-        self._nodes_unknown = True
-        return False
-
     def _observe_deployment(
         self,
         listed: ListedDeployment,
         deaths: _AppDeaths,
         baseline: bool,
-        nodes_known: bool,
-        snapshot: ServeSnapshot,
         in_flight: Callable[[str], bool],
     ) -> None:
         key = (listed.app, listed.deployment)
@@ -209,11 +192,8 @@ class ReplicaDeaths:
             if baseline or scaled_down:
                 self._judged.add(replica.replica)
                 continue
-            if not nodes_known:
-                # classified at the next read that can tell where it died
-                continue
             self._judged.add(replica.replica)
-            self._judge(listed.app, replica, deaths, snapshot, in_flight)
+            self._judge(listed.app, replica, deaths, in_flight)
 
     def _see(self, replica: ListedReplica) -> Lifecycle | None:
         lifecycle = self._lifecycles.get(replica.replica)
@@ -232,20 +212,11 @@ class ReplicaDeaths:
         app: str,
         replica: ListedReplica,
         deaths: _AppDeaths,
-        snapshot: ServeSnapshot,
         in_flight: Callable[[str], bool],
     ) -> None:
         """Counts *replica*'s death unless one of the module docstring's exclusions applies."""
         # A STARTED replica finished its constructor, so its death is not a load death.
         if self._lifecycles.get(replica.replica) not in (None, Lifecycle.STARTING):
-            return
-        if replica.node_id not in snapshot.alive_nodes:
-            logger.info("%s: replica %s was lost with its node %s; not counted", app, replica.replica, replica.node_id)
-            return
-        if replica.node_id in snapshot.draining_nodes:
-            logger.info(
-                "%s: replica %s stopped on draining node %s; not counted", app, replica.replica, replica.node_id
-            )
             return
         # Only a death outside a request is acted on; the request's worker owns its apps.
         if in_flight(app) or replica.replica in deaths.counted:

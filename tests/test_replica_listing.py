@@ -10,7 +10,6 @@ import ray.serve.context
 from ray.serve.context import _get_global_client
 from ray.serve.exceptions import RayServeException
 
-from modelship.deploy import replica_listing
 from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot, read_serve_snapshot
 
 
@@ -39,23 +38,8 @@ def serve(monkeypatch) -> dict:
     return details
 
 
-@pytest.fixture
-def nodes(monkeypatch) -> SimpleNamespace:
-    state = SimpleNamespace(calls=0, alive=["n1"], dead=["n2"], draining={"n3": 0}, error=None)
-
-    def list_nodes():
-        state.calls += 1
-        if state.error:
-            raise state.error
-        return [{"NodeID": n, "Alive": True} for n in state.alive] + [{"NodeID": n, "Alive": False} for n in state.dead]
-
-    monkeypatch.setattr(replica_listing.ray, "nodes", list_nodes)
-    monkeypatch.setattr(ray._private.state.state, "get_draining_nodes", lambda: state.draining)
-    return state
-
-
 class TestReadServeSnapshot:
-    def test_each_deployment_with_its_replicas_target_ceiling_and_status(self, serve, nodes):
+    def test_each_deployment_with_its_replicas_target_ceiling_and_status(self, serve):
         serve["applications"]["g.a-1"] = _app(
             "DEPLOYING",
             ModelDeployment=_deployment(
@@ -80,27 +64,17 @@ class TestReadServeSnapshot:
                 )
             ]
         )
-        assert nodes.calls == 0
 
-    def test_an_autoscaled_deployments_ceiling_is_its_max_replicas(self, serve, nodes):
+    def test_an_autoscaled_deployments_ceiling_is_its_max_replicas(self, serve):
         config = {"autoscaling_config": {"min_replicas": 0, "max_replicas": 4}}
         serve["applications"]["g.a-1"] = _app(ModelDeployment=_deployment(target=0, config=config))
         (listed,) = read_serve_snapshot().deployments
         assert (listed.target, listed.ceiling) == (0, 4)
 
-    def test_dead_replicas_bring_the_nodes(self, serve, nodes):
+    def test_dead_replicas_are_listed_with_their_node(self, serve):
         dead = [{"replica_id": "r0", "state": "STOPPED", "node_id": "n2"}]
         serve["applications"]["g.a-1"] = _app(ModelDeployment=_deployment(dead=dead))
-        snapshot = read_serve_snapshot()
-        assert snapshot.deployments[0].dead == [ListedReplica("r0", "STOPPED", "n2")]
-        assert (snapshot.alive_nodes, snapshot.draining_nodes) == (frozenset({"n1"}), frozenset({"n3"}))
-        assert snapshot.nodes_error is None
-
-    def test_unreadable_nodes_are_marked_unknown(self, serve, nodes):
-        nodes.error = RuntimeError("gcs down")
-        dead = [{"replica_id": "r0", "state": "STOPPED", "node_id": "n2"}]
-        serve["applications"]["g.a-1"] = _app(ModelDeployment=_deployment(dead=dead))
-        assert read_serve_snapshot().nodes_error == "RuntimeError: gcs down"
+        assert read_serve_snapshot().deployments[0].dead == [ListedReplica("r0", "STOPPED", "n2")]
 
     def test_no_controller_raises(self, monkeypatch):
         # Ray's own lookup, with no controller registered and no client cached
@@ -114,7 +88,7 @@ class TestReadServeSnapshot:
         with pytest.raises(RayServeException, match="There is no Serve instance running"):
             read_serve_snapshot()
 
-    def test_replica_states_lists_every_live_replica(self, serve, nodes):
+    def test_replica_states_lists_every_live_replica(self, serve):
         serve["applications"] = {
             "g.a-1": _app(
                 ModelDeployment=_deployment(
@@ -178,7 +152,3 @@ class TestServeStillListsReplicas:
 
         states = {"STARTING", "UPDATING", "RECOVERING", "RUNNING", "STOPPING", "PENDING_MIGRATION"}
         assert states <= {state.value for state in ReplicaState}
-
-    def test_draining_nodes_can_be_read(self):
-        assert "get_draining_nodes" in dir(ray._private.state.GlobalState)
-        assert "accessor.get_draining_nodes()" in inspect.getsource(ray._private.state.GlobalState.get_draining_nodes)

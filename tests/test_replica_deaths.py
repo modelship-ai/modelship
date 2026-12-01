@@ -9,7 +9,7 @@ from modelship.utils.config_schema import FINGERPRINT_LEN
 APP = f"g.qwen-{'a' * FINGERPRINT_LEN}"
 OTHER = f"g.kokoro-{'b' * FINGERPRINT_LEN}"
 PIPELINE = f"g.voice-p{'c' * FINGERPRINT_LEN}"
-_GENERIC = "exited without reporting an error (killed, e.g. out of memory, or crashed)"
+_GENERIC = "exited without reporting an error (crashed, killed, e.g. out of memory, or lost with its node)"
 
 
 def _deployment(
@@ -32,8 +32,8 @@ def _dead(entry: str | tuple[str, str]) -> ListedReplica:
     return ListedReplica(replica, "STOPPED", node)
 
 
-def _snapshot(*deployments: ListedDeployment, alive=("n1",), draining=(), nodes_error=None) -> ServeSnapshot:
-    return ServeSnapshot(list(deployments), frozenset(alive), frozenset(draining), nodes_error)
+def _snapshot(*deployments: ListedDeployment) -> ServeSnapshot:
+    return ServeSnapshot(list(deployments))
 
 
 def _idle(app: str) -> bool:
@@ -56,12 +56,12 @@ def _count(deaths: ReplicaDeaths, app: str = APP) -> int:
     return len(state.counted) if state is not None else 0
 
 
-def _die(deaths: ReplicaDeaths, *replicas: str, app: str = APP, ceiling: int = 1, in_flight=_idle, **kwargs):
+def _die(deaths: ReplicaDeaths, *replicas: str, app: str = APP, ceiling: int = 1, in_flight=_idle):
     """Each of *replicas* seen loading, then seen dead; returns the stops of the last read."""
     stops = []
     for replica in replicas:
         deaths.observe(_snapshot(_deployment(app, live=[(replica, "STARTING")], ceiling=ceiling)), in_flight)
-        stops = deaths.observe(_snapshot(_deployment(app, dead=[replica], ceiling=ceiling), **kwargs), in_flight)
+        stops = deaths.observe(_snapshot(_deployment(app, dead=[replica], ceiling=ceiling)), in_flight)
     return stops
 
 
@@ -127,21 +127,9 @@ class TestExclusions:
         deaths.observe(_snapshot(_deployment(dead=["r1"], target=1)), _idle)
         assert _count(deaths) == 1
 
-    def test_a_replica_lost_with_its_node_does_not_count(self):
+    def test_a_replica_lost_with_its_node_counts(self):
         deaths = _watched(_deployment())
         deaths.observe(_snapshot(_deployment(dead=[("r1", "gone")])), _idle)
-        assert _count(deaths) == 0
-
-    def test_a_replica_stopped_on_a_draining_node_does_not_count(self):
-        deaths = _watched(_deployment())
-        deaths.observe(_snapshot(_deployment(dead=["r1"]), draining=["n1"]), _idle)
-        assert _count(deaths) == 0
-
-    def test_unknown_nodes_leave_the_dead_for_the_next_read(self):
-        deaths = _watched(_deployment())
-        deaths.observe(_snapshot(_deployment(dead=["r1"]), nodes_error="gcs down"), _idle)
-        assert _count(deaths) == 0
-        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
         assert _count(deaths) == 1
 
     def test_a_sizing_refusal_does_not_count_but_a_later_death_does(self):
