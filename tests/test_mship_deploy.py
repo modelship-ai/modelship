@@ -131,6 +131,12 @@ class TestParseArgs:
         with pytest.raises(SystemExit):
             parse_args(command, [flag])
 
+    @pytest.mark.parametrize("command", ["start", "deploy"])
+    def test_no_preflight_is_an_unknown_argument(self, command, capsys):
+        with pytest.raises(SystemExit):
+            parse_args(command, ["--no-preflight"])
+        assert "unrecognized arguments: --no-preflight" in capsys.readouterr().err
+
     @pytest.mark.parametrize(
         "argv",
         [
@@ -138,7 +144,6 @@ class TestParseArgs:
             ["--model", "org/repo"],
             ["--reconcile"],
             ["--replace-strategy", "stop_start"],
-            ["--no-preflight"],
         ],
     )
     def test_cancel_takes_no_model_options(self, argv, capsys):
@@ -197,7 +202,6 @@ class TestApplyArgsToEnv:
             ("start", ["--node-num-gpus", "2"], "MSHIP_NODE_NUM_GPUS", "2"),
             ("join", ["--gcs-address", "h:1", "--node-labels", "gpu=fast"], "MSHIP_NODE_LABELS", "gpu=fast"),
             ("join", ["--gcs-address", "h:1", "--prune-ray-sessions", "false"], "MSHIP_PRUNE_RAY_SESSIONS", "false"),
-            ("start", ["--no-preflight"], "MSHIP_PREFLIGHT", "false"),
             ("start", ["--no-metrics"], "MSHIP_METRICS", "false"),
             ("join", ["--gcs-address", "h:1", "--log-level", "TRACE"], "MSHIP_LOG_LEVEL", "TRACE"),
             ("deploy", ["--responses-ttl-s", "60"], "MSHIP_RESPONSES_TTL_S", "60.0"),
@@ -228,7 +232,7 @@ class TestApplyArgsToEnv:
 
     @pytest.mark.parametrize("command", ["start", "deploy"])
     def test_absent_flags_leave_env_untouched(self, command):
-        names = ["MSHIP_STATE_STORE", "MSHIP_RAY_AUTH", "MSHIP_PREFLIGHT", "MSHIP_METRICS"]
+        names = ["MSHIP_STATE_STORE", "MSHIP_RAY_AUTH", "MSHIP_METRICS"]
         with patch.dict(os.environ, {}, clear=False):
             for name in names:
                 os.environ.pop(name, None)
@@ -714,9 +718,9 @@ class TestSend:
         assert send.submitted[0].models is None
 
     def test_the_per_deploy_settings_ride_the_request(self, send, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+        monkeypatch.setenv("MSHIP_GATEWAY_NAME", "edge")
         send.run(["--reconcile"])
-        assert send.submitted[0].env["MSHIP_PREFLIGHT"] == "false"
+        assert send.submitted[0].env["MSHIP_GATEWAY_NAME"] == "edge"
 
     def test_the_state_store_is_neither_opened_nor_sent(self, send, monkeypatch):
         monkeypatch.setenv("MSHIP_STATE_STORE", "redis://deploy-host:6379/0")
@@ -1131,7 +1135,8 @@ class TestBuildDeploymentOptions:
         env_vars = build_deployment_options(config)["ray_actor_options"]["runtime_env"]["env_vars"]
         assert env_vars["MSHIP_METRICS"] == "false"
         assert env_vars["MSHIP_GATEWAY_NAME"] == "edge"
-        assert env_vars["MSHIP_PREFLIGHT"] == "false"
+        # Preflight is the model's `preflight` field; the old env switch isn't forwarded.
+        assert "MSHIP_PREFLIGHT" not in env_vars
         # Gateway / memory-store settings: nothing in a model replica reads them.
         assert "MSHIP_RESPONSES_TTL_S" not in env_vars
         assert "MSHIP_STATE_SWEEP_INTERVAL_S" not in env_vars
@@ -1145,10 +1150,10 @@ class TestBuildDeploymentOptions:
             loader=ModelLoader.vllm,
             num_gpus=1,
         )
-        env = {"MSHIP_PREFLIGHT": "false", "MSHIP_STATE_STORE": "redis://deploy-host:6379/0"}
+        env = {"MSHIP_GATEWAY_NAME": "edge", "MSHIP_STATE_STORE": "redis://deploy-host:6379/0"}
         env_vars = build_deployment_options(config, env)["ray_actor_options"]["runtime_env"]["env_vars"]
         assert env_vars["MSHIP_STATE_STORE"] == "redis://head:6379/0"
-        assert env_vars["MSHIP_PREFLIGHT"] == "false"
+        assert env_vars["MSHIP_GATEWAY_NAME"] == "edge"
 
     def test_the_default_state_store_is_forwarded_explicitly(self, monkeypatch):
         monkeypatch.delenv("MSHIP_STATE_STORE", raising=False)
@@ -1164,7 +1169,7 @@ class TestBuildDeploymentOptions:
 
     def test_unset_settings_leave_out_per_deploy_ones_and_default_cluster_ones(self, monkeypatch):
         monkeypatch.delenv("MSHIP_METRICS", raising=False)
-        monkeypatch.delenv("MSHIP_PREFLIGHT", raising=False)
+        monkeypatch.delenv("MSHIP_GATEWAY_NAME", raising=False)
         config = ModelshipModelConfig(
             name="test-model",
             model="some-model",
@@ -1174,7 +1179,7 @@ class TestBuildDeploymentOptions:
         )
         env_vars = build_deployment_options(config)["ray_actor_options"]["runtime_env"]["env_vars"]
         assert env_vars["MSHIP_METRICS"] == "true"
-        assert "MSHIP_PREFLIGHT" not in env_vars
+        assert "MSHIP_GATEWAY_NAME" not in env_vars
 
     def test_cluster_settings_are_this_processes_and_node_settings_are_not_forwarded(self):
         config = ModelshipModelConfig(

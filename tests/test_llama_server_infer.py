@@ -87,13 +87,14 @@ def _write_fake_executable(tmp_path, source: str, name: str = "fake-llama-server
     return str(script)
 
 
-def _make_config(num_gpus: float = 0, **llama_server_kwargs) -> ModelshipModelConfig:
+def _make_config(num_gpus: float = 0, preflight: bool = True, **llama_server_kwargs) -> ModelshipModelConfig:
     cfg = ModelshipModelConfig(
         name="test-model",
         model="org/test-model",
         usecase=ModelUsecase.generate,
         loader=ModelLoader.llama_server,
         num_gpus=num_gpus,
+        preflight=preflight,
         llama_server_config=LlamaServerConfig(**llama_server_kwargs),
     )
     cfg._resolved_path = "/fake/model.gguf"
@@ -126,19 +127,17 @@ class TestFitMargin:
         assert "-fitt" not in llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(), None)
 
     def test_the_replica_derives_it_from_its_share_with_preflight_off(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
         monkeypatch.setenv("MSHIP_VARIANT", "cuda")
         hw = HardwareProfile(gpus=[GPUInfo(0, 16 * 1024**3, "gpu", total_bytes=16 * 1024**3)])
         with patch.object(llama_server_infer, "discover_hardware", return_value=hw):
-            infer = LlamaServerInfer(_make_config(num_gpus=0.5))
+            infer = LlamaServerInfer(_make_config(num_gpus=0.5, preflight=False))
         # 8 GiB outside the share plus the 1 GiB kept inside it.
         assert infer._fit_margin_mib == 9 * 1024
 
     def test_an_empty_budget_passes_none(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
         monkeypatch.setenv("MSHIP_VARIANT", "cuda")
         with patch.object(llama_server_infer, "discover_hardware", return_value=HardwareProfile()):
-            infer = LlamaServerInfer(_make_config(num_gpus=1))
+            infer = LlamaServerInfer(_make_config(num_gpus=1, preflight=False))
         assert infer._fit_margin_mib is None
 
 
@@ -157,9 +156,8 @@ class TestContext:
 
     @pytest.mark.asyncio
     async def test_the_deployed_context_is_read_from_props(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_executable(tmp_path, _FAKE_HEALTHY_SERVER))
-        infer = LlamaServerInfer(_make_config())
+        infer = LlamaServerInfer(_make_config(preflight=False))
         assert infer._slot_ctx is None
         await infer.start()
         try:
@@ -170,9 +168,8 @@ class TestContext:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("slot_ctx", "n_ctx", "budget"), [(8192, None, 8092), (None, 4096, 3996)])
     async def test_truncation_budget_is_the_slots_context(self, monkeypatch, slot_ctx, n_ctx, budget):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
         kwargs = {} if n_ctx is None else {"n_ctx": n_ctx}
-        infer = _infer_with_client(lambda request: httpx.Response(500), **kwargs)
+        infer = _infer_with_client(lambda request: httpx.Response(500), preflight=False, **kwargs)
         if slot_ctx is not None:
             infer._slot_ctx = slot_ctx
         truncate = AsyncMock(side_effect=lambda messages, budget, count: messages)
@@ -184,8 +181,7 @@ class TestContext:
 
     @pytest.mark.asyncio
     async def test_an_unknown_context_skips_truncation(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
-        infer = _infer_with_client(lambda request: httpx.Response(500))
+        infer = _infer_with_client(lambda request: httpx.Response(500), preflight=False)
         truncate = AsyncMock()
         with patch.object(llama_server_infer, "truncate_messages_to_fit", truncate):
             await infer._prepare_responses(_responses_request(truncation="auto"), RawRequestProxy(None, {}))

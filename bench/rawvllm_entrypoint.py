@@ -76,8 +76,8 @@ def main() -> int:
     m._resolved_path = resolve_model_source(m.model, trust_remote_code=m.vllm_engine_kwargs.trust_remote_code)
     print(f"rawvllm resolved model -> {m._resolved_path}", flush=True)
 
-    # The same recommendation/override merge the actor runs; MSHIP_PREFLIGHT
-    # applies to both arms.
+    # The same recommendation/override merge the actor runs; the config's
+    # `preflight` applies to both arms.
     hw = discover_hardware()
     budget = memory_budget(m, hw)
     merged = recommend_and_merge(m, hw, budget, m.vllm_engine_kwargs.model_dump(exclude_unset=True))

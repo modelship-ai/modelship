@@ -283,6 +283,9 @@ class ModelshipModelConfig(_StrictModel):
     max_ongoing_requests: int | None = Field(default=None, ge=1)
     # Ray label selector merged over the loader's: {key: value | !value | in(a,b) | !in(a,b)}.
     node_selector: dict[str, str] = Field(default_factory=dict)
+    # False skips the loader's preflight sizing and fit checks; the engine still gets the memory budget.
+    # Loaders without a preflight ignore it.
+    preflight: bool = True
     vllm_engine_kwargs: VllmEngineConfig = Field(default_factory=VllmEngineConfig)
     diffusers_config: DiffusersConfig | None = None
     llama_server_config: LlamaServerConfig | None = None

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from typing import Any, Protocol
 
 from modelship.hardware.budget import MemoryBudget
@@ -37,9 +36,9 @@ def run_preflight(config: ModelshipModelConfig, hw: HardwareProfile, budget: Mem
     """Look up the loader's estimator and run it. Returns `{}` if no estimator
     is registered, the estimator declines (no resolved path, missing config,
     etc.) or it fails. Raises only `ModelNotSizedError`."""
-    if os.environ.get("MSHIP_PREFLIGHT", "true").lower() == "false":
+    if not config.preflight:
         logger.info(
-            "preflight disabled via MSHIP_PREFLIGHT=false for '%s'; using the memory budget + user config",
+            "preflight skipped for '%s': preflight: false is set; using the memory budget + user config",
             config.name,
         )
         return {}

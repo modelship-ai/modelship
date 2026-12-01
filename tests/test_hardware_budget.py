@@ -209,11 +209,11 @@ class TestTorchMemoryFraction:
 
 
 class TestExplicitConfigWins:
-    def test_an_explicit_max_vram_wins_over_the_budgets(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+    def test_an_explicit_max_vram_wins_over_the_budgets(self):
         cfg = _config(
             0.5,
             loader=ModelLoader.stable_diffusion_cpp,
+            preflight=False,
             stable_diffusion_cpp_config=StableDiffusionCppConfig(max_vram=2.5),
         )
         assert cfg.stable_diffusion_cpp_config is not None
@@ -223,9 +223,8 @@ class TestExplicitConfigWins:
         user = cfg.stable_diffusion_cpp_config.model_dump(exclude_unset=True)
         assert recommend_and_merge(cfg, hw, budget, user, derived)["max_vram"] == 2.5
 
-    def test_the_budgets_max_vram_applies_with_preflight_off(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
-        cfg = _config(0.5, loader=ModelLoader.stable_diffusion_cpp)
+    def test_the_budgets_max_vram_applies_with_preflight_off(self):
+        cfg = _config(0.5, loader=ModelLoader.stable_diffusion_cpp, preflight=False)
         hw = _hw(_gpu(12))
         budget = memory_budget(cfg, hw)
         derived = {"max_vram": sd_max_vram_gib(cfg, budget)}

@@ -664,6 +664,44 @@ class TestFingerprint:
         assert cfg.deployment_name("gw-a") != cfg.deployment_name("gw-b")
 
 
+class TestPreflightField:
+    """`preflight` is a per-model setting: on by default, part of the fingerprint, accepted on every loader."""
+
+    _ONE_PER_LOADER: ClassVar[dict[ModelLoader, dict]] = {
+        ModelLoader.vllm: {"model": "org/m", "usecase": ModelUsecase.generate},
+        ModelLoader.diffusers: {"model": "org/m", "usecase": ModelUsecase.image},
+        ModelLoader.llama_server: {"model": "org/m-GGUF:*Q4_K_M.gguf", "usecase": ModelUsecase.generate},
+        ModelLoader.stable_diffusion_cpp: {"model": "org/m", "usecase": ModelUsecase.image},
+        ModelLoader.whispercpp: {"model": "org/m", "usecase": ModelUsecase.transcription},
+        ModelLoader.sherpa_onnx: {"model": "kokoro-en-v0_19", "usecase": ModelUsecase.tts},
+    }
+
+    def _cfg(self, **overrides) -> ModelshipModelConfig:
+        base = dict(name="qwen", model="Qwen/Qwen-7B", usecase=ModelUsecase.generate, loader=ModelLoader.vllm)
+        return ModelshipModelConfig(**(base | overrides))
+
+    def test_defaults_to_true(self):
+        assert self._cfg().preflight is True
+
+    def test_a_toggle_changes_the_fingerprint(self):
+        # A different fingerprint replaces the app, so its replicas are re-sized.
+        assert self._cfg(preflight=True).fingerprint() != self._cfg(preflight=False).fingerprint()
+
+    def test_the_model_flag_sets_it(self):
+        from modelship.deploy.config import validate_models
+        from modelship.utils.cli import parse_args
+
+        argv = ["--model", "Qwen/Qwen3-8B", "--model.usecase", "generate", "--model.loader", "vllm"]
+        args = parse_args("deploy", [*argv, "--model.preflight", "false"])
+        assert args.models is not None
+        assert validate_models(args.models).models[0].preflight is False
+
+    def test_every_loader_accepts_it(self):
+        assert set(self._ONE_PER_LOADER) == set(ModelLoader)
+        for loader, fields in self._ONE_PER_LOADER.items():
+            assert self._cfg(loader=loader, preflight=False, **fields).preflight is False
+
+
 class TestParseDeploymentName:
     def _name(self, model: str, gateway: str = "gw") -> str:
         cfg = ModelshipModelConfig(name=model, model="org/m", usecase="generate", loader="llama_server")
