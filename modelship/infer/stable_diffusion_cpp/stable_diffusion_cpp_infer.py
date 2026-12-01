@@ -4,6 +4,7 @@ import socket
 
 import httpx
 
+from modelship.hardware import discover_hardware
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy, StableDiffusionCppConfig
 from modelship.infer.server_process import ServerProcess, close_client
@@ -16,7 +17,7 @@ from modelship.openai.protocol import (
     ImageGenerationResponse,
     ImageVariationRequest,
 )
-from modelship.preflight import discover_hardware, merge_with_user_overrides, run_preflight
+from modelship.preflight import merge_with_user_overrides, run_preflight
 from modelship.utils.runtime_env import env_setting
 from modelship.utils.socket_dir import session_socket_dir
 from modelship.utils.variant import current_variant

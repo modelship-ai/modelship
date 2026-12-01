@@ -433,7 +433,7 @@ class TestCmdInfoVulkan:
             patch.object(launcher, "resolve_cache_root", return_value="/tmp/cache"),
             patch.object(vulkan_probe, "probe", return_value=result),
             patch.object(vulkan_probe, "device_memory", side_effect=memory),
-            patch("modelship.preflight.base.shared_gpu_free_bytes", return_value=0),
+            patch("modelship.hardware.ram.shared_gpu_free_bytes", return_value=0),
         ):
             launcher._cmd_info()
         return capsys.readouterr().out
@@ -512,19 +512,20 @@ class TestCmdInfoCuda:
 
 class TestCmdInfoMetal:
     def _info(self, capsys, answer, gpus=()):
-        from modelship.preflight import base as preflight_base
+        from modelship.hardware import gpus as hw_gpus
+        from modelship.hardware import metal as hw_metal
 
         with (
             patch.dict(os.environ, {"MSHIP_VARIANT": "metal"}, clear=True),
             patch.object(launcher, "resolve_cache_root", return_value="/tmp/cache"),
-            patch.object(preflight_base, "_metal_ask", return_value=answer),
-            patch.object(preflight_base, "_metal_gpus", return_value=list(gpus)),
+            patch.object(hw_metal, "_metal_ask", return_value=answer),
+            patch.object(hw_gpus, "metal_gpus", return_value=list(gpus)),
         ):
             launcher._cmd_info()
         return capsys.readouterr().out
 
     def test_prints_the_count_and_the_gpu(self, capsys):
-        from modelship.preflight import GPUInfo
+        from modelship.hardware import GPUInfo
 
         gpu = GPUInfo(index=0, available_bytes=12 * 1024**3, name="Apple M2 Pro", total_bytes=16 * 1024**3)
         out = self._info(capsys, 4294968623, [gpu])

@@ -11,34 +11,20 @@ When user overrides conflict with the recommendation, a warning is logged
 naming both values, and the user value is used. The runtime catch in
 `ModelDeployment.__init__` remains the safety net for cases the estimator
 can't model (multimodal, LoRA, speculative decoding, etc.).
+
+The hardware probes it sizes from live in `modelship.hardware`.
 """
 
 from modelship.preflight.base import (
     BasePreflight,
-    GPUInfo,
-    HardwareProfile,
     ModelNotSizedError,
-    detect_available_ram_bytes,
-    detect_gpus,
-    detect_ram_bytes,
-    discover_hardware,
-    gpu_share_bytes,
-    gpu_share_fraction,
     merge_with_user_overrides,
     run_preflight,
 )
 
 __all__ = [
     "BasePreflight",
-    "GPUInfo",
-    "HardwareProfile",
     "ModelNotSizedError",
-    "detect_available_ram_bytes",
-    "detect_gpus",
-    "detect_ram_bytes",
-    "discover_hardware",
-    "gpu_share_bytes",
-    "gpu_share_fraction",
     "merge_with_user_overrides",
     "run_preflight",
 ]

@@ -20,6 +20,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from modelship.hardware import HardwareProfile
 from modelship.infer import base_infer, engine_stats
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import (
@@ -38,7 +39,6 @@ from modelship.openai.protocol import (
     ErrorResponse,
     ResponsesRequest,
 )
-from modelship.preflight import HardwareProfile
 from modelship.utils import socket_dir
 
 # ---------------------------------------------------------------------------

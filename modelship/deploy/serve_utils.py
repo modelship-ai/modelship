@@ -23,9 +23,9 @@ from ray.serve.schema import ApplicationStatus, LoggingConfig
 
 from modelship.deploy.capabilities import node_labels
 from modelship.deploy.local_nodes import kill_groups, worker_groups
+from modelship.hardware.gpus import count_gpus
 from modelship.logging import get_logger
 from modelship.openai.api import ModelshipAPI
-from modelship.preflight.base import count_gpus
 from modelship.utils.runtime_env import GATEWAY_ENV_VARS, build_env_vars, env_setting
 from modelship.utils.socket_dir import is_private_dir, socket_root
 from modelship.utils.variant import current_variant

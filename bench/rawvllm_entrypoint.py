@@ -25,6 +25,7 @@ import yaml  # noqa: E402
 from vllm.tokenizers import get_tokenizer  # noqa: E402
 from vllm.transformers_utils.config import get_config, try_get_generation_config  # noqa: E402
 
+from modelship.hardware import discover_hardware  # noqa: E402
 from modelship.infer.infer_config import (  # noqa: E402
     ModelLoader,
     ModelshipConfig,
@@ -33,7 +34,7 @@ from modelship.infer.infer_config import (  # noqa: E402
 )
 from modelship.infer.vllm.parsing.detect import resolve_reasoning_parser, resolve_tool_parser  # noqa: E402
 from modelship.infer.vllm.vllm_infer import resolve_max_model_len  # noqa: E402
-from modelship.preflight import discover_hardware, merge_with_user_overrides, run_preflight  # noqa: E402
+from modelship.preflight import merge_with_user_overrides, run_preflight  # noqa: E402
 from modelship.utils.config_schema import VllmEngineConfig  # noqa: E402
 from modelship.utils.sources import resolve_model_source  # noqa: E402
 

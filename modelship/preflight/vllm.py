@@ -7,6 +7,7 @@ import math
 import os
 from typing import Any, NamedTuple, cast
 
+from modelship.hardware import HardwareProfile
 from modelship.infer.infer_config import (
     ModelshipModelConfig,
     default_gpu_memory_utilization,
@@ -16,7 +17,6 @@ from modelship.logging import get_logger
 from modelship.preflight._mla import MLAInfo
 from modelship.preflight._mla import kv_bytes_per_token as mla_kv_bytes_per_token
 from modelship.preflight._sliding_window import SlidingWindowInfo, fit_len_with_sliding, seq_kv_bytes
-from modelship.preflight.base import HardwareProfile
 
 logger = get_logger("preflight.vllm")
 

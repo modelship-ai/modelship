@@ -22,9 +22,10 @@ from pathlib import Path  # noqa: E402
 
 import yaml  # noqa: E402
 
+from modelship.hardware import discover_hardware  # noqa: E402
 from modelship.infer.infer_config import LlamaServerConfig, ModelLoader, ModelshipConfig  # noqa: E402
 from modelship.infer.llama_server.llama_server_infer import serve_args  # noqa: E402
-from modelship.preflight import discover_hardware, merge_with_user_overrides, run_preflight  # noqa: E402
+from modelship.preflight import merge_with_user_overrides, run_preflight  # noqa: E402
 from modelship.utils.sources import resolve_model_source  # noqa: E402
 
 CONFIG_PATH = Path(os.environ.get("MSHIP_CONFIG", "/modelship/config/models.yaml"))

@@ -433,7 +433,7 @@ def _log_gpus(num_gpus: int) -> None:
     """The GPUs this node gives Ray: its slots are the first *num_gpus* that detect_gpus() lists."""
     if not num_gpus:
         return
-    from modelship.preflight import detect_gpus
+    from modelship.hardware import detect_gpus
 
     for gpu in detect_gpus():
         if gpu.index >= num_gpus:

@@ -4,9 +4,9 @@ import math
 import os
 from typing import Any
 
+from modelship.hardware import HardwareProfile, gpu_share_bytes
 from modelship.infer.infer_config import ModelshipModelConfig, StableDiffusionCppConfig
 from modelship.logging import get_logger
-from modelship.preflight.base import HardwareProfile, gpu_share_bytes
 from modelship.utils.variant import current_variant
 
 logger = get_logger("preflight.stable_diffusion_cpp")

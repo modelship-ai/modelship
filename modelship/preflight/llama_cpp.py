@@ -1,22 +1,16 @@
 from __future__ import annotations
 
-import math
 import os
 import re
 import shlex
 import subprocess
 from typing import Any
 
+from modelship.hardware import HardwareProfile, gpu_share_bytes, ram_reserve_bytes, shared_gpu_free_bytes
+from modelship.hardware.devices import device_args
 from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig
 from modelship.logging import get_logger
-from modelship.preflight.base import (
-    HardwareProfile,
-    ModelNotSizedError,
-    gpu_share_bytes,
-    ram_reserve_bytes,
-    shared_gpu_free_bytes,
-)
-from modelship.utils.variant import current_variant
+from modelship.preflight.base import ModelNotSizedError
 
 logger = get_logger("preflight.llama_cpp")
 
@@ -151,18 +145,6 @@ def _fit_margin_mib(config: ModelshipModelConfig, hw: HardwareProfile) -> int:
     if 0 < config.num_gpus < 1:
         budget = min(budget, int(gpu_share_bytes(config, gpu)))
     return max(_FIT_MARGIN_MIB, int((gpu.engine_free - budget) / 1024**2 + _FIT_MARGIN_MIB))
-
-
-# The dlopen'd backends: naming one fails the launch when it didn't load. Metal is linked in.
-_DEVICE_PREFIXES = {"cuda": "CUDA", "vulkan": "Vulkan"}
-
-
-def device_args(num_gpus: float) -> list[str]:
-    if num_gpus <= 0:
-        return ["--device", "none"]
-    if prefix := _DEVICE_PREFIXES.get(current_variant()):
-        return ["--device", ",".join(f"{prefix}{i}" for i in range(math.ceil(num_gpus)))]
-    return []
 
 
 def _cpu_ram_budget_mib(hw: HardwareProfile) -> int | None:

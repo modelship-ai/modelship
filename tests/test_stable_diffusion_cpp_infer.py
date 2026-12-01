@@ -14,10 +14,10 @@ from unittest.mock import patch
 
 import pytest
 
+from modelship.hardware import HardwareProfile
 from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig, ModelUsecase, StableDiffusionCppConfig
 from modelship.infer.stable_diffusion_cpp import stable_diffusion_cpp_infer
 from modelship.infer.stable_diffusion_cpp.stable_diffusion_cpp_infer import StableDiffusionCppInfer
-from modelship.preflight import HardwareProfile
 from modelship.utils import socket_dir
 
 _FAKE_SERVER = textwrap.dedent(

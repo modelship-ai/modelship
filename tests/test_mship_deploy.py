@@ -932,10 +932,10 @@ class TestShutdownRay:
 class TestLogGpus:
     def test_logs_only_the_gpus_the_node_advertises(self, caplog):
         from modelship import driver
-        from modelship.preflight.base import GPUInfo
+        from modelship.hardware import GPUInfo
 
         gpus = [GPUInfo(index=i, available_bytes=2**30, name=f"gpu{i}") for i in range(2)]
-        with patch("modelship.preflight.detect_gpus", return_value=gpus), caplog.at_level(logging.INFO):
+        with patch("modelship.hardware.detect_gpus", return_value=gpus), caplog.at_level(logging.INFO):
             driver._log_gpus(1)
         assert "This node advertises GPU 0: gpu0" in caplog.text
         assert "gpu1" not in caplog.text
@@ -943,7 +943,7 @@ class TestLogGpus:
     def test_a_node_that_advertises_none_detects_nothing(self):
         from modelship import driver
 
-        with patch("modelship.preflight.detect_gpus") as detect:
+        with patch("modelship.hardware.detect_gpus") as detect:
             driver._log_gpus(0)
         detect.assert_not_called()
 
@@ -1528,7 +1528,7 @@ class TestResolveNodeNumGpus:
 
     def _resolve(self, variant, reserved, found=None):
         from modelship.deploy import serve_utils
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         env = {"MSHIP_VARIANT": variant, **({"MSHIP_NODE_NUM_GPUS": reserved} if reserved is not None else {})}
         with (
@@ -1541,13 +1541,13 @@ class TestResolveNodeNumGpus:
 
     @pytest.mark.parametrize(("variant", "count"), [("cuda", 2), ("vulkan", 1), ("metal", 1)])
     def test_a_gpu_node_advertises_the_gpus_it_finds(self, variant, count):
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         assert self._resolve(variant, None, GpuCount(count))[0] == count
 
     @pytest.mark.parametrize("variant", ["cuda", "vulkan", "metal"])
     def test_a_gpu_node_that_finds_none_refuses_to_start(self, variant):
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         with pytest.raises(
             SystemExit, match=rf"this {variant} node has no usable GPU: Metal lists no GPU\..*MSHIP_NODE_NUM_GPUS=0"
@@ -1556,18 +1556,18 @@ class TestResolveNodeNumGpus:
 
     @pytest.mark.parametrize("reserved", ["1", "2"])
     def test_a_count_up_to_what_the_node_has_is_advertised(self, reserved):
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         assert self._resolve("cuda", reserved, GpuCount(2))[0] == int(reserved)
 
     def test_a_count_above_what_the_node_has_refuses_to_start(self):
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         with pytest.raises(SystemExit, match=r"--node-num-gpus=2 \(MSHIP_NODE_NUM_GPUS\) is more than the 1 GPU"):
             self._resolve("metal", "2", GpuCount(1))
 
     def test_a_count_on_a_node_that_finds_none_names_why(self):
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         with pytest.raises(SystemExit, match=r"more than the 0 GPU\(s\) this cuda node has: NVML lists no GPU\."):
             self._resolve("cuda", "1", GpuCount(0, "NVML lists no GPU"))
@@ -1585,14 +1585,14 @@ class TestResolveNodeNumGpus:
         count.assert_not_called()
 
     def test_a_count_on_a_node_without_gpu_support_refuses_to_start(self):
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         with pytest.raises(SystemExit, match=r"more than the 0 GPU\(s\) this cpu node has: a cpu node uses no GPU"):
             self._resolve("cpu", "1", GpuCount(0, "a cpu node uses no GPU"))
 
     def test_start_head_refuses_before_ray_starts(self):
         from modelship.deploy import serve_utils
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         with (
             patch.dict(os.environ, {"MSHIP_VARIANT": "cuda", "MSHIP_NODE_NUM_GPUS": "2"}, clear=False),
@@ -1617,7 +1617,7 @@ class TestResolveNodeNumGpus:
 
 
 def _nvml_probe(count: int, error: str | None = None):
-    from modelship.preflight.base import NvmlGpu, NvmlProbe
+    from modelship.hardware.nvml import NvmlGpu, NvmlProbe
 
     gpus = [NvmlGpu(index=i, name=f"gpu{i}", uuid=f"GPU-{i}") for i in range(count)]
     return NvmlProbe(gpus=gpus, cuda_version=13020, error=error)
@@ -1703,13 +1703,13 @@ class TestStartHead:
         assert kwargs["_metrics_export_port"] == 9090
 
     def test_a_cuda_node_advertises_the_gpus_nvml_lists(self):
-        with patch("modelship.preflight.base.nvml_probe", return_value=_nvml_probe(2)):
+        with patch("modelship.hardware.gpus.nvml_probe", return_value=_nvml_probe(2)):
             kwargs = self._init_call({"MSHIP_VARIANT": "cuda"}, pop=("MSHIP_NODE_NUM_GPUS", "CUDA_VISIBLE_DEVICES"))
         assert kwargs["num_gpus"] == 2
 
     def test_returns_the_gpu_count_it_gave_ray(self):
         from modelship.deploy import serve_utils
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         with (
             patch.dict(os.environ, {"MSHIP_VARIANT": "cuda", "MSHIP_NODE_NUM_GPUS": "1"}),
@@ -1734,7 +1734,7 @@ class TestStartHead:
         env = {"MSHIP_VARIANT": "cuda", **({"CUDA_VISIBLE_DEVICES": mask} if mask else {})}
         pop = ("MSHIP_NODE_NUM_GPUS",) if mask else ("MSHIP_NODE_NUM_GPUS", "CUDA_VISIBLE_DEVICES")
         with (
-            patch("modelship.preflight.base.nvml_probe", return_value=_nvml_probe(count, error)),
+            patch("modelship.hardware.gpus.nvml_probe", return_value=_nvml_probe(count, error)),
             patch.object(serve_utils.ray, "init") as init,
             pytest.raises(
                 SystemExit, match=rf"cuda node has no usable GPU: {re.escape(reason)}\..*MSHIP_NODE_NUM_GPUS=0"
@@ -1744,7 +1744,7 @@ class TestStartHead:
         init.assert_not_called()
 
     def test_an_explicit_gpu_count_skips_the_nvml_probe(self):
-        with patch("modelship.preflight.base.nvml_probe") as probe:
+        with patch("modelship.hardware.gpus.nvml_probe") as probe:
             kwargs = self._init_call({"MSHIP_VARIANT": "cuda", "MSHIP_NODE_NUM_GPUS": "0"})
         assert kwargs["num_gpus"] == 0
         probe.assert_not_called()
@@ -1755,13 +1755,13 @@ class TestStartHead:
         assert kwargs["num_gpus"] == 0
 
     def test_a_metal_node_advertises_the_metal_device(self):
-        with patch("modelship.preflight.base._metal_ask", return_value=4294968623):
+        with patch("modelship.hardware.metal._metal_ask", return_value=4294968623):
             kwargs = self._init_call({"MSHIP_VARIANT": "metal"}, pop=("MSHIP_NODE_NUM_GPUS",))
         assert kwargs["num_gpus"] == 1
 
     def test_a_metal_node_without_a_metal_device_refuses_to_start(self):
         with (
-            patch("modelship.preflight.base._metal_ask", return_value=None),
+            patch("modelship.hardware.metal._metal_ask", return_value=None),
             pytest.raises(
                 SystemExit, match=r"metal node has no usable GPU: Metal lists no GPU\..*MSHIP_NODE_NUM_GPUS=0"
             ),
@@ -1769,7 +1769,7 @@ class TestStartHead:
             self._init_call({"MSHIP_VARIANT": "metal"}, pop=("MSHIP_NODE_NUM_GPUS",))
 
     def test_explicit_gpu_count_wins_over_the_variant(self):
-        with patch("modelship.preflight.base._metal_ask") as ask:
+        with patch("modelship.hardware.metal._metal_ask") as ask:
             kwargs = self._init_call({"MSHIP_VARIANT": "metal", "MSHIP_NODE_NUM_GPUS": "0"})
         assert kwargs["num_gpus"] == 0
         ask.assert_not_called()
@@ -2345,7 +2345,7 @@ class TestJoinRayCluster:
         }
 
     def test_builds_rayparams_with_cpus_and_gpus(self):
-        from modelship.preflight.base import GpuCount
+        from modelship.hardware import GpuCount
 
         env = {"MSHIP_VARIANT": "cuda", "MSHIP_NODE_NUM_CPUS": "4", "MSHIP_NODE_NUM_GPUS": "2"}
         with patch("modelship.deploy.serve_utils.count_gpus", return_value=GpuCount(2)):
@@ -2359,7 +2359,7 @@ class TestJoinRayCluster:
 
     @pytest.mark.parametrize(("variant", "expected"), [("cuda", 1), ("cpu", 0), ("thin", 0)])
     def test_the_variant_decides_the_gpu_count(self, variant, expected):
-        with patch("modelship.preflight.base.nvml_probe", return_value=_nvml_probe(1)):
+        with patch("modelship.hardware.gpus.nvml_probe", return_value=_nvml_probe(1)):
             kw = self._join(
                 {"MSHIP_VARIANT": variant}, pop=("MSHIP_NODE_NUM_CPUS", "MSHIP_NODE_NUM_GPUS", "CUDA_VISIBLE_DEVICES")
             )
@@ -2367,13 +2367,13 @@ class TestJoinRayCluster:
 
     def test_a_cuda_node_without_a_usable_gpu_refuses_to_join(self):
         with (
-            patch("modelship.preflight.base.nvml_probe", return_value=_nvml_probe(0)),
+            patch("modelship.hardware.gpus.nvml_probe", return_value=_nvml_probe(0)),
             pytest.raises(SystemExit, match=r"cuda node has no usable GPU: NVML lists no GPU"),
         ):
             self._join({"MSHIP_VARIANT": "cuda"}, pop=("MSHIP_NODE_NUM_GPUS", "CUDA_VISIBLE_DEVICES"))
 
     def test_a_metal_node_advertises_the_metal_device(self):
-        with patch("modelship.preflight.base._metal_ask", return_value=4294968623):
+        with patch("modelship.hardware.metal._metal_ask", return_value=4294968623):
             kw = self._join({"MSHIP_VARIANT": "metal"}, pop=("MSHIP_NODE_NUM_GPUS",))["params_kwargs"]
         assert kw["num_gpus"] == 1
 

@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import pytest
 
+from modelship.hardware import GPUInfo, HardwareProfile
 from modelship.infer.infer_config import (
     ModelLoader,
     ModelshipModelConfig,
     ModelUsecase,
     StableDiffusionCppConfig,
 )
-from modelship.preflight import HardwareProfile
-from modelship.preflight.base import GPUInfo
 from modelship.preflight.stable_diffusion_cpp import (
     _VAE_TILING_RAM_THRESHOLD_BYTES,
     StableDiffusionCppPreflight,

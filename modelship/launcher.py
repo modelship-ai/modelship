@@ -186,7 +186,8 @@ def _format_labels(labels: dict[str, str]) -> str:
 
 def _print_gpus(variant: str) -> None:
     """count_gpus()'s count, the one start and join advertise, then each GPU."""
-    from modelship.preflight.base import count_gpus, nvml_probe
+    from modelship.hardware.gpus import count_gpus
+    from modelship.hardware.nvml import nvml_probe
 
     if variant == "cuda" and (version := nvml_probe().cuda_version) is not None:
         too_old = " (mship needs 13.0 or newer)" if version < 13000 else ""
@@ -203,7 +204,7 @@ def _print_gpus(variant: str) -> None:
 
 
 def _print_gpu_memory(variant: str) -> None:
-    from modelship.preflight import detect_gpus
+    from modelship.hardware import detect_gpus
 
     for gpu in detect_gpus():
         size = f"{gpu.total_bytes / 1024**3:.2f} GiB, {gpu.available_bytes / 1024**3:.2f} GiB free"
@@ -211,7 +212,7 @@ def _print_gpu_memory(variant: str) -> None:
 
 
 def _print_vulkan_devices() -> None:
-    from modelship.preflight.base import shared_gpu_free_bytes
+    from modelship.hardware.ram import shared_gpu_free_bytes
     from modelship.utils import vulkan_probe
 
     available_ram = shared_gpu_free_bytes()

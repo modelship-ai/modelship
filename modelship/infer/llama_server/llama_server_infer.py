@@ -9,6 +9,8 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
+from modelship.hardware import discover_hardware
+from modelship.hardware.devices import device_args
 from modelship.infer.base_infer import BaseInfer, ClientDisconnectedError
 from modelship.infer.engine_stats import EngineRequestStats
 from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig, ModelUsecase, RawRequestProxy
@@ -50,8 +52,7 @@ from modelship.openai.utils.chat import (
     truncate_messages_to_fit,
 )
 from modelship.openai.utils.responses import build_response_from_parsed, responses_validation_error
-from modelship.preflight import discover_hardware, merge_with_user_overrides, run_preflight
-from modelship.preflight.llama_cpp import device_args
+from modelship.preflight import merge_with_user_overrides, run_preflight
 from modelship.utils import base_request_id, random_uuid
 from modelship.utils.socket_dir import session_socket_dir
 from modelship.utils.variant import current_variant

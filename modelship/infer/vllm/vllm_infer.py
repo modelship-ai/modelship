@@ -58,6 +58,7 @@ from vllm.tokenizers import cached_tokenizer_from_config as vllm_cached_tokenize
 from vllm.usage.usage_lib import UsageContext as VllmUsageContext
 from vllm.v1.engine.async_llm import AsyncLLM as VllmAsyncLLM
 
+from modelship.hardware import discover_hardware
 from modelship.infer.base_infer import MINIMAL_WAV, BaseInfer, ClientDisconnectedError
 from modelship.infer.infer_config import (
     ModelshipModelConfig,
@@ -109,7 +110,7 @@ from modelship.openai.utils.chat import (
     truncate_messages_to_fit,
 )
 from modelship.openai.utils.responses import build_response_from_parsed, responses_validation_error
-from modelship.preflight import discover_hardware, merge_with_user_overrides, run_preflight
+from modelship.preflight import merge_with_user_overrides, run_preflight
 from modelship.utils import base_request_id
 from modelship.utils.socket_dir import session_socket_dir
 

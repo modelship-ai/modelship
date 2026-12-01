@@ -10,19 +10,14 @@ from unittest.mock import patch
 
 import pytest
 
+from modelship.hardware import GPUInfo, HardwareProfile
 from modelship.infer.infer_config import (
     LlamaServerConfig,
     ModelLoader,
     ModelshipModelConfig,
     ModelUsecase,
 )
-from modelship.preflight import (
-    GPUInfo,
-    HardwareProfile,
-    ModelNotSizedError,
-    merge_with_user_overrides,
-    run_preflight,
-)
+from modelship.preflight import ModelNotSizedError, merge_with_user_overrides, run_preflight
 from modelship.preflight.llama_cpp import LlamaServerPreflight, _FitError, _invoke
 
 
