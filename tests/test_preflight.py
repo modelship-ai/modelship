@@ -5,32 +5,33 @@ from __future__ import annotations
 import json
 import logging
 import re
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
+from modelship.hardware import GPUInfo, HardwareProfile
+from modelship.hardware.budget import memory_budget
+from modelship.hardware.limits import VLLM_DEFAULT_GPU_MEMORY_UTILIZATION, resolve_gpu_memory_utilization
 from modelship.infer.infer_config import (
     ModelLoader,
     ModelshipModelConfig,
     ModelUsecase,
     VllmEngineConfig,
-    default_gpu_memory_utilization,
-    resolve_gpu_memory_utilization,
 )
-from modelship.preflight import (
-    GPUInfo,
-    HardwareProfile,
-    ModelNotSizedError,
-    merge_with_user_overrides,
-    run_preflight,
-)
-from modelship.preflight.base import GpuCount
+from modelship.preflight import ModelNotSizedError, merge_with_user_overrides, run_preflight
 from modelship.preflight.vllm import VllmPreflight
+
+
+def _recommend(preflight, config, hw):
+    """`preflight.recommend` with the budget the loader computes."""
+    return preflight.recommend(config, hw, memory_budget(config, hw))
+
+
+def _run_preflight(config, hw):
+    return run_preflight(config, hw, memory_budget(config, hw))
 
 
 def _make_config(
@@ -64,538 +65,6 @@ def _write_model_snapshot(
         json.dumps({"metadata": {"total_size": weight_bytes}, "weight_map": {}})
     )
     return snapshot
-
-
-def _gpu(index: int, uuid: str) -> GPUInfo:
-    return GPUInfo(index=index, available_bytes=100 + index, name="GPU", uuid=uuid, total_bytes=200 + index)
-
-
-_NODE = [_gpu(0, "GPU-aaa"), _gpu(1, "GPU-bbb")]
-
-
-class TestNvmlGpus:
-    @pytest.fixture(autouse=True)
-    def _no_integrated_gpu(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.delenv("RAY_memory_usage_threshold", raising=False)
-        monkeypatch.delenv("RAY_memory_monitor_refresh_ms", raising=False)
-        with patch.object(preflight_base, "_cuda_integrated_ordinals", return_value=set()) as probe:
-            yield probe
-
-    def _pynvml(self, **overrides):
-        pynvml = MagicMock(**overrides)
-        pynvml.nvmlDeviceGetCount.return_value = 2
-        pynvml.nvmlDeviceGetHandleByIndex.side_effect = lambda i: i
-        pynvml.nvmlDeviceGetMemoryInfo.side_effect = lambda i, version: SimpleNamespace(
-            total=16311 + i, reserved=461, free=15848 + i
-        )
-        pynvml.nvmlDeviceGetName.side_effect = lambda i: f"GPU {i}"
-        pynvml.nvmlDeviceGetUUID.side_effect = lambda i: f"GPU-{i}"
-        return pynvml
-
-    def _gb10(self):
-        """A GB10: NVML can't read its memory."""
-        pynvml = self._pynvml()
-        pynvml.nvmlDeviceGetCount.return_value = 1
-        pynvml.nvmlDeviceGetMemoryInfo.side_effect = RuntimeError("Not Supported")
-        return pynvml
-
-    def test_an_integrated_gpu_reads_its_memory_from_meminfo(self, _no_integrated_gpu):
-        from modelship.preflight import base as preflight_base
-
-        _no_integrated_gpu.return_value = {0}
-        gib = 1024**3
-        meminfo = SimpleNamespace(total=128 * gib, available=100 * gib)
-        pynvml = self._gb10()
-        with patch.dict(sys.modules, {"pynvml": pynvml}), patch("psutil.virtual_memory", return_value=meminfo):
-            gpus = preflight_base._nvml_gpus()
-        reserve = int(128 * gib * 0.10) + gib
-        assert gpus == [
-            GPUInfo(
-                index=0,
-                available_bytes=100 * gib - reserve,
-                name="GPU 0",
-                uuid="GPU-0",
-                total_bytes=128 * gib,
-                engine_free_bytes=100 * gib,
-                shared_memory=True,
-            )
-        ]
-        pynvml.nvmlDeviceGetMemoryInfo.assert_not_called()
-        _no_integrated_gpu.assert_called_once_with(1)
-
-    def test_a_container_memory_cap_does_not_bound_an_integrated_gpu(self, _no_integrated_gpu):
-        """GPU allocations don't count against a container's memory limit, so the limit mustn't cap the GPU."""
-        from modelship.preflight import base as preflight_base
-
-        _no_integrated_gpu.return_value = {0}
-        gib = 1024**3
-        meminfo = SimpleNamespace(total=128 * gib, available=100 * gib)
-        with (
-            patch.dict(sys.modules, {"pynvml": self._gb10()}),
-            patch("psutil.virtual_memory", return_value=meminfo),
-            patch.object(preflight_base, "_cgroup_memory_limit_bytes", return_value=4 * gib),
-            patch.object(preflight_base, "_cgroup_memory_available_bytes", return_value=2 * gib),
-        ):
-            (gpu,) = preflight_base._nvml_gpus()
-        assert gpu.total_bytes == 128 * gib
-        assert gpu.engine_free_bytes == 100 * gib
-
-    def test_unreadable_memory_on_a_discrete_gpu_reads_no_gpus(self):
-        from modelship.preflight import base as preflight_base
-
-        with patch.dict(sys.modules, {"pynvml": self._gb10()}):
-            assert preflight_base._nvml_gpus() == []
-
-    def test_no_visible_gpu_runs_no_probe(self, _no_integrated_gpu, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "9")
-        with patch.dict(sys.modules, {"pynvml": self._pynvml()}):
-            assert preflight_base._nvml_gpus() == []
-        _no_integrated_gpu.assert_not_called()
-
-    def test_total_leaves_out_the_driver_reservation(self):
-        from modelship.preflight import base as preflight_base
-
-        pynvml = self._pynvml()
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            gpus = preflight_base._nvml_gpus()
-        assert gpus == [
-            GPUInfo(index=0, available_bytes=15848, name="GPU 0", uuid="GPU-0", total_bytes=15850),
-            GPUInfo(index=1, available_bytes=15849, name="GPU 1", uuid="GPU-1", total_bytes=15851),
-        ]
-        assert pynvml.nvmlDeviceGetMemoryInfo.call_args.kwargs == {"version": pynvml.nvmlMemory_v2}
-        assert pynvml.nvmlInit.call_count == pynvml.nvmlShutdown.call_count == 2
-
-    def test_numbers_the_visible_gpus_as_cuda_does(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
-        with patch.dict(sys.modules, {"pynvml": self._pynvml()}):
-            gpus = preflight_base._nvml_gpus()
-        assert [(g.index, g.uuid) for g in gpus] == [(0, "GPU-1")]
-
-    def test_a_failed_memory_read_reads_no_gpus(self):
-        from modelship.preflight import base as preflight_base
-
-        pynvml = self._pynvml()
-        pynvml.nvmlDeviceGetMemoryInfo.side_effect = RuntimeError("Unknown Error")
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            assert preflight_base._nvml_gpus() == []
-
-    def test_the_probe_reads_no_memory(self):
-        from modelship.preflight import base as preflight_base
-        from modelship.preflight.base import NvmlGpu
-
-        pynvml = self._pynvml()
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            result = preflight_base.nvml_probe()
-        assert result.gpus == [NvmlGpu(0, "GPU 0", "GPU-0"), NvmlGpu(1, "GPU 1", "GPU-1")]
-        pynvml.nvmlDeviceGetMemoryInfo.assert_not_called()
-
-    def test_no_nvml_reads_no_gpus(self):
-        from modelship.preflight import base as preflight_base
-
-        pynvml = self._pynvml()
-        pynvml.nvmlInit.side_effect = RuntimeError("no driver")
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            assert preflight_base._nvml_gpus() == []
-
-    def test_reads_the_drivers_cuda_version(self):
-        from modelship.preflight import base as preflight_base
-
-        pynvml = self._pynvml()
-        pynvml.nvmlSystemGetCudaDriverVersion_v2.return_value = 13020
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            assert preflight_base.nvml_probe().cuda_version == 13020
-
-    def test_an_unreadable_cuda_version_keeps_the_gpus(self):
-        from modelship.preflight import base as preflight_base
-
-        pynvml = self._pynvml()
-        pynvml.nvmlSystemGetCudaDriverVersion_v2.side_effect = RuntimeError("Not Supported")
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            result = preflight_base.nvml_probe()
-        assert result.cuda_version is None
-        assert len(result.gpus) == 2
-
-    def test_no_nvml_names_the_reason(self):
-        from modelship.preflight import base as preflight_base
-
-        pynvml = self._pynvml()
-        pynvml.nvmlInit.side_effect = RuntimeError("Driver Not Loaded")
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            result = preflight_base.nvml_probe()
-        assert result.gpus == []
-        assert result.error == "NVML unavailable: Driver Not Loaded"
-
-
-class TestRamReserve:
-    _GIB = 1024**3
-
-    @pytest.fixture(autouse=True)
-    def _ray_defaults(self, monkeypatch):
-        monkeypatch.delenv("RAY_memory_usage_threshold", raising=False)
-        monkeypatch.delenv("RAY_memory_monitor_refresh_ms", raising=False)
-
-    def test_covers_the_os_and_rays_kill_headroom(self):
-        from modelship.preflight.base import ram_reserve_bytes
-
-        assert ram_reserve_bytes(100 * self._GIB) == int(100 * self._GIB * 0.10) + self._GIB
-
-    def test_follows_rays_threshold(self, monkeypatch):
-        from modelship.preflight.base import ram_reserve_bytes
-
-        monkeypatch.setenv("RAY_memory_usage_threshold", "0.8")
-        assert ram_reserve_bytes(100 * self._GIB) == pytest.approx(100 * self._GIB * 0.25 + self._GIB, abs=1)
-
-    def test_a_disabled_monitor_keeps_no_headroom(self, monkeypatch):
-        from modelship.preflight.base import ray_kill_headroom
-
-        monkeypatch.setenv("RAY_memory_monitor_refresh_ms", "0")
-        assert ray_kill_headroom() == 0.0
-
-    @pytest.mark.parametrize("value", ["high", "nan", "inf", "-inf", "0", "-0.5", "1.5"])
-    def test_an_invalid_threshold_takes_rays_default(self, monkeypatch, value):
-        from modelship.preflight.base import ram_reserve_bytes, ray_kill_headroom
-
-        monkeypatch.setenv("RAY_memory_usage_threshold", value)
-        assert ray_kill_headroom() == pytest.approx(0.05)
-        assert ram_reserve_bytes(100 * self._GIB) == pytest.approx(100 * self._GIB * 0.10 + self._GIB, abs=1)
-
-    def test_a_threshold_of_one_keeps_no_headroom(self, monkeypatch):
-        from modelship.preflight.base import ray_kill_headroom
-
-        monkeypatch.setenv("RAY_memory_usage_threshold", "1")
-        assert ray_kill_headroom() == 0.0
-
-    def test_shared_gpu_free_is_none_when_meminfo_is_unreadable(self):
-        from modelship.preflight.base import shared_gpu_free_bytes
-
-        with patch("psutil.virtual_memory", side_effect=FileNotFoundError("/proc/meminfo")):
-            assert shared_gpu_free_bytes() is None
-
-
-class TestCudaIntegratedOrdinals:
-    def _run(self, **result):
-        from modelship.preflight import base as preflight_base
-
-        completed = SimpleNamespace(**{"returncode": 0, "stdout": "", "stderr": "", **result})
-        with patch.object(preflight_base.subprocess, "run", return_value=completed) as run:
-            return preflight_base._cuda_integrated_ordinals(2), run
-
-    def test_reads_the_ordinals_the_child_prints(self):
-        ordinals, run = self._run(stdout="1\n")
-        assert ordinals == {1}
-        assert run.call_args[0][0][-1] == "2"
-
-    def test_a_failed_child_reads_none(self):
-        assert self._run(returncode=1, stderr="OSError: libcuda.so.1")[0] == set()
-
-    def test_a_child_that_cannot_start_reads_none(self):
-        from modelship.preflight import base as preflight_base
-
-        with patch.object(preflight_base.subprocess, "run", side_effect=OSError("no python")):
-            assert preflight_base._cuda_integrated_ordinals(1) == set()
-
-    def test_the_child_asks_cuda_for_its_integrated_flag(self):
-        from modelship.preflight import base as preflight_base
-
-        assert "cuDeviceGetAttribute(ctypes.byref(value), 18, dev)" in preflight_base._CUDA_INTEGRATED_SCRIPT
-        compile(preflight_base._CUDA_INTEGRATED_SCRIPT, "<cuda-integrated>", "exec")
-
-
-class TestVisibleGpus:
-    @pytest.mark.parametrize(
-        ("devices", "uuids"),
-        [
-            (None, ["GPU-aaa", "GPU-bbb"]),
-            ("1", ["GPU-bbb"]),
-            ("1,0", ["GPU-bbb", "GPU-aaa"]),
-            ("GPU-bb", ["GPU-bbb"]),
-            ("0,7,1", ["GPU-aaa"]),
-            ("", ["GPU-aaa", "GPU-bbb"]),
-            ("-1", []),
-        ],
-    )
-    def test_follows_cuda_visible_devices(self, devices, uuids):
-        from modelship.preflight import base as preflight_base
-        from modelship.preflight.base import NvmlGpu
-
-        node = [NvmlGpu(0, "GPU", "GPU-aaa"), NvmlGpu(1, "GPU", "GPU-bbb")]
-        assert [g.uuid for g in preflight_base._visible_gpus(node, devices)] == uuids
-
-
-class TestDetectGpus:
-    def test_cuda_reads_nvml(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", "cuda")
-        with patch.object(preflight_base, "_nvml_gpus", return_value=_NODE):
-            assert preflight_base.detect_gpus() == _NODE
-
-    def test_metal_reads_the_metal_device(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", "metal")
-        with patch.object(preflight_base, "_metal_gpus", return_value=[_NODE[0]]):
-            assert preflight_base.detect_gpus() == [_NODE[0]]
-
-    def test_vulkan_reads_the_probes_devices(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", "vulkan")
-        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising=False)
-        with patch.object(preflight_base, "_vulkan_gpus", return_value=[_NODE[0]]) as vulkan:
-            assert preflight_base.detect_gpus() == [_NODE[0]]
-        vulkan.assert_called_once_with(None)
-
-    @pytest.mark.parametrize("variant", ["cpu", "thin"])
-    def test_other_variants_read_no_gpu(self, monkeypatch, variant):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", variant)
-        with patch.object(preflight_base, "_nvml_gpus") as nvml:
-            assert preflight_base.detect_gpus() == []
-        nvml.assert_not_called()
-
-
-def _vulkan_device(index, render=(226, 128)):
-    from modelship.utils import vulkan_probe
-
-    heaps = (vulkan_probe.Heap(size=16 * 1024**3, device_local=True, budget=16 * 1024**3, usage=0),)
-    return vulkan_probe.VulkanDevice(
-        index=index,
-        name=f"gpu{index}",
-        type="discrete",
-        vendor_id=0x10DE,
-        uuid=f"u{index}",
-        render=render,
-        heaps=heaps,
-    )
-
-
-class TestCountGpus:
-    def _pynvml(self, count):
-        pynvml = MagicMock()
-        pynvml.nvmlDeviceGetCount.return_value = count
-        pynvml.nvmlDeviceGetHandleByIndex.side_effect = lambda i: i
-        pynvml.nvmlDeviceGetName.side_effect = lambda i: f"GPU {i}"
-        pynvml.nvmlDeviceGetUUID.side_effect = lambda i: f"GPU-{i}"
-        return pynvml
-
-    @pytest.mark.parametrize(
-        ("count", "mask", "found"),
-        [
-            (2, None, GpuCount(2)),
-            (2, "1", GpuCount(1)),
-            (2, "-1", GpuCount(0, "CUDA_VISIBLE_DEVICES='-1' matches none of the 2 GPU(s) NVML lists")),
-            (2, "", GpuCount(0, "CUDA_VISIBLE_DEVICES='' matches none of the 2 GPU(s) NVML lists")),
-            (0, None, GpuCount(0, "NVML lists no GPU")),
-        ],
-    )
-    def test_cuda_counts_the_gpus_cuda_visible_devices_leaves(self, monkeypatch, count, mask, found):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", "cuda")
-        if mask is None:
-            monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-        else:
-            monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
-        pynvml = self._pynvml(count)
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            assert preflight_base.count_gpus() == found
-        pynvml.nvmlDeviceGetMemoryInfo.assert_not_called()
-
-    def test_cuda_without_nvml_names_the_reason(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", "cuda")
-        pynvml = self._pynvml(1)
-        pynvml.nvmlInit.side_effect = RuntimeError("Driver Not Loaded")
-        with patch.dict(sys.modules, {"pynvml": pynvml}):
-            assert preflight_base.count_gpus() == GpuCount(0, "NVML unavailable: Driver Not Loaded")
-
-    def test_vulkan_counts_the_probes_devices(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-        from modelship.utils import vulkan_probe
-
-        monkeypatch.setenv("MSHIP_VARIANT", "vulkan")
-        devices = [_vulkan_device(0), _vulkan_device(1)]
-        with (
-            patch.object(vulkan_probe, "probe", return_value=vulkan_probe.VulkanProbe(devices, devices)),
-            patch.object(vulkan_probe, "device_memory") as memory,
-        ):
-            assert preflight_base.count_gpus() == GpuCount(2)
-        memory.assert_not_called()
-
-    def test_vulkan_names_the_probes_error(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-        from modelship.utils import vulkan_probe
-
-        monkeypatch.setenv("MSHIP_VARIANT", "vulkan")
-        failed = vulkan_probe.VulkanProbe(error=vulkan_probe.ProbeError("loader", "libvulkan.so.1 did not load"))
-        with patch.object(vulkan_probe, "probe", return_value=failed):
-            assert preflight_base.count_gpus() == GpuCount(0, "libvulkan.so.1 did not load")
-
-    @pytest.mark.parametrize(
-        ("answer", "found"),
-        [(4294968623, GpuCount(1)), (None, GpuCount(0, "Metal lists no GPU"))],
-    )
-    def test_metal_counts_the_default_device(self, monkeypatch, answer, found):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", "metal")
-        with patch.object(preflight_base, "_metal_ask", return_value=answer) as ask:
-            assert preflight_base.count_gpus() == found
-        ask.assert_called_once_with(b"registryID")
-
-    def test_metal_without_the_framework_names_the_reason(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", "metal")
-        with patch.object(preflight_base, "_metal_ask", side_effect=OSError("no Metal.framework")):
-            assert preflight_base.count_gpus() == GpuCount(0, "Metal unavailable: no Metal.framework")
-
-    @pytest.mark.parametrize("variant", ["cpu", "thin"])
-    def test_other_variants_count_none(self, monkeypatch, variant):
-        from modelship.preflight import base as preflight_base
-
-        monkeypatch.setenv("MSHIP_VARIANT", variant)
-        assert preflight_base.count_gpus().count == 0
-
-
-class TestVulkanGpus:
-    def _probe(self, *devices, selected=None):
-        from modelship.utils import vulkan_probe
-
-        chosen = [d for d in devices if selected is None or d.index in selected]
-        return vulkan_probe.VulkanProbe(devices=chosen, all_devices=list(devices))
-
-    def test_follows_ggml_vk_visible_devices_by_raw_index(self):
-        from modelship.preflight import base as preflight_base
-        from modelship.utils import vulkan_probe
-
-        result = self._probe(_vulkan_device(0), _vulkan_device(1), _vulkan_device(2))
-        with (
-            patch.object(vulkan_probe, "probe", return_value=result) as probe,
-            patch.object(preflight_base, "shared_gpu_free_bytes", return_value=0),
-        ):
-            gpus = preflight_base._vulkan_gpus("2,0")
-        probe.assert_called_once_with(fresh=True)
-        assert [(g.index, g.uuid) for g in gpus] == [(0, "u2"), (1, "u0")]
-        assert gpus[0].total_bytes == gpus[0].available_bytes == gpus[0].engine_free_bytes == 16 * 1024**3
-        assert not gpus[0].shared_memory
-
-    def test_unset_is_the_node_selection(self):
-        from modelship.preflight import base as preflight_base
-        from modelship.utils import vulkan_probe
-
-        result = self._probe(_vulkan_device(0), _vulkan_device(1), selected={1})
-        with (
-            patch.object(vulkan_probe, "probe", return_value=result),
-            patch.object(preflight_base, "shared_gpu_free_bytes", return_value=0),
-        ):
-            assert [g.uuid for g in preflight_base._vulkan_gpus(None)] == ["u1"]
-
-    def test_a_device_without_memory_figures_is_left_out_with_its_position_kept(self, caplog):
-        from modelship.preflight import base as preflight_base
-        from modelship.utils import vulkan_probe
-
-        result = self._probe(_vulkan_device(0), _vulkan_device(1))
-
-        def memory(device, _available):
-            if device.index == 0:
-                raise vulkan_probe.MemoryUnreadableError("can't read mem_info_gtt_used")
-            return vulkan_probe.DeviceMemory(8, 4, 6)
-
-        with (
-            patch.object(vulkan_probe, "probe", return_value=result),
-            patch.object(vulkan_probe, "device_memory", side_effect=memory),
-            patch.object(preflight_base, "shared_gpu_free_bytes", return_value=0),
-        ):
-            gpus = preflight_base._vulkan_gpus("0,1")
-        assert [(g.index, g.total_bytes, g.available_bytes, g.engine_free_bytes) for g in gpus] == [(1, 8, 4, 6)]
-        assert "sizing Vulkan0 without GPU figures" in caplog.text
-
-    def test_an_integrated_gpu_is_capped_by_meminfo_less_the_reserve_not_the_cgroup(self, monkeypatch):
-        from modelship.preflight import base as preflight_base
-        from modelship.utils import vulkan_probe
-
-        monkeypatch.delenv("RAY_memory_usage_threshold", raising=False)
-        monkeypatch.delenv("RAY_memory_monitor_refresh_ms", raising=False)
-        gib = 1024**3
-        igpu = vulkan_probe.VulkanDevice(
-            index=0, name="Radeon 8060S", type="integrated", vendor_id=0x1002, uuid="u0", render=(226, 128), heaps=()
-        )
-        with (
-            patch.object(vulkan_probe, "probe", return_value=self._probe(igpu)),
-            patch.object(vulkan_probe, "_amdgpu_mem_info", return_value=(512 * 2**20, 512 * 2**20, 56 * gib, 0)),
-            patch("psutil.virtual_memory", return_value=SimpleNamespace(total=61 * gib, available=39 * gib)),
-            patch.object(preflight_base, "detect_available_ram_bytes", return_value=14 * gib),
-        ):
-            gpus = preflight_base._vulkan_gpus(None)
-        assert gpus[0].available_bytes == 39 * gib - (int(61 * gib * 0.10) + gib)
-        assert gpus[0].shared_memory
-
-    def test_a_failed_probe_reads_no_gpu(self, caplog):
-        from modelship.preflight import base as preflight_base
-        from modelship.utils import vulkan_probe
-
-        failed = vulkan_probe.VulkanProbe(error=vulkan_probe.ProbeError("loader", "libvulkan.so.1 did not load"))
-        with patch.object(vulkan_probe, "probe", return_value=failed):
-            assert preflight_base._vulkan_gpus(None) == []
-        assert "libvulkan.so.1 did not load" in caplog.text
-
-
-class TestEngineFree:
-    def test_defaults_to_the_available_figure(self):
-        from modelship.preflight import GPUInfo
-
-        assert GPUInfo(0, 5, "g").engine_free == 5
-        assert GPUInfo(0, 5, "g", engine_free_bytes=9).engine_free == 9
-
-
-class TestMetalGpus:
-    @pytest.mark.parametrize(("in_use", "free_ram", "available"), [(2, 100, 8), (2, 5, 5), (12, 100, 0)])
-    def test_free_is_the_limit_less_what_is_in_use_capped_by_free_ram(self, in_use, free_ram, available):
-        from modelship.preflight import base as preflight_base
-
-        with (
-            patch.object(preflight_base, "_metal_working_set_limit", return_value=10),
-            patch.object(preflight_base, "_metal_bytes_in_use", return_value=in_use),
-            patch.object(preflight_base, "detect_available_ram_bytes", return_value=free_ram),
-            patch.object(preflight_base, "_sysctl_str", return_value="Apple M2 Pro"),
-        ):
-            gpus = preflight_base._metal_gpus()
-        assert gpus == [GPUInfo(index=0, available_bytes=available, name="Apple M2 Pro", uuid=None, total_bytes=10)]
-
-    def test_a_failed_probe_reads_no_gpu(self):
-        from modelship.preflight import base as preflight_base
-
-        with patch.object(preflight_base, "_metal_working_set_limit", side_effect=OSError("no Metal")):
-            assert preflight_base._metal_gpus() == []
-
-    def test_no_metal_device_reads_no_gpu(self):
-        from modelship.preflight import base as preflight_base
-
-        with patch.object(preflight_base, "_metal_ask", return_value=None):
-            assert preflight_base._metal_gpus() == []
-
-    def test_reads_the_in_use_figure_from_ioreg(self):
-        from modelship.preflight import base as preflight_base
-
-        out = '"PerformanceStatistics" = {"Alloc system memory"=999,"In use system memory"=236978176,"Tiler"=1}'
-        with patch.object(preflight_base.subprocess, "run", return_value=SimpleNamespace(stdout=out)):
-            assert preflight_base._metal_bytes_in_use() == 236978176
-
-    def test_a_failed_ioreg_counts_nothing_in_use(self):
-        from modelship.preflight import base as preflight_base
-
-        with patch.object(preflight_base.subprocess, "run", side_effect=FileNotFoundError("ioreg")):
-            assert preflight_base._metal_bytes_in_use() == 0
 
 
 class TestMergeWithUserOverrides:
@@ -645,33 +114,33 @@ class TestRunPreflightDispatch:
     def test_returns_empty_for_unregistered_loader(self):
         cfg = _make_config()
         cfg.loader = ModelLoader.diffusers
-        result = run_preflight(cfg, HardwareProfile())
+        result = _run_preflight(cfg, HardwareProfile())
         assert result == {}
 
     def test_swallows_estimator_exceptions(self):
         cfg = _make_config()
         with patch.object(VllmPreflight, "recommend", side_effect=RuntimeError("boom")):
-            result = run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
+            result = _run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
         assert result == {}
 
     def test_lets_a_model_not_sized_error_through(self):
         cfg = _make_config()
         failure = ModelNotSizedError("could not be sized for this node")
         with patch.object(VllmPreflight, "recommend", side_effect=failure), pytest.raises(ModelNotSizedError):
-            run_preflight(cfg, HardwareProfile())
+            _run_preflight(cfg, HardwareProfile())
 
     def test_disabled_via_env_returns_empty_even_with_recommendation(self, monkeypatch):
         monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
         cfg = _make_config()
         with patch.object(VllmPreflight, "recommend", return_value={"max_model_len": 4096}):
-            result = run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
+            result = _run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
         assert result == {}
 
     def test_enabled_by_default_when_env_unset(self, monkeypatch):
         monkeypatch.delenv("MSHIP_PREFLIGHT", raising=False)
         cfg = _make_config()
         with patch.object(VllmPreflight, "recommend", return_value={"max_model_len": 4096}):
-            result = run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
+            result = _run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
         assert result == {"max_model_len": 4096}
 
 
@@ -734,14 +203,14 @@ class TestVllmPreflight:
         (see test_context_recommendation_ignores_hardware)."""
         cases = (
             ("mla/40GiB", _MLA_CFG, 1, HardwareProfile(gpus=[GPUInfo(0, 40 * 1024**3, "test")])),
-            ("dense/cpu", _DENSE_CFG, 0, HardwareProfile(ram_bytes=64 * 1024**3)),
+            ("dense/cpu", _DENSE_CFG, 0, HardwareProfile(ram_bytes=64 * 1024**3, available_ram_bytes=64 * 1024**3)),
         )
         for label, config_json, num_gpus, hw in cases:
             case_dir = tmp_path / label.replace("/", "-")
             case_dir.mkdir()
             snapshot = _write_model_snapshot(case_dir, config_json=config_json, weight_bytes=19 * 1024**3)
             cfg = _make_config(resolved_path=str(snapshot), num_gpus=num_gpus)
-            rec = VllmPreflight().recommend(cfg, hw)
+            rec = _recommend(VllmPreflight(), cfg, hw)
             assert rec, label
             assert set(rec) - self._ACTOR_POPPED <= set(VllmEngineConfig.model_fields), label
             VllmEngineConfig(**{k: v for k, v in rec.items() if k not in self._ACTOR_POPPED})
@@ -760,42 +229,43 @@ class TestVllmPreflight:
         recs = {}
         for label, num_gpus, hw in (
             ("gpu", 1, HardwareProfile(gpus=[GPUInfo(0, 40 * 1024**3, "test")])),
-            ("cpu", 0, HardwareProfile(ram_bytes=64 * 1024**3)),
+            ("cpu", 0, HardwareProfile(ram_bytes=64 * 1024**3, available_ram_bytes=64 * 1024**3)),
         ):
             case_dir = tmp_path / label
             case_dir.mkdir()
             snapshot = _write_model_snapshot(case_dir, config_json=_DENSE_CFG, weight_bytes=19 * 1024**3)
             cfg = _make_config(resolved_path=str(snapshot), num_gpus=num_gpus)
-            recs[label] = VllmPreflight().recommend(cfg, hw)
+            recs[label] = _recommend(VllmPreflight(), cfg, hw)
         assert "gpu_memory_utilization" not in recs["gpu"]
         assert "gpu_memory_utilization" in recs["cpu"]
 
     def test_no_gpus_leaves_the_context_unset(self):
         # num_gpus > 0 means Ray reserved one, whatever discovery reports.
         cfg = _make_config(resolved_path="/nonexistent")
-        assert VllmPreflight().recommend(cfg, HardwareProfile()) == {}
+        assert _recommend(VllmPreflight(), cfg, HardwareProfile()) == {}
 
     def test_no_resolved_path_leaves_the_context_unset(self):
         cfg = _make_config()
         hw = HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")])
-        assert VllmPreflight().recommend(cfg, hw) == {}
+        assert _recommend(VllmPreflight(), cfg, hw) == {}
 
     def test_missing_config_json_leaves_the_context_unset(self, tmp_path):
         cfg = _make_config(resolved_path=str(tmp_path))
         hw = HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")])
-        assert VllmPreflight().recommend(cfg, hw) == {}
+        assert _recommend(VllmPreflight(), cfg, hw) == {}
 
     def test_missing_geometry_leaves_the_context_unset(self, tmp_path):
         snapshot = _write_model_snapshot(tmp_path, config_json={"torch_dtype": "bfloat16"}, weight_bytes=1024)
         cfg = _make_config(resolved_path=str(snapshot))
         hw = HardwareProfile(gpus=[GPUInfo(0, 80 * 1024**3, "test")])
-        assert VllmPreflight().recommend(cfg, hw) == {}
+        assert _recommend(VllmPreflight(), cfg, hw) == {}
 
     def test_context_recommendation_ignores_hardware(self, tmp_path):
         # A tight card, a roomy one and a half-share all get the same answer.
         snapshot = _write_model_snapshot(tmp_path, config_json=_DENSE_CFG, weight_bytes=19 * 1024**3)
         recs = [
-            VllmPreflight().recommend(
+            _recommend(
+                VllmPreflight(),
                 _make_config(resolved_path=str(snapshot), num_gpus=num_gpus),
                 HardwareProfile(gpus=[GPUInfo(0, free_gib * 1024**3, "test", total_bytes=80 * 1024**3)]),
             )
@@ -808,66 +278,36 @@ class TestVllmPreflight:
         snapshot = _write_model_snapshot(tmp_path, config_json=_DENSE_CFG, weight_bytes=19 * 1024**3)
         cfg = _make_config(resolved_path=str(snapshot), vllm_kwargs={"max_model_len": 8192})
         hw = HardwareProfile(gpus=[GPUInfo(0, 80 * 1024**3, "test")])
-        assert "max_model_len" not in VllmPreflight().recommend(cfg, hw)
+        assert "max_model_len" not in _recommend(VllmPreflight(), cfg, hw)
 
 
 class TestVllmPreflightMlaHaircutBasis:
-    """The MLA workspace haircut turns bytes into a gpu_memory_utilization delta,
-    and gmu multiplies the device total — so free VRAM never enters it, on a
-    fractional deploy or a whole-GPU one."""
+    """The MLA workspace haircut turns bytes into a gpu_memory_utilization delta over the device total,
+    taken off the budget's value, on a fractional deploy or a whole-GPU one."""
 
-    @pytest.mark.parametrize("num_gpus,ceiling", [(0.5, 0.5), (1, 0.9)])
-    def test_haircut_derives_from_total_not_available(self, tmp_path, num_gpus, ceiling):
+    @pytest.mark.parametrize("num_gpus", [0.5, 1])
+    def test_the_haircut_is_the_same_delta_off_any_budget(self, tmp_path, num_gpus):
         snapshot = _write_model_snapshot(tmp_path, config_json=_MLA_CFG, weight_bytes=4 * 1024**3)
         cfg = _make_config(resolved_path=str(snapshot), num_gpus=num_gpus)
-        hw_roomy_free = HardwareProfile(gpus=[GPUInfo(0, 79 * 1024**3, "test", total_bytes=80 * 1024**3)])
-        hw_tight_free = HardwareProfile(gpus=[GPUInfo(0, 1 * 1024**3, "test", total_bytes=80 * 1024**3)])
+        roomy = HardwareProfile(gpus=[GPUInfo(0, 79 * 1024**3, "test", total_bytes=80 * 1024**3)])
+        tight = HardwareProfile(gpus=[GPUInfo(0, 31 * 1024**3, "test", total_bytes=80 * 1024**3)])
 
-        rec_roomy = VllmPreflight().recommend(cfg, hw_roomy_free)
-        rec_tight = VllmPreflight().recommend(cfg, hw_tight_free)
+        def haircut(hw):
+            start = resolve_gpu_memory_utilization(cfg, memory_budget(cfg, hw))
+            return start - _recommend(VllmPreflight(), cfg, hw)["gpu_memory_utilization"]
 
-        assert rec_roomy == rec_tight
-        assert 0 < rec_roomy["gpu_memory_utilization"] < ceiling
+        assert haircut(roomy) > 0
+        assert haircut(roomy) == pytest.approx(haircut(tight), abs=1e-4)
 
-
-class TestVllmPreflightSharedMemory:
-    """On a GPU that uses system RAM (GB10), vLLM's default of 0.9 of the total is more than is free,
-    so vLLM never starts."""
-
-    _GIB = 1024**3
-
-    def _shared(self, available_gib: float, total_gib: float = 100) -> HardwareProfile:
-        gpu = GPUInfo(
-            0,
-            int(available_gib * self._GIB),
-            "GB10",
-            total_bytes=int(total_gib * self._GIB),
-            engine_free_bytes=int(total_gib * self._GIB),
-            shared_memory=True,
-        )
-        return HardwareProfile(gpus=[gpu])
-
-    def test_a_whole_gpu_gets_the_free_share(self):
-        rec = VllmPreflight().recommend(_make_config(), self._shared(available_gib=85.7))
-        assert rec == {"gpu_memory_utilization": 0.85}
-
-    def test_the_free_share_is_capped_at_the_default(self):
-        rec = VllmPreflight().recommend(_make_config(), self._shared(available_gib=97))
-        assert rec == {"gpu_memory_utilization": default_gpu_memory_utilization(_make_config())}
-
-    def test_a_fractional_num_gpus_keeps_its_fraction(self):
-        cfg = _make_config(num_gpus=0.3)
-        rec = VllmPreflight().recommend(cfg, self._shared(available_gib=85))
-        assert resolve_gpu_memory_utilization(cfg, rec.get("gpu_memory_utilization")) == 0.3
-
-    def test_a_dedicated_gpu_gets_no_recommendation(self):
-        hw = HardwareProfile(gpus=[GPUInfo(0, 40 * self._GIB, "test", total_bytes=80 * self._GIB)])
-        assert VllmPreflight().recommend(_make_config(), hw) == {}
-
-    def test_the_mla_haircut_starts_from_the_free_share(self, tmp_path):
-        snapshot = _write_model_snapshot(tmp_path, config_json=_MLA_CFG, weight_bytes=4 * self._GIB)
-        rec = VllmPreflight().recommend(_make_config(resolved_path=str(snapshot)), self._shared(available_gib=60))
+    def test_the_haircut_starts_from_the_free_share_of_a_shared_memory_gpu(self, tmp_path):
+        snapshot = _write_model_snapshot(tmp_path, config_json=_MLA_CFG, weight_bytes=4 * 1024**3)
+        gpu = GPUInfo(0, 61 * 1024**3, "GB10", total_bytes=100 * 1024**3, shared_memory=True)
+        rec = _recommend(VllmPreflight(), _make_config(resolved_path=str(snapshot)), HardwareProfile(gpus=[gpu]))
         assert 0 < rec["gpu_memory_utilization"] < 0.6
+
+    def test_a_dense_gpu_deploy_gets_no_recommendation(self):
+        hw = HardwareProfile(gpus=[GPUInfo(0, 40 * 1024**3, "test", total_bytes=80 * 1024**3)])
+        assert _recommend(VllmPreflight(), _make_config(), hw) == {}
 
 
 class TestVllmPreflightCpu:
@@ -890,7 +330,7 @@ class TestVllmPreflightCpu:
         snapshot = _write_model_snapshot(tmp_path, config_json=self._SMALL_MODEL_CFG, weight_bytes=1 * 1024**3)
         cfg = _make_config(resolved_path=str(snapshot), num_gpus=0)
         hw = HardwareProfile(ram_bytes=256 * 1024**3, available_ram_bytes=256 * 1024**3)
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
         assert "max_model_len" not in rec  # auto-fit: preflight only emits gpu_memory_utilization
         # kv_per_token=32768B; 4 seqs * 2048 tokens = 256 MiB of KV, on top of
         # 1 GiB weights + 14% + the 2 GiB fixed overhead, / 256 GiB denom.
@@ -905,8 +345,8 @@ class TestVllmPreflightCpu:
         hw_mixed = HardwareProfile(
             gpus=[GPUInfo(0, 80 * 1024**3, "test")], ram_bytes=256 * 1024**3, available_ram_bytes=256 * 1024**3
         )
-        rec_cpu_only = VllmPreflight().recommend(cfg, hw_cpu_only)
-        rec_mixed = VllmPreflight().recommend(cfg, hw_mixed)
+        rec_cpu_only = _recommend(VllmPreflight(), cfg, hw_cpu_only)
+        rec_mixed = _recommend(VllmPreflight(), cfg, hw_mixed)
         assert rec_mixed == rec_cpu_only
 
     def test_unknown_context_length_falls_back_to_cap(self, tmp_path):
@@ -914,21 +354,14 @@ class TestVllmPreflightCpu:
         snapshot = _write_model_snapshot(tmp_path, config_json=cfg_json, weight_bytes=1 * 1024**3)
         cfg = _make_config(resolved_path=str(snapshot), num_gpus=0)
         hw = HardwareProfile(ram_bytes=1024 * 1024**3, available_ram_bytes=1024 * 1024**3)
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
         assert "max_model_len" not in rec  # auto-fit: preflight only emits gpu_memory_utilization
 
     def test_weights_exceed_ram_returns_empty(self, tmp_path):
         snapshot = _write_model_snapshot(tmp_path, config_json=self._SMALL_MODEL_CFG, weight_bytes=64 * 1024**3)
         cfg = _make_config(resolved_path=str(snapshot), num_gpus=0)
         hw = HardwareProfile(ram_bytes=32 * 1024**3, available_ram_bytes=32 * 1024**3)
-        assert VllmPreflight().recommend(cfg, hw) == {}
-
-    def test_undiscoverable_host_ram_returns_empty(self, tmp_path):
-        # ram_bytes is the gmu denominator; an unreadable 0 must not divide.
-        snapshot = _write_model_snapshot(tmp_path, config_json=self._SMALL_MODEL_CFG, weight_bytes=1 * 1024**3)
-        cfg = _make_config(resolved_path=str(snapshot), num_gpus=0)
-        hw = HardwareProfile(ram_bytes=0, available_ram_bytes=256 * 1024**3)
-        assert VllmPreflight().recommend(cfg, hw) == {}
+        assert _recommend(VllmPreflight(), cfg, hw) == {}
 
     def test_explicit_gpu_memory_utilization_rejected_on_cpu_deploy(self, tmp_path):
         snapshot = _write_model_snapshot(tmp_path, config_json=self._SMALL_MODEL_CFG, weight_bytes=1 * 1024**3)
@@ -957,7 +390,7 @@ class TestVllmPreflightCpu:
 
         ram_bytes = 6 * 1024**3
         hw = HardwareProfile(ram_bytes=ram_bytes, available_ram_bytes=ram_bytes)
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
 
         # Auto-fit: preflight only emits gpu_memory_utilization now. The 2048
         # cap (confirming _fit_len_with_sliding ran rather than the
@@ -1001,7 +434,7 @@ class TestVllmPreflightCpu:
 
         denom_ram = int(24.45 * 1024**3)
         hw = HardwareProfile(ram_bytes=denom_ram, available_ram_bytes=int(10.97 * 1024**3))
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
 
         # A real recommendation, not a "no KV-cache budget" bailout.
         assert rec
@@ -1028,9 +461,10 @@ class TestVllmPreflightCpu:
         under-reserve by the ratio between the two."""
         snapshot = _write_model_snapshot(tmp_path, config_json=self._SMALL_MODEL_CFG, weight_bytes=1 * 1024**3)
         cfg = _make_config(resolved_path=str(snapshot), num_gpus=0)
-        free = 8 * 1024**3
-        uncapped = VllmPreflight().recommend(cfg, HardwareProfile(ram_bytes=64 * 1024**3, available_ram_bytes=free))
-        capped = VllmPreflight().recommend(cfg, HardwareProfile(ram_bytes=16 * 1024**3, available_ram_bytes=free))
+        # Leaves a budget after either total's reserve.
+        free = 14 * 1024**3
+        uncapped = _recommend(VllmPreflight(), cfg, HardwareProfile(ram_bytes=64 * 1024**3, available_ram_bytes=free))
+        capped = _recommend(VllmPreflight(), cfg, HardwareProfile(ram_bytes=16 * 1024**3, available_ram_bytes=free))
 
         # Same reservation either way — only the denominator moved.
         assert "max_model_len" not in capped  # auto-fit: preflight only emits gpu_memory_utilization
@@ -1039,33 +473,27 @@ class TestVllmPreflightCpu:
 
 
 class TestDefaultGpuMemoryUtilization:
-    """gpu_memory_utilization is derived, never a config field: a fractional
-    num_gpus, else preflight's recommendation, else 0.9 GPU / 0.4 CPU."""
-
-    def test_gpu_deploy_default(self):
-        assert default_gpu_memory_utilization(_make_config(num_gpus=1)) == 0.9
-
-    def test_cpu_deploy_default(self):
-        assert default_gpu_memory_utilization(_make_config(num_gpus=0)) == 0.4
+    """gpu_memory_utilization is derived, never a config field: preflight's recommendation, else the budget's
+    value."""
 
     def test_explicit_gmu_on_cpu_deploy_rejected(self):
         with pytest.raises(ValidationError, match="cannot be set"):
             _make_config(num_gpus=0, vllm_kwargs={"gpu_memory_utilization": 0.6})
 
-    def test_precedence_user_over_recommendation_over_default(self):
+    def test_precedence_user_over_recommendation_over_budget(self):
         # Mirrors vllm_infer: {**rec, **user_overrides}, then the derived gmu popped out.
         cfg = _make_config(num_gpus=0, vllm_kwargs={"max_model_len": 4096})
         user_overrides = cfg.vllm_engine_kwargs.model_dump(exclude_unset=True)
         recommendation = {"gpu_memory_utilization": 0.2, "max_model_len": 8192}
         merged = merge_with_user_overrides(recommendation, user_overrides, model_name=cfg.name)
         assert merged["max_model_len"] == 4096  # user wins over recommendation
-        assert resolve_gpu_memory_utilization(cfg, merged.pop("gpu_memory_utilization")) == 0.2
+        budget = memory_budget(cfg, HardwareProfile(ram_bytes=64 * 1024**3, available_ram_bytes=64 * 1024**3))
+        assert resolve_gpu_memory_utilization(cfg, budget, merged.pop("gpu_memory_utilization")) == 0.2
 
-    def test_default_survives_preflight_decline(self):
-        assert resolve_gpu_memory_utilization(_make_config(num_gpus=0), None) == 0.4
-
-    def test_fractional_share_wins_over_the_recommendation(self):
-        assert resolve_gpu_memory_utilization(_make_config(num_gpus=0.5), 0.2) == 0.5
+    def test_the_budget_survives_preflight_decline(self):
+        cfg = _make_config(num_gpus=0.5)
+        hw = HardwareProfile(gpus=[GPUInfo(0, 20 * 1024**3, "test", total_bytes=80 * 1024**3)])
+        assert resolve_gpu_memory_utilization(cfg, memory_budget(cfg, hw), None) == 0.25
 
 
 class TestMultimodal:
@@ -1115,7 +543,7 @@ class TestMultimodal:
             vllm_kwargs={"tensor_parallel_size": 1},
         )
         hw = HardwareProfile(gpus=[GPUInfo(0, 80 * 1024**3, "test")])
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
         assert "max_num_batched_tokens" in rec
         # 336/14 = 24 → 576 patches → 2x headroom = 1152, capped at the 8192 floor.
         # MNBT must match what the cudagraph budget was sized against; vLLM's chunked
@@ -1148,7 +576,7 @@ class TestMultimodal:
             num_gpus=2,
         )
         hw = HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test"), GPUInfo(1, 24 * 1024**3, "test")])
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
         # Recognised as multimodal → max_num_batched_tokens is set.
         assert "max_num_batched_tokens" in rec
 
@@ -1189,7 +617,7 @@ class TestMultimodal:
             vllm_kwargs={"tensor_parallel_size": 1},
         )
         hw = HardwareProfile(gpus=[GPUInfo(0, 80 * 1024**3, "test")])
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
         assert "max_num_batched_tokens" not in rec
 
 
@@ -1203,7 +631,7 @@ class TestCudagraphNotModelled:
         snapshot = _write_model_snapshot(tmp_path, config_json=_HYBRID_CFG, weight_bytes=8 * 1024**3)
         hw = HardwareProfile(gpus=[GPUInfo(0, int(gpu_gib * 1024**3), "test")])
         with patch("modelship.preflight.vllm._resolve_mamba_state", return_value=_mamba_info()):
-            assert "enforce_eager" not in VllmPreflight().recommend(_make_config(resolved_path=str(snapshot)), hw)
+            assert "enforce_eager" not in _recommend(VllmPreflight(), _make_config(resolved_path=str(snapshot)), hw)
 
 
 # DeepSeek-V2-Lite's real config.json fields (deepseek-ai/DeepSeek-V2-Lite).
@@ -1308,9 +736,9 @@ class TestMlaKvCache:
         # workspace; preflight must shrink gpu_memory_utilization to compensate.
         snapshot = _write_model_snapshot(tmp_path, config_json=_MLA_CFG, weight_bytes=5 * 1024**3)
         hw = HardwareProfile(gpus=[GPUInfo(0, 16 * 1024**3, "test")])
-        rec = VllmPreflight().recommend(_make_config(resolved_path=str(snapshot)), hw)
+        rec = _recommend(VllmPreflight(), _make_config(resolved_path=str(snapshot)), hw)
         assert "gpu_memory_utilization" in rec
-        assert rec["gpu_memory_utilization"] < default_gpu_memory_utilization(_make_config())
+        assert rec["gpu_memory_utilization"] < VLLM_DEFAULT_GPU_MEMORY_UTILIZATION
 
     def test_recommend_reclaims_gpu_memory_utilization_at_higher_tp(self, tmp_path):
         snapshot = _write_model_snapshot(tmp_path, config_json=_MLA_CFG, weight_bytes=5 * 1024**3)
@@ -1318,7 +746,7 @@ class TestMlaKvCache:
 
         def _gmu(tp):
             cfg = _make_config(resolved_path=str(snapshot), vllm_kwargs={"tensor_parallel_size": tp}, num_gpus=tp)
-            return VllmPreflight().recommend(cfg, HardwareProfile(gpus=gpus[:tp]))["gpu_memory_utilization"]
+            return _recommend(VllmPreflight(), cfg, HardwareProfile(gpus=gpus[:tp]))["gpu_memory_utilization"]
 
         assert _gmu(4) > _gmu(1)
 
@@ -1326,12 +754,12 @@ class TestMlaKvCache:
         snapshot = _write_model_snapshot(tmp_path, config_json=_MLA_CFG, weight_bytes=5 * 1024**3)
         hw = HardwareProfile(gpus=[GPUInfo(0, 16 * 1024**3, "test")])
         cfg = _make_config(resolved_path=str(snapshot), vllm_kwargs={"enforce_eager": True})
-        assert "gpu_memory_utilization" not in VllmPreflight().recommend(cfg, hw)
+        assert "gpu_memory_utilization" not in _recommend(VllmPreflight(), cfg, hw)
 
     def test_recommend_leaves_gpu_memory_utilization_unset_for_ordinary_model(self, tmp_path):
         snapshot = _write_model_snapshot(tmp_path, config_json=_HYBRID_CFG, weight_bytes=5 * 1024**3)
         hw = HardwareProfile(gpus=[GPUInfo(0, 16 * 1024**3, "test")])
-        rec = VllmPreflight().recommend(_make_config(resolved_path=str(snapshot)), hw)
+        rec = _recommend(VllmPreflight(), _make_config(resolved_path=str(snapshot)), hw)
         assert "gpu_memory_utilization" not in rec
 
 
@@ -1438,10 +866,10 @@ class TestHybridIntegration:
         cfg = _make_config(resolved_path=str(snapshot))
         hw = HardwareProfile(gpus=[GPUInfo(0, int(15.45 * 1024**3), "test")])
         with patch("modelship.preflight.vllm._resolve_mamba_state", return_value=_mamba_info()):
-            hybrid = VllmPreflight().recommend(cfg, hw)
+            hybrid = _recommend(VllmPreflight(), cfg, hw)
         # Same model/GPU but treated as a plain transformer (no state term).
         with patch("modelship.preflight.vllm._resolve_mamba_state", return_value=None):
-            dense = VllmPreflight().recommend(cfg, hw)
+            dense = _recommend(VllmPreflight(), cfg, hw)
         assert hybrid == {"max_num_seqs": 8}
         assert "max_num_seqs" not in dense  # non-hybrid never emits it
 
@@ -1451,7 +879,7 @@ class TestHybridIntegration:
         cfg = _make_config(resolved_path=str(snapshot))
         hw = HardwareProfile(gpus=[GPUInfo(0, 40 * 1024**3, "test")])
         with patch("modelship.preflight.vllm._resolve_mamba_state", return_value=_mamba_info()):
-            rec = VllmPreflight().recommend(cfg, hw)
+            rec = _recommend(VllmPreflight(), cfg, hw)
         assert rec == {"max_num_seqs": 8}
 
     def test_cpu_auto_gmu_hybrid_folds_state_into_gmu(self, tmp_path):
@@ -1459,7 +887,7 @@ class TestHybridIntegration:
         cfg = _make_config(resolved_path=str(snapshot), num_gpus=0)
         hw = HardwareProfile(ram_bytes=16 * 1024**3, available_ram_bytes=16 * 1024**3)
         with patch("modelship.preflight.vllm._resolve_mamba_state", return_value=_mamba_info()):
-            rec = VllmPreflight().recommend(cfg, hw)
+            rec = _recommend(VllmPreflight(), cfg, hw)
         assert rec["max_num_seqs"] == 8  # tight RAM → floor
         assert "max_model_len" not in rec  # auto-fit: preflight only emits gpu_memory_utilization
         assert "gpu_memory_utilization" in rec  # auto path still sizes the fraction
@@ -1474,7 +902,6 @@ class TestHybridIntegration:
         from modelship.preflight.vllm import (
             _CPU_KV_SEQUENCES,
             _CPU_OVERHEAD_FIXED_BYTES,
-            _CPU_RAM_UTILIZATION,
             _OVERHEAD_WEIGHT_FRACTION,
             _correct_kv_for_hybrid,
             _cpu_gmu,
@@ -1493,7 +920,7 @@ class TestHybridIntegration:
             patch("modelship.preflight.vllm._resolve_mamba_state", return_value=mamba),
             patch("modelship.preflight.vllm._apply_hybrid_fit", return_value=dict(arm_a)),
         ):
-            rec = VllmPreflight().recommend(cfg, hw)
+            rec = _recommend(VllmPreflight(), cfg, hw)
 
         assert "max_model_len" not in rec  # popped, not just read
         assert rec["max_num_seqs"] == arm_a["max_num_seqs"]  # untouched by the pop
@@ -1502,9 +929,9 @@ class TestHybridIntegration:
         weight_overhead = _OVERHEAD_WEIGHT_FRACTION * weight_bytes
         kv_per_token_full = 2 * 8 * 128 * 2 * 32  # matches _HYBRID_CFG geometry
         kv_per_token = _correct_kv_for_hybrid(kv_per_token_full, mamba)
-        kv_budget = (
-            hw.sizing_ram_bytes * _CPU_RAM_UTILIZATION - weight_bytes - weight_overhead - _CPU_OVERHEAD_FIXED_BYTES
-        )
+        ram_budget = memory_budget(cfg, hw).ram_bytes
+        assert ram_budget is not None
+        kv_budget = ram_budget - weight_bytes - weight_overhead - _CPU_OVERHEAD_FIXED_BYTES
         state_bytes = mamba.per_seq_state_bytes * arm_a["max_num_seqs"]
         attn_kv = min(kv_budget - state_bytes, _CPU_KV_SEQUENCES * kv_per_token * arm_a["max_model_len"])
         reservation = weight_bytes + weight_overhead + _CPU_OVERHEAD_FIXED_BYTES + state_bytes + max(attn_kv, 0)
@@ -1660,7 +1087,7 @@ def _cpu_suggested_len(config_json, weight_bytes, hw, model_dir):
     logger.setLevel(logging.INFO)
     logger.addHandler(capture)
     try:
-        rec = VllmPreflight().recommend(cfg, hw)
+        rec = _recommend(VllmPreflight(), cfg, hw)
     finally:
         logger.removeHandler(capture)
         logger.setLevel(orig_level)

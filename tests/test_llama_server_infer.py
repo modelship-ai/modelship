@@ -20,6 +20,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from modelship.hardware import GPUInfo, HardwareProfile
 from modelship.infer import base_infer, engine_stats
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import (
@@ -38,7 +39,6 @@ from modelship.openai.protocol import (
     ErrorResponse,
     ResponsesRequest,
 )
-from modelship.preflight import HardwareProfile
 from modelship.utils import socket_dir
 
 # ---------------------------------------------------------------------------
@@ -113,6 +113,33 @@ def socket_root(monkeypatch):
         monkeypatch.setattr(socket_dir, "socket_root", lambda: root)
         monkeypatch.setattr(socket_dir.ray, "get_runtime_context", lambda: context)
         yield root
+
+
+class TestFitMargin:
+    """`-fitt` comes from the replica's memory budget, with preflight on or off."""
+
+    def test_serve_args_pass_the_margin(self):
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(), 3000)
+        assert args[args.index("-fitt") + 1] == "3000"
+
+    def test_no_margin_passes_no_flag(self):
+        assert "-fitt" not in llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(), None)
+
+    def test_the_replica_derives_it_from_its_share_with_preflight_off(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+        monkeypatch.setenv("MSHIP_VARIANT", "cuda")
+        hw = HardwareProfile(gpus=[GPUInfo(0, 16 * 1024**3, "gpu", total_bytes=16 * 1024**3)])
+        with patch.object(llama_server_infer, "discover_hardware", return_value=hw):
+            infer = LlamaServerInfer(_make_config(num_gpus=0.5))
+        # 8 GiB outside the share plus the 1 GiB kept inside it.
+        assert infer._fit_margin_mib == 9 * 1024
+
+    def test_an_empty_budget_passes_none(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+        monkeypatch.setenv("MSHIP_VARIANT", "cuda")
+        with patch.object(llama_server_infer, "discover_hardware", return_value=HardwareProfile()):
+            infer = LlamaServerInfer(_make_config(num_gpus=1))
+        assert infer._fit_margin_mib is None
 
 
 class TestSubprocessLifecycle:

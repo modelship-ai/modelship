@@ -93,12 +93,6 @@ class BaseInfer[Prepared](ABC):
         self._coordinator: Any = None
         self._exclusive = asyncio.Lock()
 
-    def _get_memory_fraction(self) -> float | None:
-        """Return the GPU memory fraction if explicitly set and < 1.0, otherwise None."""
-        if self.model_config.num_gpus > 0 and self.model_config.num_gpus < 1.0:
-            return self.model_config.num_gpus
-        return None
-
     @staticmethod
     async def ensure_downloaded(model_config: ModelshipModelConfig) -> None:
         """Actor-side hook: download (or confirm already-cached) this

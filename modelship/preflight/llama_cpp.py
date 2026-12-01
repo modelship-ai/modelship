@@ -1,22 +1,19 @@
 from __future__ import annotations
 
-import math
 import os
 import re
 import shlex
 import subprocess
 from typing import Any
 
+from modelship.hardware import HardwareProfile, shared_gpu_free_bytes
+from modelship.hardware.budget import MemoryBudget, ram_budget_bytes
+from modelship.hardware.devices import device_args
+from modelship.hardware.limits import LLAMA_FIT_MARGIN_MIB, llama_fit_margin_mib
+from modelship.hardware.ram import physical_ram_mib
 from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig
 from modelship.logging import get_logger
-from modelship.preflight.base import (
-    HardwareProfile,
-    ModelNotSizedError,
-    gpu_share_bytes,
-    ram_reserve_bytes,
-    shared_gpu_free_bytes,
-)
-from modelship.utils.variant import current_variant
+from modelship.preflight.base import ModelNotSizedError
 
 logger = get_logger("preflight.llama_cpp")
 
@@ -29,10 +26,6 @@ _NCTX_ALIGNMENT = 256
 _MIN_NCTX = 512
 
 _FIT_TIMEOUT_S = 30
-
-# Per-device MiB left free by `-fitt`. Broadcasts to every device on a whole-GPU
-# deploy; a fractional deploy and a CPU deploy each compute their own margin.
-_FIT_MARGIN_MIB = 1024
 
 # The flags of `llama fit-params`' one stdout line, e.g. `-c N -ngl M -ts a,b -ot "pattern=CPU,..."`.
 _FIT_FLAGS = {"-c", "-ngl", "-ts", "-ot"}
@@ -55,7 +48,7 @@ class LlamaServerPreflight:
     """Sizes the `llama_server` loader's launch args via `llama fit-params`,
     which builds the real KV cache and compute buffers without loading weights."""
 
-    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
+    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
         # Thread alignment is independent of context/offload sizing — recommend
         # it even when the fit below declines.
         threads_rec = _recommend_threads(config)
@@ -79,12 +72,10 @@ class LlamaServerPreflight:
         pinned_ngl = "n_gpu_layers" in fields_set
         pinned_ts = "tensor_split" in fields_set
 
-        budget_mib = _cpu_ram_budget_mib(hw) if config.num_gpus == 0 else None
-        # With a RAM budget the fit still runs: it is the check that the set n_ctx fits.
+        # A RAM budget exists only on a CPU deploy. There the fit runs even with every field set: it is the check
+        # that the set n_ctx fits.
+        budget_mib = None if budget.ram_bytes is None else budget.ram_bytes // 1024**2
         all_pinned = pinned_ctx and pinned_ngl and pinned_ts
-        if all_pinned and budget_mib is None and config.num_gpus == 0:
-            logger.info("preflight '%s': n_ctx, n_gpu_layers and tensor_split all pinned — nothing to fit", config.name)
-            return threads_rec
 
         base_args = [
             binary,
@@ -121,7 +112,7 @@ class LlamaServerPreflight:
         else:
             try:
                 if budget_mib is None:
-                    margin_mib = _fit_margin_mib(config, hw)
+                    margin_mib = llama_fit_margin_mib(budget) or LLAMA_FIT_MARGIN_MIB
                 else:
                     margin_mib = _cpu_fit_margin_mib(config, args, model_path, budget_mib)
                 rec = _run_fit(
@@ -143,37 +134,6 @@ class LlamaServerPreflight:
         return {**threads_rec, **rec}
 
 
-def _fit_margin_mib(config: ModelshipModelConfig, hw: HardwareProfile) -> int:
-    if not hw.gpus:
-        return _FIT_MARGIN_MIB
-    gpu = hw.gpus[0] if len(hw.gpus) == 1 else min(hw.gpus, key=lambda g: g.available_bytes)
-    budget = gpu.available_bytes
-    if 0 < config.num_gpus < 1:
-        budget = min(budget, int(gpu_share_bytes(config, gpu)))
-    return max(_FIT_MARGIN_MIB, int((gpu.engine_free - budget) / 1024**2 + _FIT_MARGIN_MIB))
-
-
-# The dlopen'd backends: naming one fails the launch when it didn't load. Metal is linked in.
-_DEVICE_PREFIXES = {"cuda": "CUDA", "vulkan": "Vulkan"}
-
-
-def device_args(num_gpus: float) -> list[str]:
-    if num_gpus <= 0:
-        return ["--device", "none"]
-    if prefix := _DEVICE_PREFIXES.get(current_variant()):
-        return ["--device", ",".join(f"{prefix}{i}" for i in range(math.ceil(num_gpus)))]
-    return []
-
-
-def _cpu_ram_budget_mib(hw: HardwareProfile) -> int | None:
-    """Free RAM less the reserve, in MiB. None when the RAM probe read nothing."""
-    free_bytes = hw.sizing_ram_bytes
-    if not free_bytes:
-        return None
-    reserve_bytes = ram_reserve_bytes(hw.ram_bytes)
-    return max(0, int((free_bytes - reserve_bytes) / 1024**2))
-
-
 def _cpu_fit_margin_mib(config: ModelshipModelConfig, args: list[str], model_path: str, budget_mib: int) -> int:
     """`-fitt` for a CPU deploy. fit-params fits against all physical RAM, so the
     margin is the RAM outside `budget_mib` plus the weights its estimate leaves out."""
@@ -184,15 +144,7 @@ def _cpu_fit_margin_mib(config: ModelshipModelConfig, args: list[str], model_pat
         budget_mib,
         uncounted_mib,
     )
-    return max(_FIT_MARGIN_MIB, _physical_ram_mib() - budget_mib + uncounted_mib)
-
-
-def _physical_ram_mib() -> int:
-    """The figure llama.cpp's CPU device reports as free: all physical RAM."""
-    try:
-        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 1024**2
-    except (ValueError, OSError):
-        return 0
+    return max(LLAMA_FIT_MARGIN_MIB, physical_ram_mib() - budget_mib + uncounted_mib)
 
 
 def _weights_mib(model_path: str) -> int:
@@ -235,10 +187,7 @@ def _check_ram_outside_the_gpu(
 ):
     """fit-params fits a GPU deploy to its GPUs only; what it leaves in RAM is checked here. A GPU that uses
     system RAM takes its part from the same free memory, which a container's limit doesn't cover."""
-    budget_mib = _cpu_ram_budget_mib(hw)
-    if budget_mib is None:
-        logger.warning("preflight '%s': free RAM unreadable; the part left in RAM is not checked", config.name)
-        return
+    budget_mib = ram_budget_bytes(hw) // 1024**2
     try:
         estimate = _estimate_mib(args)
     except _FitError as e:
@@ -263,8 +212,8 @@ def _check_ram_outside_the_gpu(
             "or pass --no-preflight to load it without this check."
         )
     shared = {gpu.index for gpu in hw.gpus if gpu.shared_memory}
-    if shared and (free := shared_gpu_free_bytes()) is not None:
-        shared_mib = free // 1024**2
+    if shared:
+        shared_mib = shared_gpu_free_bytes() // 1024**2
         on_shared_mib = sum(sum(row) for device, row in estimate.items() if _device_index(device) in shared)
         # llama-server offloads the projector to the first GPU; fit-params doesn't load it.
         if mmproj and 0 in shared and os.path.isfile(mmproj):

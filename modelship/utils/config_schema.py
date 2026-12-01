@@ -31,12 +31,6 @@ _PIPELINE_APP_NAME_RE = re.compile(rf"([^.]+)\.(.+)-p[0-9a-f]{{{FINGERPRINT_LEN}
 # replica-count fields are applied to the app while it runs.
 _FINGERPRINT_EXCLUDED_FIELDS = {"name", "num_replicas", "autoscaling_config"}
 
-# vLLM's own default.
-_VLLM_GPU_DEFAULT_GPU_MEMORY_UTILIZATION = 0.9
-# vLLM's CPU backend reads gpu_memory_utilization as a fraction of HOST RAM
-# rather than VRAM, so num_gpus == 0 takes a lower one.
-_VLLM_CPU_DEFAULT_GPU_MEMORY_UTILIZATION = 0.4
-
 ChatTemplateContentFormatOption = Literal["auto", "string", "openai"]
 
 
@@ -65,8 +59,8 @@ class ModelLoader(StrEnum):
 _VLLM_DERIVED_KEYS = {
     "model": "the engine always loads the resolved top-level `model:` source. Set that instead.",
     "gpu_memory_utilization": (
-        "it's always derived from num_gpus, so Ray's schedule and vLLM's actual VRAM "
-        "allocation can never disagree. Set num_gpus instead."
+        "it's always derived from num_gpus and the memory free at load, so Ray's schedule and vLLM's "
+        "actual VRAM allocation can never disagree. Set num_gpus instead."
     ),
 }
 
@@ -523,21 +517,6 @@ def parse_pipeline_app_name(app_name: str) -> tuple[str, str] | None:
 def parse_gateway_app_name(app_name: str) -> tuple[str, str] | None:
     """(gateway, model or pipeline name) of a model app or a pipeline's app, else None."""
     return parse_deployment_name(app_name) or parse_pipeline_app_name(app_name)
-
-
-def resolve_gpu_memory_utilization(config: ModelshipModelConfig, recommended: float | None = None) -> float:
-    """The VRAM fraction vLLM may claim (host RAM on a CPU deploy). Precedence: a
-    fractional num_gpus, the share Ray reserved, then preflight, then the default."""
-    if 0 < config.num_gpus < 1:
-        return config.num_gpus
-    return recommended if recommended is not None else default_gpu_memory_utilization(config)
-
-
-def default_gpu_memory_utilization(config: ModelshipModelConfig) -> float:
-    """Last fallback for gpu_memory_utilization: 0.9 on GPU, 0.4 on a CPU deploy."""
-    if config.num_gpus == 0:
-        return _VLLM_CPU_DEFAULT_GPU_MEMORY_UTILIZATION
-    return _VLLM_GPU_DEFAULT_GPU_MEMORY_UTILIZATION
 
 
 class SessionReasoning(_StrictModel):

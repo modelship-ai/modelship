@@ -1,5 +1,8 @@
 import torch
 
+from modelship.hardware import discover_hardware
+from modelship.hardware.budget import log_budget, memory_budget
+from modelship.hardware.limits import torch_memory_fraction
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.diffusers.openai.serving_image import OpenAIServingImage
 from modelship.infer.infer_config import DiffusersConfig, ModelshipModelConfig, ModelUsecase, RawRequestProxy
@@ -38,9 +41,12 @@ class DiffusersInfer(BaseInfer):
         super().__init__(model_config)
         self.device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
-        mem_frac = self._get_memory_fraction()
-        if torch.cuda.is_available() and mem_frac is not None:
-            torch.cuda.set_per_process_memory_fraction(mem_frac)
+        if torch.cuda.is_available() and 0 < model_config.num_gpus < 1:
+            budget = memory_budget(model_config, discover_hardware())
+            fraction = torch_memory_fraction(model_config, budget)
+            log_budget(model_config, budget, f"memory fraction {fraction}")
+            if fraction is not None:
+                torch.cuda.set_per_process_memory_fraction(fraction)
 
     def shutdown(self) -> None:
         # The img2img / inpaint pipelines and the serving wrapper all hold

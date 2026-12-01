@@ -14,10 +14,10 @@ from unittest.mock import patch
 
 import pytest
 
+from modelship.hardware import HardwareProfile
 from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig, ModelUsecase, StableDiffusionCppConfig
 from modelship.infer.stable_diffusion_cpp import stable_diffusion_cpp_infer
 from modelship.infer.stable_diffusion_cpp.stable_diffusion_cpp_infer import StableDiffusionCppInfer
-from modelship.preflight import HardwareProfile
 from modelship.utils import socket_dir
 
 _FAKE_SERVER = textwrap.dedent(
@@ -81,7 +81,11 @@ def _flag(args: list[str], name: str) -> str | None:
 def cpu_variant(monkeypatch):
     monkeypatch.setenv("MSHIP_VARIANT", "cpu")
     monkeypatch.setattr(stable_diffusion_cpp_infer, "discover_hardware", HardwareProfile)
-    monkeypatch.setattr(stable_diffusion_cpp_infer, "run_preflight", lambda config, hw: {})
+    monkeypatch.setattr(
+        stable_diffusion_cpp_infer,
+        "recommend_and_merge",
+        lambda config, hw, budget, user, derived=None: {**(derived or {}), **user},
+    )
 
 
 @pytest.fixture(autouse=True)

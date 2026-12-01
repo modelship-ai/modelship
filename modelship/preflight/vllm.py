@@ -7,16 +7,14 @@ import math
 import os
 from typing import Any, NamedTuple, cast
 
-from modelship.infer.infer_config import (
-    ModelshipModelConfig,
-    default_gpu_memory_utilization,
-    resolve_gpu_memory_utilization,
-)
+from modelship.hardware import HardwareProfile
+from modelship.hardware.budget import MemoryBudget
+from modelship.hardware.limits import vllm_gpu_memory_utilization
+from modelship.infer.infer_config import ModelshipModelConfig
 from modelship.logging import get_logger
 from modelship.preflight._mla import MLAInfo
 from modelship.preflight._mla import kv_bytes_per_token as mla_kv_bytes_per_token
 from modelship.preflight._sliding_window import SlidingWindowInfo, fit_len_with_sliding, seq_kv_bytes
-from modelship.preflight.base import HardwareProfile
 
 logger = get_logger("preflight.vllm")
 
@@ -49,7 +47,6 @@ _MULTIMODAL_BATCHED_TOKENS_FLOOR = 8192
 
 # CPU backend: vLLM's worker reserves `gpu_memory_utilization * total_memory`
 # and hard-raises if it exceeds available RAM.
-_CPU_RAM_UTILIZATION = 0.8
 _CPU_OVERHEAD_FIXED_BYTES = 2 * 1024**3
 # Clamp the auto-picked KV budget to ~4 full-length sequences, so a large RAM
 # box doesn't reserve an oversized fraction for a small-context model.
@@ -71,19 +68,16 @@ _MLA_WORKSPACE_SAFETY_MARGIN = 1.1
 
 
 class VllmPreflight:
-    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
+    def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
         # Branch on the reservation, not hardware discoverability —
         # discover_hardware()'s pynvml fallback can report GPUs Ray didn't
         # assign to this num_gpus=0 deploy.
         if config.num_gpus == 0:
-            return self._recommend_cpu(config, hw)
-        return self._recommend_gpu(config, hw)
+            return self._recommend_cpu(config, hw, budget)
+        return self._recommend_gpu(config, hw, budget)
 
-    def _recommend_gpu(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
+    def _recommend_gpu(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
         rec: dict[str, Any] = {}
-        shared_util = self._shared_memory_gpu_memory_utilization(config, hw)
-        if shared_util is not None:
-            rec["gpu_memory_utilization"] = shared_util
         model_path = config._resolved_path
         if not model_path:
             logger.info("preflight '%s': no resolved model path; auto-fit only", config.name)
@@ -120,36 +114,19 @@ class VllmPreflight:
                 mm_tokens_per_item if mm_tokens_per_item is not None else "unknown",
             )
 
-        gpu_util = self._mla_gpu_memory_utilization(config, hw, text_cfg, model_cfg, shared_util)
+        gpu_util = self._mla_gpu_memory_utilization(config, hw, budget, text_cfg, model_cfg)
         if gpu_util is not None:
             rec["gpu_memory_utilization"] = gpu_util
 
         return rec
 
-    def _shared_memory_gpu_memory_utilization(self, config: ModelshipModelConfig, hw: HardwareProfile) -> float | None:
-        """For a whole GPU that uses system RAM: the fraction of its memory that is free, at most the
-        default. vLLM's default of 0.9 of the total is more than is ever free there. None for other
-        GPUs and for a fractional num_gpus."""
-        shared = [g for g in hw.gpus if g.shared_memory and g.total_bytes]
-        if not shared or 0 < config.num_gpus < 1:
-            return None
-        free_share = min(g.available_bytes / g.total_bytes for g in shared)
-        gpu_util = max(math.floor(min(default_gpu_memory_utilization(config), free_share) * 100) / 100, 0.01)
-        logger.info(
-            "preflight vllm '%s': the GPU uses system RAM and %.0f%% of it is free → gpu_memory_utilization=%.2f",
-            config.name,
-            free_share * 100,
-            gpu_util,
-        )
-        return gpu_util
-
     def _mla_gpu_memory_utilization(
         self,
         config: ModelshipModelConfig,
         hw: HardwareProfile,
+        budget: MemoryBudget,
         text_cfg: dict,
         model_cfg: dict,
-        shared_util: float | None = None,
     ) -> float | None:
         """MLA's chunked-prefill workspace sits outside the KV pool, and gpu_util
         is the only lever that leaves room for it. None for every other model."""
@@ -164,8 +141,7 @@ class VllmPreflight:
         dtype_bytes = _resolve_compute_dtype_bytes(text_cfg, model_cfg)
         workspace_bytes = _mla_chunked_prefill_workspace_bytes(text_cfg, config, dtype_bytes, mla, tp_size)
 
-        # Start from a fractional num_gpus, else the free fraction of a system-RAM GPU, else the default.
-        gpu_util = resolve_gpu_memory_utilization(config, shared_util)
+        gpu_util = vllm_gpu_memory_utilization(config, budget)
         gpu_util = max(gpu_util - _MLA_WORKSPACE_SAFETY_MARGIN * workspace_bytes / gpu_basis, 0.01)
         logger.info(
             "preflight vllm '%s': MLA workspace %.2f GiB on a %.2f GiB GPU → gpu_memory_utilization=%.4f",
@@ -176,7 +152,7 @@ class VllmPreflight:
         )
         return round(gpu_util, 4)
 
-    def _recommend_cpu(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
+    def _recommend_cpu(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
         model_path = config._resolved_path
         if not model_path:
             logger.info("preflight '%s': skipping — no resolved model path", config.name)
@@ -210,9 +186,8 @@ class VllmPreflight:
         # vLLM's CPU worker multiplies gpu_memory_utilization by a total that
         # is clamped to the cgroup limit; hw.ram_bytes is the same quantity.
         denom_ram = hw.ram_bytes
-        if denom_ram <= 0:
-            logger.info("preflight '%s': skipping — system RAM not discoverable", config.name)
-            return {}
+        if budget.ram_bytes is None:
+            raise ValueError("a CPU deploy's budget has no RAM figure")
 
         # Hybrid/SSM state accounting is device-agnostic; the CPU worker draws
         # mamba state from the same gmu*RAM pool, only the pool source differs.
@@ -222,13 +197,13 @@ class VllmPreflight:
         sliding = _resolve_sliding_window(text_cfg) if mamba is None else None
 
         return self._recommend_cpu_auto_gmu(
-            config, hw, kv_per_token, weight_bytes, weight_overhead, ctx_cap, denom_ram, mamba, sliding
+            config, budget.ram_bytes, kv_per_token, weight_bytes, weight_overhead, ctx_cap, denom_ram, mamba, sliding
         )
 
     def _recommend_cpu_auto_gmu(
         self,
         config: ModelshipModelConfig,
-        hw: HardwareProfile,
+        ram_budget: int,
         kv_per_token: float,
         weight_bytes: int,
         weight_overhead: float,
@@ -237,17 +212,14 @@ class VllmPreflight:
         mamba: MambaStateInfo | None,
         sliding: SlidingWindowInfo | None,
     ) -> dict[str, Any]:
-        """Sizes both max_model_len and gpu_memory_utilization, targeting up to
-        `_CPU_RAM_UTILIZATION` of free RAM after weights/overhead."""
-        kv_budget = (
-            hw.sizing_ram_bytes * _CPU_RAM_UTILIZATION - weight_bytes - weight_overhead - _CPU_OVERHEAD_FIXED_BYTES
-        )
+        """Sizes both max_model_len and gpu_memory_utilization within the RAM budget after weights/overhead."""
+        kv_budget = ram_budget - weight_bytes - weight_overhead - _CPU_OVERHEAD_FIXED_BYTES
         if kv_budget <= 0:
             logger.warning(
-                "preflight '%s': no KV-cache budget on CPU (available=%.2f GiB, est. weights=%.2f GiB); "
+                "preflight '%s': no KV-cache budget on CPU (budget=%.2f GiB, est. weights=%.2f GiB); "
                 "model likely won't fit; deploy will be attempted anyway.",
                 config.name,
-                hw.sizing_ram_bytes / 1024**3,
+                ram_budget / 1024**3,
                 (weight_bytes + weight_overhead) / 1024**3,
             )
             return {}
@@ -277,10 +249,10 @@ class VllmPreflight:
         recommended_gmu = _cpu_gmu(reservation, denom_ram)
 
         logger.info(
-            "preflight vllm cpu '%s': sizing_ram=%.2f GiB weights≈%.2f GiB kv/token=%d B "
+            "preflight vllm cpu '%s': ram_budget=%.2f GiB weights≈%.2f GiB kv/token=%d B "
             "→ suggested max_model_len=%d gpu_memory_utilization=%.3f",
             config.name,
-            hw.sizing_ram_bytes / 1024**3,
+            ram_budget / 1024**3,
             (weight_bytes + weight_overhead) / 1024**3,
             int(kv_per_token),
             suggested,

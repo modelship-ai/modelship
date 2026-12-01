@@ -25,15 +25,17 @@ import yaml  # noqa: E402
 from vllm.tokenizers import get_tokenizer  # noqa: E402
 from vllm.transformers_utils.config import get_config, try_get_generation_config  # noqa: E402
 
+from modelship.hardware import discover_hardware  # noqa: E402
+from modelship.hardware.budget import memory_budget  # noqa: E402
+from modelship.hardware.limits import resolve_gpu_memory_utilization  # noqa: E402
 from modelship.infer.infer_config import (  # noqa: E402
     ModelLoader,
     ModelshipConfig,
     ModelUsecase,
-    resolve_gpu_memory_utilization,
 )
 from modelship.infer.vllm.parsing.detect import resolve_reasoning_parser, resolve_tool_parser  # noqa: E402
 from modelship.infer.vllm.vllm_infer import resolve_max_model_len  # noqa: E402
-from modelship.preflight import discover_hardware, merge_with_user_overrides, run_preflight  # noqa: E402
+from modelship.preflight import recommend_and_merge  # noqa: E402
 from modelship.utils.config_schema import VllmEngineConfig  # noqa: E402
 from modelship.utils.sources import resolve_model_source  # noqa: E402
 
@@ -76,12 +78,11 @@ def main() -> int:
 
     # The same recommendation/override merge the actor runs; MSHIP_PREFLIGHT
     # applies to both arms.
-    recommendation = run_preflight(m, discover_hardware())
-    print(f"rawvllm preflight recommendation: {recommendation or 'none'}", flush=True)
-    merged = merge_with_user_overrides(
-        recommendation, m.vllm_engine_kwargs.model_dump(exclude_unset=True), model_name=m.name
-    )
-    gpu_memory_utilization = resolve_gpu_memory_utilization(m, merged.pop("gpu_memory_utilization", None))
+    hw = discover_hardware()
+    budget = memory_budget(m, hw)
+    merged = recommend_and_merge(m, hw, budget, m.vllm_engine_kwargs.model_dump(exclude_unset=True))
+    print(f"rawvllm merged config: {merged or 'none'}", flush=True)
+    gpu_memory_utilization = resolve_gpu_memory_utilization(m, budget, merged.pop("gpu_memory_utilization", None))
     k = VllmEngineConfig(**merged)
     max_model_len = resolve_max_model_len(k)
 

@@ -4,6 +4,9 @@ import socket
 
 import httpx
 
+from modelship.hardware import discover_hardware
+from modelship.hardware.budget import log_budget, memory_budget
+from modelship.hardware.limits import sd_max_vram_gib
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy, StableDiffusionCppConfig
 from modelship.infer.server_process import ServerProcess, close_client
@@ -16,7 +19,7 @@ from modelship.openai.protocol import (
     ImageGenerationResponse,
     ImageVariationRequest,
 )
-from modelship.preflight import discover_hardware, merge_with_user_overrides, run_preflight
+from modelship.preflight import recommend_and_merge
 from modelship.utils.runtime_env import env_setting
 from modelship.utils.socket_dir import session_socket_dir
 from modelship.utils.variant import current_variant
@@ -40,12 +43,12 @@ class StableDiffusionCppInfer(BaseInfer):
         user_config = model_config.stable_diffusion_cpp_config or StableDiffusionCppConfig()
         user_overrides = user_config.model_dump(exclude_unset=True)
 
-        recommendation = run_preflight(model_config, discover_hardware())
-        if recommendation:
-            logger.info("preflight recommendation for '%s': %s", model_config.name, recommendation)
-        else:
-            logger.info("preflight recommendation for '%s': none", model_config.name)
-        merged = merge_with_user_overrides(recommendation, user_overrides, model_name=model_config.name)
+        hw = discover_hardware()
+        budget = memory_budget(model_config, hw)
+        max_vram = sd_max_vram_gib(model_config, budget)
+        log_budget(model_config, budget, "sd.cpp's own fit" if max_vram is None else f"--max-vram {max_vram}")
+        derived = {} if max_vram is None else {"max_vram": max_vram}
+        merged = recommend_and_merge(model_config, hw, budget, user_overrides, derived)
         self.config = user_config.model_copy(update=merged)
 
         self._server: ServerProcess | None = None
