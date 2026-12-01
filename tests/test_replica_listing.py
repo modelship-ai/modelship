@@ -6,7 +6,9 @@ from unittest.mock import create_autospec
 
 import pytest
 import ray
+import ray.serve.context
 from ray.serve.context import _get_global_client
+from ray.serve.exceptions import RayServeException
 
 from modelship.deploy import replica_listing
 from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot, read_serve_snapshot
@@ -100,11 +102,17 @@ class TestReadServeSnapshot:
         serve["applications"]["g.a-1"] = _app(ModelDeployment=_deployment(dead=dead))
         assert read_serve_snapshot().nodes_error == "RuntimeError: gcs down"
 
-    def test_no_controller_gives_an_empty_snapshot(self, monkeypatch):
-        monkeypatch.setattr(
-            "ray.serve.context._get_global_client", create_autospec(_get_global_client, return_value=None)
-        )
-        assert read_serve_snapshot() == ServeSnapshot([])
+    def test_no_controller_raises(self, monkeypatch):
+        # Ray's own lookup, with no controller registered and no client cached
+        monkeypatch.setattr(ray.serve.context, "_global_client", None)
+        monkeypatch.setattr(ray, "is_initialized", lambda: True)
+
+        def no_actor(name, namespace=None):
+            raise ValueError(f"Failed to look up actor with name '{name}'")
+
+        monkeypatch.setattr(ray, "get_actor", no_actor)
+        with pytest.raises(RayServeException, match="There is no Serve instance running"):
+            read_serve_snapshot()
 
     def test_replica_states_lists_every_live_replica(self, serve, nodes):
         serve["applications"] = {

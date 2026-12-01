@@ -54,13 +54,12 @@ class ServeSnapshot:
 
 
 def read_serve_snapshot() -> ServeSnapshot:
-    """Serve's deployments and replicas, and the nodes' liveness when some deployment lists a dead replica;
-    an empty snapshot while no Serve controller runs."""
+    """Serve's deployments and replicas, and the nodes' liveness when some deployment lists a dead replica.
+    Raises when Serve can't be read, so the caller keeps what it knows rather than reading an empty cluster."""
     from ray.serve.context import _get_global_client
 
-    client = _get_global_client(raise_if_no_controller_running=False)
-    if client is None:
-        return ServeSnapshot([])
+    client = _get_global_client()
+    assert client is not None
     deployments = [
         _listed(app, app_details["status"], deployment, details)
         for app, app_details in client.get_serve_details().get("applications", {}).items()
