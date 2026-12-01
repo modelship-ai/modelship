@@ -11,7 +11,7 @@ A death seen in Serve's list is not counted when the replica:
 - belongs to an app a running deploy request owns;
 - reported a sizing refusal (`ModelNotSizedError`), which is retried until it fits.
 
-The count resets once every target replica of the app runs. A replica lost with its node counts: a load that
+The count resets once Serve reports the app's deployment HEALTHY: every target replica runs. A replica lost with its node counts: a load that
 takes its node down is the model's fault, and a node lost for another reason adds at most one count per app.
 """
 
@@ -33,6 +33,7 @@ _RECOVERING = "RECOVERING"
 _STOPPING = "STOPPING"
 _DELETING = "DELETING"
 _DEPLOY_FAILED = "DEPLOY_FAILED"
+_HEALTHY = "HEALTHY"
 _UNREPORTED = "exited without reporting an error (crashed, killed, e.g. out of memory, or lost with its node)"
 
 
@@ -266,6 +267,5 @@ class ReplicaDeaths:
 
 
 def _healthy(listed: ListedDeployment) -> bool:
-    """Every target replica runs and none is loading; a target of 0 counts as healthy."""
-    running = sum(replica.state == "RUNNING" for replica in listed.replicas)
-    return running >= listed.target and not any(replica.state == _STARTING for replica in listed.replicas)
+    """Serve's own word that every target replica runs; Serve resets its count of failed starts there too."""
+    return listed.status == _HEALTHY

@@ -13,13 +13,20 @@ _GENERIC = "exited without reporting an error (crashed, killed, e.g. out of memo
 
 
 def _deployment(
-    app: str = APP, live=(), dead=(), target: int = 1, ceiling: int = 1, status: str = "DEPLOYING"
+    app: str = APP,
+    live=(),
+    dead=(),
+    target: int = 1,
+    ceiling: int = 1,
+    status: str = "DEPLOYING",
+    health: str = "UPDATING",
 ) -> ListedDeployment:
     """*live* holds (replica, state) pairs, *dead* replica ids or (replica, node) pairs."""
     return ListedDeployment(
         app,
         "ModelDeployment",
         status,
+        health,
         target,
         ceiling,
         [ListedReplica(replica, state, "n1") for replica, state in live],
@@ -203,23 +210,18 @@ class TestStops:
 
 
 class TestResets:
-    def test_all_target_replicas_running_resets(self):
+    def test_a_healthy_deployment_resets(self):
         deaths = _watched(_deployment())
         _die(deaths, "r1", "r2")
-        deaths.observe(_snapshot(_deployment(live=[("r3", "RUNNING")])), _idle)
+        deaths.observe(_snapshot(_deployment(live=[("r3", "RUNNING")], health="HEALTHY")), _idle)
         assert _count(deaths) == 0
 
-    def test_a_replica_still_starting_keeps_the_count(self):
+    @pytest.mark.parametrize("health", ["UPDATING", "UPSCALING", "UNHEALTHY"])
+    def test_a_deployment_serve_does_not_call_healthy_keeps_the_count(self, health):
         deaths = _watched(_deployment())
         _die(deaths, "r1")
-        deaths.observe(_snapshot(_deployment(live=[("r2", "RUNNING"), ("r3", "STARTING")], target=1)), _idle)
+        deaths.observe(_snapshot(_deployment(live=[("r2", "RUNNING")], health=health)), _idle)
         assert _count(deaths) == 1
-
-    def test_a_target_of_zero_resets(self):
-        deaths = _watched(_deployment())
-        _die(deaths, "r1")
-        deaths.observe(_snapshot(_deployment(target=0)), _idle)
-        assert _count(deaths) == 0
 
     def test_forget_resets(self):
         deaths = _watched(_deployment())

@@ -15,6 +15,7 @@ from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, Se
 
 def _deployment(replicas=(), dead=(), target=1, config=None) -> dict:
     return {
+        "status": "UPDATING",
         "target_num_replicas": target,
         "deployment_config": config or {"num_replicas": 1},
         "replicas": list(replicas),
@@ -57,6 +58,7 @@ class TestReadServeSnapshot:
                     "g.a-1",
                     "ModelDeployment",
                     "DEPLOYING",
+                    "UPDATING",
                     2,
                     2,
                     [ListedReplica("r1", "RUNNING", "n1"), ListedReplica("r2", "STARTING", None)],
@@ -146,6 +148,15 @@ class TestServeStillListsReplicas:
         from ray.serve._private.deployment_state import DeploymentState
 
         assert "not self._replica_has_started" in inspect.getsource(DeploymentState._terminally_failed)
+
+    def test_healthy_is_where_serve_resets_its_own_failed_starts(self):
+        from ray.serve._private.common import DeploymentStatus
+        from ray.serve._private.deployment_state import DeploymentState
+
+        assert DeploymentStatus.HEALTHY.value == "HEALTHY"
+        source = inspect.getsource(DeploymentState.check_curr_status)
+        healthy = source.index("trigger=DeploymentStatusInternalTrigger.HEALTHY")
+        assert "self._replica_failure_count = 0" in source[healthy : healthy + 300]
 
     def test_the_replica_states_it_tells_apart(self):
         from ray.serve._private.common import ReplicaState

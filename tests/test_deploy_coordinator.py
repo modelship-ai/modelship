@@ -111,7 +111,7 @@ def _snapshot(states: dict) -> ServeSnapshot:
         deployments.setdefault((app, deployment), []).append(ListedReplica(replica, state, "n1"))
     return ServeSnapshot(
         [
-            ListedDeployment(app, deployment, "RUNNING", len(replicas), len(replicas), replicas, [])
+            ListedDeployment(app, deployment, "RUNNING", "UPDATING", len(replicas), len(replicas), replicas, [])
             for (app, deployment), replicas in deployments.items()
         ]
     )

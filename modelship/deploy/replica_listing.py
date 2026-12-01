@@ -23,6 +23,8 @@ class ListedDeployment(NamedTuple):
     app: str
     deployment: str
     app_status: str
+    # a DeploymentStatus value; HEALTHY once every target replica runs and nothing else is starting or stopping
+    status: str
     # target_num_replicas
     target: int
     # max_replicas, or num_replicas
@@ -73,6 +75,7 @@ def _listed(app: str, app_status: str, deployment: str, details: dict) -> Listed
         app,
         deployment,
         app_status,
+        details["status"],
         details.get("target_num_replicas", 0),
         replica_ceiling(set_scaling(details)),
         [_replica(replica) for replica in details.get("replicas", [])],
