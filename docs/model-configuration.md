@@ -648,11 +648,11 @@ models:
     num_gpus: 1
 ```
 
-### Tool calling and reasoning gaps vs. the OpenAI spec
+### Tool calling and reasoning vs. the OpenAI spec
 
-Both parsers are auto-detected from the model's chat template — no modelship-level override. Gaps are per-model-family, not per-loader, so test against the specific model in use:
+Both parsers are auto-detected from the model's chat template — no modelship-level override. Behaviour is per model family, not per loader, so test against the specific model in use:
 
-- **Named-function forcing is unsupported.** `tool_choice: {"type": "function", "function": {"name": "X"}}` silently falls back to `auto` (llama-server logs a warning; modelship doesn't surface it as an error).
+- **Named-function forcing.** `tool_choice: {"type": "function", "function": {"name": "X"}}` forces a call to `X`, and `{"type": "allowed_tools", …}` limits the calls to the tools it names. A name that matches none of the request's `tools` is refused with a 400.
 
 `response_format`/`json_schema` can combine with reasoning in the same request; `logprobs`/`top_logprobs` are forwarded and returned.
 
