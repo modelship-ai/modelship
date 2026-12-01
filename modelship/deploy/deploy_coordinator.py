@@ -8,10 +8,11 @@ or replica can:
   own worker actor (`deploy/worker.py`), and a gateway's version is committed only
   when one succeeds;
 - each gateway's routing version, which the gateway coordinator routes by;
-- one deploy lease per node, granted to a replica and freed once Serve lists it
-  RUNNING or no longer lists it, so loads on one node run one at a time (the
-  replica's side is `deploy_leases.py`);
-- a per-deployment backend-death count, which fails a deploy whose model keeps dying;
+- one deploy lease per node, granted to a replica and freed once it reports it
+  finished loading, or Serve lists it RUNNING or no longer lists it, so loads on
+  one node run one at a time (the replica's side is `deploy_leases.py`);
+- a per-app count of replicas that die before running, shared with backend deaths; at 3 per replica an app
+  no request owns is deleted (`replica_deaths.py`), and a deploy bringing it up fails;
 - fatal init errors, reported by a replica and read back by the worker, which
   is how a permanently-broken model is told apart from a transient failure.
 
@@ -34,12 +35,15 @@ from ray.exceptions import RayActorError
 
 from modelship.deploy.gateway_sizing import GATEWAY_SIZING_ENV_VARS, gateway_sizing
 from modelship.deploy.ledger import DeployRequest, Version, commit_version, pipeline_apps, read_versions
+from modelship.deploy.replica_deaths import ReplicaDeaths, Stop
+from modelship.deploy.replica_listing import ServeSnapshot, read_serve_snapshot
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.metrics import (
     BACKEND_DEATHS_TOTAL,
     DEPLOY_MODELS_CHANGED_TOTAL,
     DEPLOY_REQUESTS_TOTAL,
     MODEL_LOAD_FAILURES_TOTAL,
+    STOPS_TOTAL,
 )
 from modelship.state import get_state_store, state_store_env_var
 from modelship.utils import head_node_options, random_uuid
@@ -55,11 +59,10 @@ COORDINATOR_ACTOR_NAME = "modelship-deploy-coordinator"
 COORDINATOR_NAMESPACE = "modelship"
 
 POLL_SECONDS = 2.0
-_LEASE_CHECK_SECONDS = 10.0
+_WATCH_SECONDS = 10.0
 # checks in a row that don't list a lease's replica before it is freed
 _UNLISTED_CHECKS = 2
 _LEASE_NAMESPACE = "deploy-leases"
-_DEATHS_PER_REPLICA = 3
 _SWITCH_TIMEOUT_ENV = "MSHIP_DEPLOY_SWITCH_TIMEOUT_S"
 _CANCEL_GRACE_ENV = "MSHIP_DEPLOY_CANCEL_GRACE_S"
 _DEFAULT_SWITCH_TIMEOUT_S = 60.0
@@ -99,6 +102,9 @@ class _Entry:
     worker: Any = None
     # the request's outcome, from its own wait call
     outcome: Any = None
+    # the apps the request's diff deletes, submits or rescales; None (the whole gateway) until the diff is built
+    # and while rolling back
+    apps: frozenset[str] | None = None
 
 
 def _seconds_env(name: str, default: float) -> float:
@@ -139,21 +145,6 @@ def _lease_key(node_id: str) -> str:
     return f"{_LEASE_NAMESPACE}/{node_id}"
 
 
-def _replica_states() -> dict[tuple[str, str, str], str]:
-    """(app, deployment, replica id) -> state, for every replica Serve lists."""
-    from ray.serve.context import _get_global_client
-
-    client = _get_global_client()
-    assert client is not None
-    details = client.get_serve_details()
-    return {
-        (app, deployment, replica["replica_id"]): replica["state"]
-        for app, app_details in details.get("applications", {}).items()
-        for deployment, deployment_details in app_details.get("deployments", {}).items()
-        for replica in deployment_details.get("replicas", [])
-    }
-
-
 def _kill(handle) -> None:
     with contextlib.suppress(Exception):
         ray.kill(handle)
@@ -162,22 +153,26 @@ def _kill(handle) -> None:
 @ray.remote(num_cpus=0)
 class DeployCoordinator:
     """Cluster-wide deploy bookkeeping: per-gateway deploy queues and routing versions, per-node
-    deploy leases, replica-death counts and fatal errors. A lease is freed once Serve lists its
-    replica RUNNING, or doesn't list it on `_UNLISTED_CHECKS` checks in a row."""
+    deploy leases, per-app counts of replicas that die before running, and fatal errors. A lease is
+    freed once its replica reports it finished loading, Serve lists it RUNNING, or doesn't list it on
+    `_UNLISTED_CHECKS` checks in a row; at 3 deaths per replica an app no request owns is deleted (`replica_deaths.py`)."""
 
     def __init__(self):
         # nothing else configures logging in this process
         configure_logging()
         self._store = get_state_store()
         self._fatal_errors: dict[str, str] = {}
-        self._deaths: dict[str, int] = {}
-        # deployment -> (death limit, last reason)
-        self._last_deaths: dict[str, tuple[int, str]] = {}
+        self._deaths = ReplicaDeaths()
+        # per gateway: the deletes of the apps this coordinator stopped, each task named for its app
+        self._stopping: defaultdict[str, set[asyncio.Task]] = defaultdict(set)
+        # per gateway: the requests begun, so a stop decided from a read that predates one is dropped
+        self._request_starts: defaultdict[str, int] = defaultdict(int)
+        self._serve_unreadable = False
         self._leases: dict[str, _Lease] = {}
         # node -> checks in a row that didn't list its lease's replica
         self._unlisted: dict[str, int] = {}
         self._leases_loaded = asyncio.create_task(self._load_leases())
-        self._lease_checker = asyncio.create_task(self._check_leases_forever())
+        self._watcher = asyncio.create_task(self._watch_replicas_forever())
         self._switch_timeout = _seconds_env(_SWITCH_TIMEOUT_ENV, _DEFAULT_SWITCH_TIMEOUT_S)
         self._cancel_grace = _seconds_env(_CANCEL_GRACE_ENV, _DEFAULT_CANCEL_GRACE_S)
         # queued and running requests by id, until their outcome is collected
@@ -231,21 +226,78 @@ class DeployCoordinator:
                 logger.warning("Could not read the deploy leases, retrying: %s", e)
                 await asyncio.sleep(POLL_SECONDS)
 
-    async def _check_leases_forever(self) -> None:
+    async def _watch_replicas_forever(self) -> None:
         await self._leases_loaded
         while True:
-            await asyncio.sleep(_LEASE_CHECK_SECONDS)
-            await self._check_leases()
+            await asyncio.sleep(_WATCH_SECONDS)
+            await self._watch_replicas()
 
-    async def _check_leases(self) -> None:
-        """Frees each lease whose replica Serve lists RUNNING, or hasn't listed on `_UNLISTED_CHECKS` checks."""
-        if not self._leases:
+    async def _watch_replicas(self) -> None:
+        """Reads Serve's replicas once, checks the deploy leases against them, counts the replicas that died
+        while loading and stops the apps at their limit."""
+        starts = dict(self._request_starts)
+        snapshot = await self._read_serve()
+        if snapshot is None:
             return
+        await self._check_leases(snapshot.replica_states())
+        # The decisions and the stops' registration run with no await between them, so `_drain` waits for
+        # every delete it could race.
+        for stop in self._deaths.observe(snapshot, in_flight=lambda app: self._in_flight(app, starts)):
+            self._stop(stop)
+
+    async def _read_serve(self) -> ServeSnapshot | None:
         try:
-            states = await asyncio.to_thread(_replica_states)
+            snapshot = await asyncio.to_thread(read_serve_snapshot)
         except Exception as e:
-            logger.warning("Could not read Serve's replicas to check the deploy leases: %s", e)
+            if not self._serve_unreadable:
+                logger.warning("Could not read Serve's replicas; retrying every %.0f s: %s", _WATCH_SECONDS, e)
+            self._serve_unreadable = True
+            return None
+        if self._serve_unreadable:
+            logger.info("Serve's replicas can be read again")
+        self._serve_unreadable = False
+        return snapshot
+
+    def _in_flight(self, app: str, starts: dict[str, int]) -> bool:
+        """Whether a deploy request owns *app*, or may since *starts* was taken; every app is until the
+        start-up rollback has run."""
+        if self._recovery is None or not self._recovery.done():
+            return True
+        parsed = parse_gateway_app_name(app)
+        assert parsed is not None
+        gateway = parsed[0]
+        if self._request_starts.get(gateway, 0) != starts.get(gateway, 0):
+            return True
+        entry = self._running.get(gateway)
+        return entry is not None and (entry.apps is None or app in entry.apps)
+
+    def _stop(self, stop: Stop) -> None:
+        """Deletes *stop*'s app; its deaths are dropped once Serve lists it deleting."""
+        tasks = self._stopping[stop.gateway]
+        if any(task.get_name() == stop.app for task in tasks):
             return
+        logger.error(
+            "Stopping %s on gateway %s: %d of its replicas died before running (limit %d, 3 per replica); "
+            "last: %s. It stays configured and answers 503; 'mship deploy' brings it back.",
+            stop.app,
+            stop.gateway,
+            stop.count,
+            stop.limit,
+            stop.reason,
+        )
+        STOPS_TOTAL.inc(tags={"gateway": stop.gateway, "name": stop.name, "kind": stop.kind})
+        task = asyncio.create_task(self._delete(stop.app), name=stop.app)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _delete(self, app: str) -> None:
+        try:
+            await asyncio.to_thread(serve.delete, app, _blocking=False)
+        except Exception as e:
+            logger.warning("Could not delete %s; retrying at the next check: %s", app, e)
+
+    async def _check_leases(self, states: dict[tuple[str, str, str], str]) -> None:
+        """Frees each lease whose replica *states* lists RUNNING, or hasn't listed on `_UNLISTED_CHECKS` checks."""
         for key, lease in list(self._leases.items()):
             state = states.get((lease.app, lease.deployment, lease.replica))
             if state is None:
@@ -332,6 +384,7 @@ class DeployCoordinator:
         entry = self._running.get(gateway_name)
         if entry is not None and entry.request.id == request_id:
             entry.state = "rolling_back"
+            entry.apps = None
 
     async def switch(
         self, request_id: str, gateway_name: str, models: list[dict], pipelines: list[dict] | None = None
@@ -348,7 +401,11 @@ class DeployCoordinator:
     async def diff(self, request_id: str, gateway_name: str) -> "Diff | None":
         """The running request's diff against its gateway's committed version and Serve's apps; None when
         Serve can't be read."""
-        return await self._diff(self._running_entry(request_id, gateway_name).request)
+        entry = self._running_entry(request_id, gateway_name)
+        diff = await self._diff(entry.request)
+        if diff is not None and entry.state != "rolling_back":
+            entry.apps = diff.touched_apps()
+        return diff
 
     async def rollback_diff(self, gateway_name: str) -> "Diff | None":
         """The diff that takes the gateway's apps back to its committed version; None when Serve can't be read."""
@@ -452,9 +509,13 @@ class DeployCoordinator:
             await asyncio.shield(self._recovery)
             while queue:
                 entry = queue.popleft()
+                self._request_starts[gateway_name] += 1
                 self._running[gateway_name] = entry
                 entry.state = "applying"
                 try:
+                    # A request's diff is built only after the deletes the coordinator issued on its gateway have
+                    # reached Serve.
+                    await asyncio.gather(*self._stopping[gateway_name], return_exceptions=True)
                     outcome = await self._apply(entry)
                 except Exception as e:
                     logger.exception("Deploy %s failed", entry.request.id)
@@ -483,6 +544,7 @@ class DeployCoordinator:
             if entry.state not in ("committing", "retiring"):
                 # refuses a switch or commit the dead worker sent before it died
                 entry.state = "rolling_back"
+            entry.apps = None
             await self._roll_back(gateway, switching=switching)
             # after the rollback, which waits out a commit in flight
             if entry.state == "retiring":
@@ -531,39 +593,52 @@ class DeployCoordinator:
         except Exception:
             logger.exception("Could not check for leftover deployments")
 
-    async def report_replica_death(self, deployment_name: str, replica_ceiling: int, reason: str) -> None:
-        """Count one backend death against `deployment_name`; past `_DEATHS_PER_REPLICA * replica_ceiling`
-        a deploy bringing it up fails. Only a deploy resets the count. The reporting replica exits whatever
-        this returns."""
+    async def report_replica_death(self, deployment_name: str, replica_ceiling: int, reason: str, replica: str) -> None:
+        """Count *replica*'s backend death against `deployment_name`; at 3 times `replica_ceiling` a deploy bringing
+        it up fails, and the app is stopped once no request owns it. The reporting replica exits whatever this
+        returns."""
         if (tags := _model_tags(deployment_name)) is not None:
             BACKEND_DEATHS_TOTAL.inc(tags=tags)
-        deaths = self._deaths.get(deployment_name, 0) + 1
-        self._deaths[deployment_name] = deaths
-        limit = _DEATHS_PER_REPLICA * max(replica_ceiling, 1)
-        self._last_deaths[deployment_name] = (limit, reason)
+        deaths, limit = self._deaths.record_reported_death(deployment_name, replica, replica_ceiling, reason)
         if deaths < limit:
             logger.warning("Replica death %d of %d for %s: %s", deaths, limit, deployment_name, reason)
         else:
             logger.error("%s's backend has died %d time(s); last: %s", deployment_name, deaths, reason)
 
     async def crash_looping(self, deployment_names: list[str]) -> dict[str, str]:
-        """Each of *deployment_names* past its death limit, with its last death's reason."""
-        return {
-            name: self._last_deaths[name][1]
-            for name in deployment_names
-            if name in self._last_deaths and self._deaths.get(name, 0) >= self._last_deaths[name][0]
-        }
+        """Each of *deployment_names* at its death limit, with its last death's reason."""
+        return self._deaths.crash_looping(deployment_names)
 
     async def forget_deaths(self, deployment_names: list[str]) -> None:
-        for name in deployment_names:
-            self._deaths.pop(name, None)
-            self._last_deaths.pop(name, None)
+        self._deaths.forget(deployment_names)
 
-    def report_load_failure(self, deployment_name: str, loader: str, reason: str, fatal: bool) -> None:
+    def report_load_failure(
+        self,
+        deployment_name: str,
+        loader: str,
+        reason: str,
+        fatal: bool,
+        replica: str,
+        refused: bool = False,
+    ) -> None:
+        """Counts a replica's failed load; a fatal reason is kept for the worker, and a sizing refusal
+        (*refused*) excuses *replica*'s death from the death count."""
         if (tags := _model_tags(deployment_name)) is not None:
             MODEL_LOAD_FAILURES_TOTAL.inc(tags={**tags, "loader": loader, "fatal": str(fatal).lower()})
         if fatal:
             self._fatal_errors[deployment_name] = reason
+        self._deaths.note_load_failure(replica, reason, refused)
+
+    async def replica_initialised(self, deployment_name: str, replica: str) -> None:
+        """*replica* finished loading: its death is no load death, and the node lease it holds is freed."""
+        self._deaths.note_initialised(replica)
+        for key, lease in list(self._leases.items()):
+            if lease.app == deployment_name and lease.replica == replica:
+                await self._release(key, lease)
+
+    def replica_stopping(self, deployment_name: str, replica: str) -> None:
+        """Serve is stopping *replica*: a death it reports nothing else about is Serve's doing."""
+        self._deaths.note_stopping(replica)
 
     def pop_fatal_error(self, deployment_name: str) -> str | None:
         return self._fatal_errors.pop(deployment_name, None)

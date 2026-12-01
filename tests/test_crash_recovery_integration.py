@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from modelship.deploy.deploy_coordinator import _DEATHS_PER_REPLICA
+from modelship.deploy.replica_deaths import DEATHS_PER_REPLICA
 from tests.conftest import serve_apps
 
 _PING_PROMPT = [{"role": "user", "content": "hi"}]
@@ -109,7 +109,7 @@ class TestRepeatedBackendDeaths:
 
         killed: set[int] = set()
         # num_replicas is 1, so this is one death past the limit the deploy coordinator counts
-        for death in range(1, _DEATHS_PER_REPLICA + 2):
+        for death in range(1, DEATHS_PER_REPLICA + 2):
             assert _poll(request_succeeds, deadline_s=120), f"no working replica before death {death}"
             killed.add(_kill_llama_server(self.GGUF, killed))
 

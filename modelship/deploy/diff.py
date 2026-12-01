@@ -55,6 +55,19 @@ class Diff:
     # (step, text) per action; step 0 for what stays as it is
     steps: list[tuple[int, str]] = field(default_factory=list)
 
+    def touched_apps(self) -> frozenset[str]:
+        """The apps this diff's steps delete, submit or rescale; the deploy coordinator leaves them to the request."""
+        submitted = [*self.deploys, *self.pipeline_deploys]
+        rescaled = [*self.scale_downs, *self.scale_ups, *self.pipeline_rescales]
+        return frozenset(
+            [
+                *self.leftovers,
+                *self.retired,
+                *(config.deployment_name(self.gateway) for config in submitted),
+                *(rescale.app for rescale in rescaled),
+            ]
+        )
+
     def lines(self) -> list[str]:
         """The diff as text, in the order it runs."""
         ordered = sorted(self.steps, key=lambda step: step[0] or _RETIRE + 1)

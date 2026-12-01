@@ -1,11 +1,11 @@
-"""The deploy coordinator, driven directly: node leases, replica-death counts, and the per-gateway deploy
-queue with fake workers. Placement options live in test_actor_placement.py."""
+"""The deploy coordinator, driven directly: node leases, replica-death counts and stops, and the per-gateway
+deploy queue with fake workers. Placement options live in test_actor_placement.py."""
 
 import asyncio
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, create_autospec
+from unittest.mock import MagicMock, call
 
 import pytest
 from ray.exceptions import RayActorError
@@ -14,6 +14,8 @@ from ray.serve.schema import ApplicationStatus, LoggingConfig
 from modelship.deploy import deploy_coordinator, strategy
 from modelship.deploy import worker as worker_module
 from modelship.deploy.ledger import DeployRequest, Version, commit_version, read_versions
+from modelship.deploy.replica_deaths import DEATHS_PER_REPLICA
+from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot
 from modelship.deploy.strategy import ServeApp
 from modelship.infer.infer_config import ModelshipModelConfig
 from modelship.state import MemoryStoreActor
@@ -33,17 +35,20 @@ def no_logging_setup(monkeypatch):
 
 @pytest.fixture
 def metrics(monkeypatch) -> SimpleNamespace:
-    mocks = SimpleNamespace(requests=MagicMock(), changed=MagicMock(), load_failures=MagicMock(), deaths=MagicMock())
+    mocks = SimpleNamespace(
+        requests=MagicMock(), changed=MagicMock(), load_failures=MagicMock(), deaths=MagicMock(), stops=MagicMock()
+    )
     monkeypatch.setattr(deploy_coordinator, "DEPLOY_REQUESTS_TOTAL", mocks.requests)
     monkeypatch.setattr(deploy_coordinator, "DEPLOY_MODELS_CHANGED_TOTAL", mocks.changed)
     monkeypatch.setattr(deploy_coordinator, "MODEL_LOAD_FAILURES_TOTAL", mocks.load_failures)
     monkeypatch.setattr(deploy_coordinator, "BACKEND_DEATHS_TOTAL", mocks.deaths)
+    monkeypatch.setattr(deploy_coordinator, "STOPS_TOTAL", mocks.stops)
     return mocks
 
 
 def _fresh():
     coord = _Coord()
-    coord._lease_checker.cancel()
+    coord._watcher.cancel()
     coord._store = _MemoryStore()
     return coord
 
@@ -99,19 +104,54 @@ class TestGrants:
         assert await coord.acquire("node", _holder("r2")) is None
 
 
+def _snapshot(states: dict) -> ServeSnapshot:
+    """A snapshot listing each (app, deployment, replica) of *states* in its state."""
+    deployments: dict[tuple[str, str], list[ListedReplica]] = {}
+    for (app, deployment, replica), state in states.items():
+        deployments.setdefault((app, deployment), []).append(ListedReplica(replica, state, "n1"))
+    return ServeSnapshot(
+        [
+            ListedDeployment(app, deployment, "RUNNING", "UPDATING", len(replicas), replicas, [])
+            for (app, deployment), replicas in deployments.items()
+        ]
+    )
+
+
+@pytest.mark.asyncio
+class TestReplicaReports:
+    async def test_a_replica_that_finished_loading_frees_its_nodes_lease(self):
+        coord = await _loaded()
+        await coord.acquire("node", _holder("r1"))
+        await coord.replica_initialised("g.a-1", "r1")
+        assert coord._store.get("deploy-leases/node") is None
+        assert await coord.acquire("node", _holder("r2")) is None
+        assert coord._deaths._reported["r1"].initialised
+
+    async def test_another_replica_finishing_frees_nothing(self):
+        coord = await _loaded()
+        await coord.acquire("node", _holder("r1"))
+        await coord.replica_initialised("g.a-1", "r2")
+        assert await coord.acquire("node", _holder("r3")) == "held by a/r1"
+
+    async def test_a_stopping_replica_is_noted(self):
+        coord = _fresh()
+        coord.replica_stopping("g.a-1", "r1")
+        assert coord._deaths._reported["r1"].stopping
+
+
 @pytest.mark.asyncio
 class TestLeaseChecks:
     @pytest.fixture
     def replicas(self, monkeypatch) -> dict:
         states: dict = {}
-        monkeypatch.setattr(deploy_coordinator, "_replica_states", lambda: states)
+        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: _snapshot(states))
         return states
 
     async def test_a_running_replica_frees_its_lease(self, replicas):
         coord = await _loaded()
         await coord.acquire("node", _holder("r1"))
         replicas[_replica(_holder("r1"))] = "RUNNING"
-        await coord._check_leases()
+        await coord._watch_replicas()
         assert coord._store.get("deploy-leases/node") is None
         assert await coord.acquire("node", _holder("r2")) is None
 
@@ -120,26 +160,26 @@ class TestLeaseChecks:
         coord = await _loaded()
         await coord.acquire("node", _holder("r1"))
         replicas[_replica(_holder("r1"))] = state
-        await coord._check_leases()
-        await coord._check_leases()
+        await coord._watch_replicas()
+        await coord._watch_replicas()
         assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
 
     async def test_an_unlisted_replica_is_freed_on_the_second_check(self, replicas):
         coord = await _loaded()
         await coord.acquire("node", _holder("r1"))
-        await coord._check_leases()
+        await coord._watch_replicas()
         assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
-        await coord._check_leases()
+        await coord._watch_replicas()
         assert await coord.acquire("node", _holder("r2")) is None
 
     async def test_a_replica_listed_again_between_checks_is_kept(self, replicas):
         coord = await _loaded()
         await coord.acquire("node", _holder("r1"))
-        await coord._check_leases()
+        await coord._watch_replicas()
         replicas[_replica(_holder("r1"))] = "STARTING"
-        await coord._check_leases()
+        await coord._watch_replicas()
         del replicas[_replica(_holder("r1"))]
-        await coord._check_leases()
+        await coord._watch_replicas()
         assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
 
     async def test_a_failed_read_frees_nothing(self, monkeypatch):
@@ -149,131 +189,73 @@ class TestLeaseChecks:
         def unreadable():
             raise RuntimeError("controller restarting")
 
-        monkeypatch.setattr(deploy_coordinator, "_replica_states", unreadable)
-        await coord._check_leases()
-        await coord._check_leases()
+        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", unreadable)
+        await coord._watch_replicas()
+        await coord._watch_replicas()
         assert await coord.acquire("node", _holder("r2")) == "held by a/r1"
 
-    async def test_serve_is_not_read_while_no_lease_is_held(self, monkeypatch):
+    async def test_serve_is_read_while_no_lease_is_held(self, monkeypatch):
+        # the replica deaths are counted from the same read
         reads = []
-        monkeypatch.setattr(deploy_coordinator, "_replica_states", lambda: reads.append(1) or {})
-        await (await _loaded())._check_leases()
-        assert reads == []
+        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: reads.append(1) or _snapshot({}))
+        await (await _loaded())._watch_replicas()
+        assert reads == [1]
 
     async def test_a_restarted_deploy_coordinator_keeps_the_leases_it_reads_back(self, replicas):
         first = await _loaded()
         await first.acquire("node", _holder("r1"))
         restarted = _Coord()
-        restarted._lease_checker.cancel()
+        restarted._watcher.cancel()
         restarted._store = first._store
         await _loaded(restarted)
         assert await restarted.acquire("node", _holder("r2")) == "held by a/r1"
         replicas[_replica(_holder("r1"))] = "RUNNING"
-        await restarted._check_leases()
+        await restarted._watch_replicas()
         assert await restarted.acquire("node", _holder("r2")) is None
 
 
-class TestReplicaStates:
-    def test_every_listed_replica_with_its_state(self, monkeypatch):
-        details = {
-            "applications": {
-                "g.a-1": {
-                    "deployments": {
-                        "ModelDeployment": {
-                            "replicas": [
-                                {"replica_id": "r1", "state": "RUNNING"},
-                                {"replica_id": "r2", "state": "STARTING"},
-                            ]
-                        }
-                    }
-                },
-                "g": {"deployments": {"ModelshipAPI": {"replicas": []}}},
-            }
-        }
-        from ray.serve.context import _get_global_client
-
-        client = SimpleNamespace(get_serve_details=lambda: details)
-        # Autospec: a call the real signature rejects fails here too.
-        monkeypatch.setattr(
-            "ray.serve.context._get_global_client", create_autospec(_get_global_client, return_value=client)
-        )
-        assert deploy_coordinator._replica_states() == {
-            ("g.a-1", "ModelDeployment", "r1"): "RUNNING",
-            ("g.a-1", "ModelDeployment", "r2"): "STARTING",
-        }
-
-    def test_serve_still_has_the_calls_it_reads(self):
-        from ray.serve._private.client import ServeControllerClient
-        from ray.serve._private.controller import ServeController
-        from ray.serve.schema import ReplicaDetails
-
-        assert hasattr(ServeControllerClient, "get_serve_details")
-        assert hasattr(ServeController, "get_serve_instance_details")
-        assert {"replica_id", "state"} <= set(ReplicaDetails.model_fields)
-
-
 @pytest.mark.asyncio
-class TestReplicaDeathCounting:
-    async def test_deaths_below_the_limit_are_not_crash_looping(self):
+class TestReplicaDeathReports:
+    async def test_a_report_alone_deletes_nothing(self, monkeypatch):
+        monkeypatch.setattr(deploy_coordinator.serve, "delete", lambda *a, **k: pytest.fail("deleted an app"))
         coord = _fresh()
-        for _ in range(deploy_coordinator._DEATHS_PER_REPLICA - 1):
-            await coord.report_replica_death("qwen-aaaa", 1, "engine died")
-        assert await coord.crash_looping(["qwen-aaaa"]) == {}
+        for replica in range(DEATHS_PER_REPLICA + 2):
+            await coord.report_replica_death("qwen-aaaa", 1, "engine died", f"r{replica}")
+        assert await coord.crash_looping(["qwen-aaaa"]) == {"qwen-aaaa": "engine died"}
 
-    async def test_the_limiting_death_is_crash_looping_with_its_reason(self):
-        coord = _fresh()
-        for _ in range(deploy_coordinator._DEATHS_PER_REPLICA):
-            await coord.report_replica_death("qwen-aaaa", 1, "engine died")
-        assert await coord.crash_looping(["qwen-aaaa", "other"]) == {"qwen-aaaa": "engine died"}
-
-    async def test_the_limit_scales_with_the_replica_count(self):
-        coord = _fresh()
-        for _ in range(deploy_coordinator._DEATHS_PER_REPLICA * 4 - 1):
-            await coord.report_replica_death("qwen-aaaa", 4, "engine died")
-        assert await coord.crash_looping(["qwen-aaaa"]) == {}
-        await coord.report_replica_death("qwen-aaaa", 4, "engine died")
-        assert "qwen-aaaa" in await coord.crash_looping(["qwen-aaaa"])
-
-    async def test_deployments_are_counted_separately(self):
-        coord = _fresh()
-        for name in ("qwen-aaaa", "kokoro-bbbb"):
-            for _ in range(deploy_coordinator._DEATHS_PER_REPLICA - 1):
-                await coord.report_replica_death(name, 1, "engine died")
-        assert await coord.crash_looping(["qwen-aaaa", "kokoro-bbbb"]) == {}
+    async def test_a_death_is_counted_for_its_gateway_and_model(self, metrics):
+        await _fresh().report_replica_death(_app_name(_raw("qwen")), 1, "engine died", "r1")
+        metrics.deaths.inc.assert_called_once_with(tags={"gateway": "g", "model": "qwen"})
 
     async def test_forgetting_resets_the_count(self):
         coord = _fresh()
-        for _ in range(deploy_coordinator._DEATHS_PER_REPLICA):
-            await coord.report_replica_death("qwen-aaaa", 1, "engine died")
+        for replica in range(DEATHS_PER_REPLICA):
+            await coord.report_replica_death("qwen-aaaa", 1, "engine died", f"r{replica}")
         await coord.forget_deaths(["qwen-aaaa"])
         assert await coord.crash_looping(["qwen-aaaa"]) == {}
-
-    async def test_a_death_past_the_limit_deletes_nothing(self, monkeypatch):
-        monkeypatch.setattr(deploy_coordinator.serve, "delete", lambda *a, **k: pytest.fail("deleted an app"))
-        coord = _fresh()
-        for _ in range(deploy_coordinator._DEATHS_PER_REPLICA + 2):
-            await coord.report_replica_death("qwen-aaaa", 1, "engine died")
-
-    async def test_a_death_is_counted_for_its_gateway_and_model(self, metrics):
-        await _fresh().report_replica_death(_app_name(_raw("qwen")), 1, "engine died")
-        metrics.deaths.inc.assert_called_once_with(tags={"gateway": "g", "model": "qwen"})
 
 
 @pytest.mark.asyncio
 class TestLoadFailures:
     @pytest.mark.parametrize(("fatal", "label"), [(True, "true"), (False, "false")])
     async def test_counted_for_its_gateway_model_and_loader(self, metrics, fatal, label):
-        _fresh().report_load_failure(_app_name(_raw("qwen")), "llama_server", "boom", fatal)
+        _fresh().report_load_failure(_app_name(_raw("qwen")), "llama_server", "boom", fatal, "r1")
         metrics.load_failures.inc.assert_called_once_with(
             tags={"gateway": "g", "model": "qwen", "loader": "llama_server", "fatal": label}
         )
 
+    async def test_a_sizing_refusal_excuses_its_replicas_death(self, metrics):
+        coord = _fresh()
+        app = _app_name(_raw("qwen"))
+        coord.report_load_failure(app, "llama_server", "could not be sized", True, "r1", True)
+        assert coord._deaths._reported["r1"].refused
+
     async def test_only_a_fatal_reason_is_kept_for_the_worker(self, metrics):
         coord = _fresh()
         app = _app_name(_raw("qwen"))
-        coord.report_load_failure(app, "llama_server", "network blip", False)
+        coord.report_load_failure(app, "llama_server", "network blip", False, "r1")
         assert coord.pop_fatal_error(app) is None
-        coord.report_load_failure(app, "llama_server", "bad weights", True)
+        coord.report_load_failure(app, "llama_server", "bad weights", True, "r2")
         assert coord.pop_fatal_error(app) == "bad weights"
 
 
@@ -803,6 +785,13 @@ class TestDiff:
         diff = await coord.diff(receipt["id"], "g")
         assert diff.actions == {"a": "keep", "b": "rescale", "c": "add"}
 
+    async def test_the_running_request_owns_the_apps_its_diff_touches(self, workers, held):
+        coord = _ledger()
+        receipt = await coord.submit(_request(models=[_raw("c")]))
+        await _settle()
+        diff = await coord.diff(receipt["id"], "g")
+        assert coord._running["g"].apps == diff.touched_apps() == {_app_name(_raw("c"))}
+
     async def test_only_the_running_request_has_a_diff(self, workers, held):
         with pytest.raises(ValueError, match="not running"):
             await _ledger().diff("nope", "g")
@@ -827,6 +816,128 @@ class TestDiff:
         await _settle()
         assert await coord.diff(receipt["id"], "g") is None
         assert await coord.rollback_diff("g") is None
+
+
+_STOPPED = _app_name(_raw("a"))
+
+
+@pytest.fixture
+def deletes(monkeypatch) -> list:
+    """The apps the deploy coordinator deletes, each with its `_blocking`."""
+    calls: list = []
+    monkeypatch.setattr(
+        deploy_coordinator.serve, "delete", lambda name, _blocking=True: calls.append((name, _blocking))
+    )
+    return calls
+
+
+@pytest.fixture
+def listed(monkeypatch) -> list[ServeSnapshot]:
+    """Serve's replicas as the next read returns them: the app `_STOPPED` with one replica loading."""
+    snapshots = [_snapshot({(_STOPPED, "ModelDeployment", "r9"): "STARTING"})]
+    monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: snapshots[0])
+    return snapshots
+
+
+async def _at_limit(coord) -> None:
+    """*coord*, recovered, with `_STOPPED` at its death limit."""
+    coord._start_recovery()
+    await coord._recovery
+    for replica in range(DEATHS_PER_REPLICA):
+        await coord.report_replica_death(_STOPPED, 1, "engine died", f"r{replica}")
+
+
+async def _watch(coord) -> None:
+    """One check, and the deletes it starts."""
+    await coord._watch_replicas()
+    for tasks in list(coord._stopping.values()):
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+class TestStops:
+    async def test_one_read_feeds_the_leases_and_the_deaths(self, workers, listed, deletes, monkeypatch):
+        reads = []
+        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", lambda: reads.append(1) or listed[0])
+        coord = await _loaded(_ledger())
+        await _at_limit(coord)
+        await coord.acquire("node", {**_holder("r9"), "app": _STOPPED})
+        await _watch(coord)
+        assert reads == [1]
+        assert deletes == [(_STOPPED, False)]
+
+    async def test_an_app_at_its_limit_is_deleted_logged_and_counted(self, workers, listed, deletes, metrics, caplog):
+        coord = _ledger()
+        await _at_limit(coord)
+        await _watch(coord)
+        assert deletes == [(_STOPPED, False)]
+        metrics.stops.inc.assert_called_once_with(tags={"gateway": "g", "name": "a", "kind": "model"})
+        assert any(r.levelname == "ERROR" and r.getMessage().startswith(f"Stopping {_STOPPED}") for r in caplog.records)
+
+    async def test_a_failed_delete_is_retried_at_the_next_check(self, workers, listed, monkeypatch):
+        calls = []
+
+        def delete(name, _blocking=True):
+            calls.append(name)
+            if len(calls) == 1:
+                raise RuntimeError("controller busy")
+
+        monkeypatch.setattr(deploy_coordinator.serve, "delete", delete)
+        coord = _ledger()
+        await _at_limit(coord)
+        await _watch(coord)
+        await _watch(coord)
+        assert calls == [_STOPPED, _STOPPED]
+
+    async def test_nothing_is_stopped_before_the_recovery_has_run(self, workers, listed, deletes):
+        coord = _ledger()
+        for replica in range(DEATHS_PER_REPLICA):
+            await coord.report_replica_death(_STOPPED, 1, "engine died", f"r{replica}")
+        await _watch(coord)
+        assert deletes == []
+
+    @pytest.mark.parametrize(
+        ("apps", "stopped"), [(None, False), (frozenset({"other"}), True), (frozenset({_STOPPED}), False)]
+    )
+    async def test_a_running_request_owns_the_apps_its_diff_touches(self, workers, listed, deletes, apps, stopped):
+        coord = _ledger()
+        await _at_limit(coord)
+        coord._running["g"] = deploy_coordinator._Entry(_request(), apps=apps)
+        await _watch(coord)
+        assert bool(deletes) is stopped
+
+    async def test_a_request_begun_during_the_read_keeps_the_app(self, workers, listed, deletes, monkeypatch):
+        coord = _ledger()
+        await _at_limit(coord)
+
+        def read():
+            coord._request_starts["g"] += 1
+            return listed[0]
+
+        monkeypatch.setattr(deploy_coordinator, "read_serve_snapshot", read)
+        await _watch(coord)
+        assert deletes == []
+
+    async def test_a_rollback_gives_the_whole_gateway_to_the_request(self, workers):
+        coord = _ledger()
+        receipt = await coord.submit(_request())
+        await _settle()
+        entry = coord._running["g"]
+        entry.apps = frozenset({"g.a-1"})
+        await coord.rolling_back(receipt["id"], "g")
+        assert entry.apps is None
+
+    async def test_a_request_waits_for_the_deletes_on_its_gateway(self, workers, listed, monkeypatch):
+        release = threading.Event()
+        monkeypatch.setattr(deploy_coordinator.serve, "delete", lambda name, _blocking=True: release.wait(2))
+        coord = _ledger()
+        await _at_limit(coord)
+        await coord._watch_replicas()
+        await coord.submit(_request())
+        await _settle()
+        assert workers.created == []
+        release.set()
+        await _until(lambda: workers.created)
 
 
 class TestFindCoordinator:

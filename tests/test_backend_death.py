@@ -41,7 +41,11 @@ class _ExitError(Exception):
 def harness(monkeypatch):
     coordinator = MagicMock()
     monkeypatch.setattr(base_infer.os, "_exit", MagicMock(side_effect=_ExitError))
-    monkeypatch.setattr(base_infer.serve, "get_replica_context", lambda: SimpleNamespace(app_name="qwen-aaaa"))
+    monkeypatch.setattr(
+        base_infer.serve,
+        "get_replica_context",
+        lambda: SimpleNamespace(app_name="qwen-aaaa", replica_id=SimpleNamespace(unique_id="r1")),
+    )
     with patch("modelship.deploy.deploy_coordinator.find_coordinator", return_value=coordinator):
         yield coordinator
 
@@ -70,7 +74,7 @@ class TestBackendDied:
     def test_reports_then_exits(self, harness):
         with pytest.raises(_ExitError):
             _infer().backend_died("engine core died")
-        assert _report(harness).args == ("qwen-aaaa", 1, "engine core died")
+        assert _report(harness).args == ("qwen-aaaa", 1, "engine core died", "r1")
         base_infer.os._exit.assert_called_once_with(1)
 
     def test_exits_even_when_the_report_fails(self, harness):

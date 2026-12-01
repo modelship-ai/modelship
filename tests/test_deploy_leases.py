@@ -25,7 +25,7 @@ def no_logging_setup(monkeypatch):
 
 async def _leases():
     leases = _Coord()
-    leases._lease_checker.cancel()
+    leases._watcher.cancel()
     leases._store = _MemoryStore()
     await leases._leases_loaded
     return leases

@@ -8,6 +8,7 @@ import ray
 from ray import serve
 
 from modelship.deploy.deploy_leases import DeployLeaseError, wait_for_deploy_lease
+from modelship.deploy.replica_reports import report_initialised, report_load_failure, report_stopping
 from modelship.deploy.request_router import AffinityRouter, Routing, StickyRouter
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.deployment_base import DeploymentBase
@@ -43,19 +44,6 @@ from modelship.utils.sources import ModelDownloadError
 from modelship.utils.variant import current_variant
 
 logger = get_logger("infer.deployment")
-
-
-async def _report_load_failure(config: ModelshipModelConfig, reason: str, fatal: bool) -> None:
-    try:
-        from modelship.deploy.deploy_coordinator import find_coordinator
-
-        if (coordinator := find_coordinator()) is None:
-            logger.error("No deploy coordinator to report the load failure of '%s' to", config.name)
-        else:
-            app_name = serve.get_replica_context().app_name
-            await coordinator.report_load_failure.remote(app_name, config.loader.value, reason, fatal)
-    except Exception:
-        logger.exception("Failed to report the load failure of '%s' to the deploy coordinator", config.name)
 
 
 @serve.deployment
@@ -128,7 +116,7 @@ class ModelDeployment(DeploymentBase):
             # Not reported as fatal, so the driver retries the deployment.
             self._graceful_teardown()
             logger.warning("Load failed for '%s', will be retried: %s", config.name, e)
-            await _report_load_failure(config, str(e), fatal=False)
+            await report_load_failure(config.name, config.loader.value, str(e), fatal=False)
             raise
         except Exception as e:
             self._graceful_teardown()
@@ -141,11 +129,16 @@ class ModelDeployment(DeploymentBase):
                 logger.exception("Engine init failed for '%s'", config.name)
                 err_msg = f"{config.loader.value} engine init failed for '{config.name}': {e}"
                 reason = f"{err_msg}\n{traceback.format_exc()}"
-            await _report_load_failure(config, reason, fatal=True)
+            refused = isinstance(e, ModelNotSizedError)
+            await report_load_failure(config.name, config.loader.value, reason, fatal=True, refused=refused)
 
             raise RuntimeError(err_msg) from e
+        await report_initialised(config.name)
 
     def __del__(self):
+        # Serve calls this on every replica it stops, a loading one included.
+        if config := getattr(self, "config", None):
+            report_stopping(config.name)
         self._graceful_teardown()
 
     def _graceful_teardown(self) -> None:

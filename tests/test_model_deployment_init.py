@@ -2,6 +2,7 @@
 
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -53,12 +54,15 @@ async def test_a_download_error_is_reported_as_not_fatal():
             BaseInfer=mock_base_infer,
         ),
         patch("modelship.deploy.deploy_coordinator.find_coordinator", return_value=coordinator),
-        patch("modelship.infer.model_deployment.serve.get_replica_context", return_value=MagicMock(app_name="app")),
+        patch(
+            "modelship.infer.model_deployment.serve.get_replica_context",
+            return_value=SimpleNamespace(app_name="app", replica_id=SimpleNamespace(unique_id="r1")),
+        ),
         pytest.raises(ModelDownloadError),
     ):
         await _ModelDeployment.__init__(inst, config)
 
-    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", "network blip", False)
+    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", "network blip", False, "r1", False)
 
 
 @pytest.mark.asyncio
@@ -82,12 +86,15 @@ async def test_generic_init_failure_reports_fatal():
             BaseInfer=mock_base_infer,
         ),
         patch("modelship.deploy.deploy_coordinator.find_coordinator", return_value=coordinator),
-        patch("modelship.infer.model_deployment.serve.get_replica_context", return_value=MagicMock(app_name="app")),
+        patch(
+            "modelship.infer.model_deployment.serve.get_replica_context",
+            return_value=SimpleNamespace(app_name="app", replica_id=SimpleNamespace(unique_id="r1")),
+        ),
         pytest.raises(RuntimeError),
     ):
         await _ModelDeployment.__init__(inst, config)
 
-    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", ANY, True)
+    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", ANY, True, "r1", False)
 
 
 @pytest.mark.asyncio
@@ -109,13 +116,16 @@ async def test_a_model_that_could_not_be_sized_is_reported_without_a_traceback()
             BaseInfer=mock_base_infer,
         ),
         patch("modelship.deploy.deploy_coordinator.find_coordinator", return_value=coordinator),
-        patch("modelship.infer.model_deployment.serve.get_replica_context", return_value=MagicMock(app_name="app")),
+        patch(
+            "modelship.infer.model_deployment.serve.get_replica_context",
+            return_value=SimpleNamespace(app_name="app", replica_id=SimpleNamespace(unique_id="r1")),
+        ),
         pytest.raises(RuntimeError, match=r"^model 'test-model' could not be sized for this node$"),
     ):
         await _ModelDeployment.__init__(inst, config)
 
     coordinator.report_load_failure.remote.assert_called_once_with(
-        "app", "vllm", "could not be sized for this node", True
+        "app", "vllm", "could not be sized for this node", True, "r1", True
     )
 
 
@@ -143,7 +153,7 @@ async def test_an_init_failure_without_a_deploy_coordinator_still_raises(caplog)
 
 
 @pytest.mark.asyncio
-async def test_loads_once_the_lease_is_granted():
+async def test_loads_once_the_lease_is_granted_and_reports_the_load_last():
     inst = _ModelDeployment.__new__(_ModelDeployment)
     config = _make_config()
     config.loader = ModelLoader.llama_server
@@ -154,6 +164,9 @@ async def test_loads_once_the_lease_is_granted():
 
     async def lease(model_name):
         events.append("lease")
+
+    async def initialised(model_name):
+        events.append("initialised")
 
     infer = MagicMock()
     infer.start = AsyncMock()
@@ -168,12 +181,13 @@ async def test_loads_once_the_lease_is_granted():
             reject_unset_cache_roots=MagicMock(),
             BaseInfer=base_infer,
             wait_for_deploy_lease=lease,
+            report_initialised=initialised,
         ),
         patch.dict(sys.modules, {"modelship.infer.llama_server.llama_server_infer": loader_module}),
     ):
         await _ModelDeployment.__init__(inst, config)
 
-    assert events == ["download", "lease", "load", "warmup"]
+    assert events == ["download", "lease", "load", "warmup", "initialised"]
 
 
 @pytest.mark.asyncio

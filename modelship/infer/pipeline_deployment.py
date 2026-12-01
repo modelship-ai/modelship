@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 
 from ray import serve
 
+from modelship.deploy.replica_reports import report_initialised, report_load_failure, report_stopping
 from modelship.deploy.request_router import Routing, StickyRouter
 from modelship.infer.base_pipeline import BasePipeline
 from modelship.infer.deployment_base import DeploymentBase
@@ -43,13 +44,22 @@ class PipelineDeployment(DeploymentBase):
         parsed = parse_pipeline_app_name(context.app_name)
         gateway = parsed[0] if parsed is not None else ""
         stamp_gateway(gateway)
-        self.routes = ModelRoutes(gateway, context.replica_id.unique_id)
-        self.routes.start()
-        self.pipeline = load_pipeline(config, self.routes)
-        await self.pipeline.start()
+        try:
+            self.routes = ModelRoutes(gateway, context.replica_id.unique_id)
+            self.routes.start()
+            self.pipeline = load_pipeline(config, self.routes)
+            await self.pipeline.start()
+        except Exception as e:
+            logger.exception("Pipeline %s failed to start", config.name)
+            await report_load_failure(config.name, "pipeline", f"{type(e).__name__}: {e}", fatal=False)
+            raise
         logger.info("Pipeline %s: ready", config.name)
+        await report_initialised(config.name)
 
     async def __del__(self):
+        # Serve calls this on every replica it stops, a starting one included.
+        if config := getattr(self, "config", None):
+            report_stopping(config.name)
         if routes := getattr(self, "routes", None):
             await routes.close()
         if pipeline := getattr(self, "pipeline", None):

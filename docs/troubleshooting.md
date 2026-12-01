@@ -63,6 +63,20 @@ Two things on a Spark do not limit model memory:
 
 A `llama_server` model on `num_gpus: 0` is sized against the RAM its node has free. When preflight cannot fit it into that RAM, at its smallest context or at the `n_ctx` you set, the model is not loaded and its deploy fails. The message gives the RAM that was available and `fit-params`' own reason; `failed to fit CLI arguments to free memory` means the model needs more than that. Free memory on the node, use a smaller model or quantization, or set a smaller `llama_server_config.n_ctx` on the models already loaded there: a model without one takes its full context when it loads first. `--no-preflight` loads the model without the check. A replica that fails this on a restart or a scale-up is retried until it fits, and the model answers 503 while none of its replicas is up.
 
+## A model was stopped: its replicas kept dying while loading
+
+The deploy coordinator logs `Stopping <app> on gateway <gateway>: N of its replicas died before running …` at ERROR, and the model answers 503 `model not ready`. Serve restarts a replica that dies while loading forever, so once 3 replicas per replica of the model (its `num_replicas`, or `autoscaling_config.max_replicas`) have died before running, the deploy coordinator deletes its deployment. A pipeline is stopped the same way. The `ModelshipStopped` alert fires on it.
+
+The log line ends with the last replica's reported error, or says it exited without one. To find the cause, read the replica's own log, `ray_modelship_model_load_failures_total`, and look for out-of-memory kills: `dmesg` on the node, or Ray's memory monitor in the raylet log.
+
+Not counted: replicas that refused to load because the model [could not be sized](#could-not-be-sized-for-this-node) (retried as before), replicas Serve stopped itself (a scale-down, a delete, a drained node), and deaths while a deploy request runs on the model. A replica that crashed, was killed or was lost with its node while loading counts, since a load that takes its node down is the model's fault. The count restarts once all the model's replicas run.
+
+The model stays in the gateway's configuration. Once the cause is fixed, a bare deploy brings it back:
+
+- native: `mship deploy`
+- Docker: `docker exec <head container> mship deploy`
+- Kubernetes: `kubectl exec <head pod> -- mship deploy`
+
 ## `Resource temporarily unavailable` when a model starts
 
 A model's deploy fails because `llama-server` or `sd-server` exits during startup with `std::system_error: Resource temporarily unavailable`. The node has hit its process limit, and every thread counts against it. A node runs many threads: Ray's processes, the gateway and each model's server. A head and a joined node on one 20-core machine need more than 1,200. Common limits:
