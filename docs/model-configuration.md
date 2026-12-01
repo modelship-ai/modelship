@@ -379,7 +379,7 @@ Every replica of a loader with a memory setting works out how much memory it may
 | `stable_diffusion_cpp` | `max_vram` on a fractional `num_gpus`; a whole GPU and the CPU keep sd.cpp's own fit against free memory |
 | `diffusers` | `torch.cuda.set_per_process_memory_fraction` on a fractional `num_gpus` |
 
-A value you set in the model's config wins. When the probe reads no GPU or no RAM, the engine keeps its own defaults and the replica logs a warning. Each replica logs its budget once, with the figures it came from and the setting it became. So a whole-GPU `vllm` deploy next to other memory users loads with a smaller KV cache instead of failing at startup, and a fractional deploy can come out below its share when the GPU has less free.
+A value you set in the model's config wins. When the GPU probe reads no GPU, the engine keeps its own defaults and the replica logs a warning. Each replica logs its budget once, with the figures it came from and the setting it became. So a whole-GPU `vllm` deploy next to other memory users loads with a smaller KV cache instead of failing at startup, and a fractional deploy can come out below its share when the GPU has less free.
 
 ## Sharing one GPU
 
@@ -452,7 +452,7 @@ Example: model: lmstudio-community/Qwen2.5-7B-Instruct-GGUF:*Q4_K_M.gguf
 
 Chat/generation, embeddings, transcription, and translation. Configured via `vllm_engine_kwargs`.
 
-Two vLLM settings are **not** keys here, because modelship derives them and setting them is a config error: `model` (the engine always loads the resolved top-level `model:`) and `gpu_memory_utilization` (preflight's recommendation when it makes one, else the [memory budget](#the-memory-budget) over the GPU's total, at most the share or `0.9`; on CPU, where vLLM reads it as a *host RAM* fraction instead of VRAM, the RAM budget over the node's RAM; `0.9`, or `0.4` on CPU, when the probe reads nothing). A tensor- or pipeline-parallel deploy keeps `0.9`.
+Two vLLM settings are **not** keys here, because modelship derives them and setting them is a config error: `model` (the engine always loads the resolved top-level `model:`) and `gpu_memory_utilization` (preflight's recommendation when it makes one, else the [memory budget](#the-memory-budget) over the GPU's total, at most the share or `0.9`; on CPU, where vLLM reads it as a *host RAM* fraction instead of VRAM, the RAM budget over the node's RAM; the share or `0.9` when the GPU probe reads no GPU). A tensor- or pipeline-parallel deploy keeps `0.9`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -507,7 +507,7 @@ vllm_engine_kwargs:
 
 Installable via the `vllm-cpu` extra (paired with `num_gpus: 0`) for quantized chat with no GPU — safetensors, or AWQ/GPTQ/compressed-tensors quants (CPU backend supports AWQ/GPTQ on x86 plus INT8 W8A8); GGUF is rejected here too.
 
-`gpu_memory_utilization` means *host RAM* fraction on CPU, not VRAM (vLLM's own `0.9` would try to reserve 90% of node RAM and fail at worker init). Since it isn't a settable key, preflight's recommendation (the model's weights plus about four full-length sequences of KV cache, inside the RAM budget) applies when it can compute one; otherwise the RAM [budget](#the-memory-budget) over the node's RAM does, and `0.4` only when RAM can't be read. Set `max_model_len` explicitly for finer control. vLLM also reads `VLLM_CPU_KVCACHE_SPACE` (fixed GiB budget) and `VLLM_CPU_OMP_THREADS_BIND` (thread pinning) directly from the environment — vLLM-native, not modelship config.
+`gpu_memory_utilization` means *host RAM* fraction on CPU, not VRAM (vLLM's own `0.9` would try to reserve 90% of node RAM and fail at worker init). Since it isn't a settable key, preflight's recommendation (the model's weights plus about four full-length sequences of KV cache, inside the RAM budget) applies when it can compute one; otherwise the RAM [budget](#the-memory-budget) over the node's RAM does. Set `max_model_len` explicitly for finer control. vLLM also reads `VLLM_CPU_KVCACHE_SPACE` (fixed GiB budget) and `VLLM_CPU_OMP_THREADS_BIND` (thread pinning) directly from the environment — vLLM-native, not modelship config.
 
 Minimum config — preflight fills in the rest:
 

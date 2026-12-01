@@ -30,7 +30,8 @@ class GpuBudget:
 
 @dataclass(frozen=True)
 class MemoryBudget:
-    """What one replica may use: per GPU on a GPU deploy, RAM on a CPU deploy. Empty when the probe read nothing."""
+    """What one replica may use: per GPU on a GPU deploy, RAM on a CPU deploy. No GPUs when the GPU probe read
+    none."""
 
     gpus: tuple[GpuBudget, ...] = ()
     ram_bytes: int | None = None  # CPU deploy only
@@ -60,7 +61,7 @@ def memory_budget(config: ModelshipModelConfig, hw: HardwareProfile) -> MemoryBu
     on a node run one at a time. A whole GPU: free less `GPU_MARGIN_BYTES`. A CPU deploy: free RAM less
     `ram_reserve_bytes`."""
     if config.num_gpus <= 0:
-        return _ram_budget(config, hw)
+        return _ram_budget(hw)
     if not hw.gpus:
         logger.warning("memory budget '%s': no GPU figures; the engine keeps its own defaults", config.name)
         return MemoryBudget(basis="no GPU figures")
@@ -89,22 +90,15 @@ def memory_budget(config: ModelshipModelConfig, hw: HardwareProfile) -> MemoryBu
     return MemoryBudget(gpus=budgets, basis=basis)
 
 
-def ram_budget_bytes(hw: HardwareProfile) -> int | None:
-    """Free RAM less `ram_reserve_bytes`; None when the RAM probe read nothing. A GPU deploy's preflight checks
-    the part it leaves in RAM against it."""
-    if not hw.sizing_ram_bytes:
-        return None
-    return max(0, hw.sizing_ram_bytes - ram_reserve_bytes(hw.ram_bytes))
+def ram_budget_bytes(hw: HardwareProfile) -> int:
+    """Free RAM less `ram_reserve_bytes`. A GPU deploy's preflight checks the part it leaves in RAM against it."""
+    return max(0, hw.available_ram_bytes - ram_reserve_bytes(hw.ram_bytes))
 
 
-def _ram_budget(config: ModelshipModelConfig, hw: HardwareProfile) -> MemoryBudget:
-    budget = ram_budget_bytes(hw)
-    if budget is None:
-        logger.warning("memory budget '%s': free RAM unreadable; the engine keeps its own defaults", config.name)
-        return MemoryBudget(basis="no RAM figures")
+def _ram_budget(hw: HardwareProfile) -> MemoryBudget:
     reserve = ram_reserve_bytes(hw.ram_bytes)
-    basis = f"RAM: {hw.sizing_ram_bytes / _GIB:.2f} GiB free - {reserve / _GIB:.2f} GiB reserve"
-    return MemoryBudget(ram_bytes=budget, ram_total_bytes=hw.ram_bytes, basis=basis)
+    basis = f"RAM: {hw.available_ram_bytes / _GIB:.2f} GiB free - {reserve / _GIB:.2f} GiB reserve"
+    return MemoryBudget(ram_bytes=ram_budget_bytes(hw), ram_total_bytes=hw.ram_bytes, basis=basis)
 
 
 def log_budget(config: ModelshipModelConfig, budget: MemoryBudget, setting: str) -> None:

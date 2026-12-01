@@ -91,23 +91,6 @@ def test_detect_ram_takes_min_of_psutil_and_cgroup():
         assert detect_ram_bytes() == 4 * _GiB
 
 
-def test_detect_ram_falls_back_to_cgroup_when_psutil_fails():
-    # psutil raising must NOT discard a readable cgroup limit (would return 0).
-    with (
-        patch("psutil.virtual_memory", side_effect=RuntimeError("boom")),
-        patch("modelship.hardware.ram._cgroup_memory_limit_bytes", return_value=4 * _GiB),
-    ):
-        assert detect_ram_bytes() == 4 * _GiB
-
-
-def test_detect_ram_zero_only_when_both_unavailable():
-    with (
-        patch("psutil.virtual_memory", side_effect=RuntimeError("boom")),
-        patch("modelship.hardware.ram._cgroup_memory_limit_bytes", return_value=None),
-    ):
-        assert detect_ram_bytes() == 0
-
-
 # --- _cgroup_memory_available_bytes: headroom = limit - current + reclaimable ---
 
 
@@ -182,11 +165,3 @@ def test_detect_available_falls_back_to_host_when_uncapped():
         patch("modelship.hardware.ram._cgroup_memory_available_bytes", return_value=None),
     ):
         assert detect_available_ram_bytes() == 10 * _GiB
-
-
-def test_detect_available_falls_back_to_cgroup_when_psutil_fails():
-    with (
-        patch("psutil.virtual_memory", side_effect=RuntimeError("boom")),
-        patch("modelship.hardware.ram._cgroup_memory_available_bytes", return_value=3 * _GiB),
-    ):
-        assert detect_available_ram_bytes() == 3 * _GiB

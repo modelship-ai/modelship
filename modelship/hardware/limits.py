@@ -21,9 +21,7 @@ _GIB = 1024**3
 LLAMA_FIT_MARGIN_MIB = 1024
 
 # vLLM's own default.
-_VLLM_GPU_DEFAULT_GPU_MEMORY_UTILIZATION = 0.9
-# vLLM's CPU backend reads gpu_memory_utilization as a fraction of host RAM.
-_VLLM_CPU_DEFAULT_GPU_MEMORY_UTILIZATION = 0.4
+VLLM_DEFAULT_GPU_MEMORY_UTILIZATION = 0.9
 
 # GPU memory sd.cpp's `--max-vram` budget doesn't count: the CUDA context and ggml-cuda's pool, the Vulkan and
 # Metal drivers' own allocations.
@@ -36,7 +34,7 @@ def llama_fit_margin_mib(budget: MemoryBudget) -> int | None:
     """`-fitt`, the MiB llama.cpp leaves free on each device, at least `LLAMA_FIT_MARGIN_MIB`. On a GPU it is
     measured against llama.cpp's own free figure (`GPUInfo.engine_free`) of the GPU with the least budget; a
     share keeps the 1 GiB inside it that a whole GPU's budget leaves outside. On a CPU deploy it is the
-    physical RAM outside the budget. None when the budget is empty."""
+    physical RAM outside the budget. None when the GPU probe read no GPU."""
     if budget.ram_bytes is not None:
         return max(LLAMA_FIT_MARGIN_MIB, ram.physical_ram_mib() - budget.ram_bytes // _MIB)
     tightest = budget.tightest
@@ -46,27 +44,21 @@ def llama_fit_margin_mib(budget: MemoryBudget) -> int | None:
     return max(LLAMA_FIT_MARGIN_MIB, int((tightest.gpu.engine_free - tightest.bytes) / _MIB) + inside_mib)
 
 
-def default_gpu_memory_utilization(config: ModelshipModelConfig) -> float:
-    """vLLM's gpu_memory_utilization without a budget: 0.9 on GPU, 0.4 on a CPU deploy."""
-    if config.num_gpus == 0:
-        return _VLLM_CPU_DEFAULT_GPU_MEMORY_UTILIZATION
-    return _VLLM_GPU_DEFAULT_GPU_MEMORY_UTILIZATION
-
-
 def vllm_gpu_memory_utilization(config: ModelshipModelConfig, budget: MemoryBudget) -> float:
     """The fraction of each GPU's total (host RAM on a CPU deploy) vLLM may claim: the budget over the total,
-    at most the share on a fractional deploy and 0.9 on a whole GPU. The defaults when the budget is empty."""
+    at most the share on a fractional deploy and 0.9 on a whole GPU. The share or 0.9 when the GPU probe read
+    no GPU."""
     engine = config.vllm_engine_kwargs
     if config.num_gpus > 0 and engine.tensor_parallel_size * engine.pipeline_parallel_size > 1:
         # The outer actor of a multi-slot deploy sees no GPU, which the probe reads as every GPU on the node.
         # Sizing it from its placement group's GPUs is later work.
-        return default_gpu_memory_utilization(config)
-    if budget.ram_bytes is not None and budget.ram_total_bytes:
+        return VLLM_DEFAULT_GPU_MEMORY_UTILIZATION
+    if budget.ram_bytes is not None:
         return _floor_fraction(budget.ram_bytes / budget.ram_total_bytes)
     gpus = [b for b in budget.gpus if b.gpu.sizing_total_bytes]
     if not gpus:
-        return config.num_gpus if 0 < config.num_gpus < 1 else default_gpu_memory_utilization(config)
-    cap = gpu_share_fraction(config) if budget.fractional else _VLLM_GPU_DEFAULT_GPU_MEMORY_UTILIZATION
+        return config.num_gpus if 0 < config.num_gpus < 1 else VLLM_DEFAULT_GPU_MEMORY_UTILIZATION
+    cap = gpu_share_fraction(config) if budget.fractional else VLLM_DEFAULT_GPU_MEMORY_UTILIZATION
     return _floor_fraction(min(cap, *(b.bytes / b.gpu.sizing_total_bytes for b in gpus)))
 
 

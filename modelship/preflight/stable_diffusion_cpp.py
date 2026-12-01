@@ -36,20 +36,13 @@ class StableDiffusionCppPreflight:
         return {}
 
     def _recommend_cpu(self, config: ModelshipModelConfig, hw: HardwareProfile) -> dict[str, Any]:
-        if hw.ram_bytes <= 0:
-            logger.info("preflight '%s': skipping — system RAM not discoverable", config.name)
-            return {}
-
-        ram_basis = hw.sizing_ram_bytes
-        fallback = " [total fallback]" if not hw.available_ram_bytes else ""
         rec: dict[str, Any] = {}
-        if ram_basis < _VAE_TILING_RAM_THRESHOLD_BYTES:
+        if hw.available_ram_bytes < _VAE_TILING_RAM_THRESHOLD_BYTES:
             rec["vae_tiling"] = True
             logger.info(
-                "preflight stable_diffusion_cpp '%s': ram_avail=%.2f GiB%s < %.0f GiB → recommend vae_tiling=True",
+                "preflight stable_diffusion_cpp '%s': ram_avail=%.2f GiB < %.0f GiB → recommend vae_tiling=True",
                 config.name,
-                ram_basis / _GIB,
-                fallback,
+                hw.available_ram_bytes / _GIB,
                 _VAE_TILING_RAM_THRESHOLD_BYTES / _GIB,
             )
         return rec

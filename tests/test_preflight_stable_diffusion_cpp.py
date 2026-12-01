@@ -45,19 +45,18 @@ def _make_config(**sdcpp_kwargs) -> ModelshipModelConfig:
     )
 
 
-def test_no_ram_returns_empty():
-    rec = _recommend(StableDiffusionCppPreflight(), _make_config(), HardwareProfile(ram_bytes=0))
-    assert rec == {}
-
-
 def test_low_ram_recommends_vae_tiling():
-    hw = HardwareProfile(ram_bytes=_VAE_TILING_RAM_THRESHOLD_BYTES - _GiB)
+    hw = HardwareProfile(
+        ram_bytes=2 * _VAE_TILING_RAM_THRESHOLD_BYTES, available_ram_bytes=_VAE_TILING_RAM_THRESHOLD_BYTES - _GiB
+    )
     rec = _recommend(StableDiffusionCppPreflight(), _make_config(), hw)
     assert rec == {"vae_tiling": True}
 
 
 def test_high_ram_no_recommendation():
-    hw = HardwareProfile(ram_bytes=_VAE_TILING_RAM_THRESHOLD_BYTES + _GiB)
+    hw = HardwareProfile(
+        ram_bytes=2 * _VAE_TILING_RAM_THRESHOLD_BYTES, available_ram_bytes=_VAE_TILING_RAM_THRESHOLD_BYTES + _GiB
+    )
     rec = _recommend(StableDiffusionCppPreflight(), _make_config(), hw)
     assert rec == {}
 

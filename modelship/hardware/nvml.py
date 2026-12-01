@@ -8,6 +8,8 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
+import psutil
+
 from modelship.hardware.profile import GPUInfo
 from modelship.hardware.ram import ram_reserve_bytes
 from modelship.logging import get_logger
@@ -143,8 +145,6 @@ def _cuda_integrated_ordinals(count: int) -> set[int]:
 
 
 def _shared_memory_gpu(slot: int, gpu: NvmlGpu) -> GPUInfo:
-    import psutil
-
     mem = psutil.virtual_memory()
     total, engine_free = int(mem.total), int(mem.available)
     available = max(0, engine_free - ram_reserve_bytes(total))

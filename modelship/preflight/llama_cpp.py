@@ -72,13 +72,10 @@ class LlamaServerPreflight:
         pinned_ngl = "n_gpu_layers" in fields_set
         pinned_ts = "tensor_split" in fields_set
 
-        # A RAM budget exists only on a CPU deploy.
+        # A RAM budget exists only on a CPU deploy. There the fit runs even with every field set: it is the check
+        # that the set n_ctx fits.
         budget_mib = None if budget.ram_bytes is None else budget.ram_bytes // 1024**2
-        # With a RAM budget the fit still runs: it is the check that the set n_ctx fits.
         all_pinned = pinned_ctx and pinned_ngl and pinned_ts
-        if all_pinned and budget_mib is None and config.num_gpus == 0:
-            logger.info("preflight '%s': n_ctx, n_gpu_layers and tensor_split all pinned — nothing to fit", config.name)
-            return threads_rec
 
         base_args = [
             binary,
@@ -190,11 +187,7 @@ def _check_ram_outside_the_gpu(
 ):
     """fit-params fits a GPU deploy to its GPUs only; what it leaves in RAM is checked here. A GPU that uses
     system RAM takes its part from the same free memory, which a container's limit doesn't cover."""
-    budget_bytes = ram_budget_bytes(hw)
-    if budget_bytes is None:
-        logger.warning("preflight '%s': free RAM unreadable; the part left in RAM is not checked", config.name)
-        return
-    budget_mib = budget_bytes // 1024**2
+    budget_mib = ram_budget_bytes(hw) // 1024**2
     try:
         estimate = _estimate_mib(args)
     except _FitError as e:
@@ -219,8 +212,8 @@ def _check_ram_outside_the_gpu(
             "or pass --no-preflight to load it without this check."
         )
     shared = {gpu.index for gpu in hw.gpus if gpu.shared_memory}
-    if shared and (free := shared_gpu_free_bytes()) is not None:
-        shared_mib = free // 1024**2
+    if shared:
+        shared_mib = shared_gpu_free_bytes() // 1024**2
         on_shared_mib = sum(sum(row) for device, row in estimate.items() if _device_index(device) in shared)
         # llama-server offloads the projector to the first GPU; fit-params doesn't load it.
         if mmproj and 0 in shared and os.path.isfile(mmproj):

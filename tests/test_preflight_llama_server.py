@@ -76,6 +76,11 @@ def _write_fake_binary(tmp_path: Path) -> str:
     return str(path)
 
 
+def _fit_call(run) -> list[str]:
+    """The fit-params call that solves the fit; the memory-estimate calls carry no `-fitc`."""
+    return next(call[0][0] for call in run.call_args_list if "-fitc" in call[0][0])
+
+
 def _fit_result(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
 
@@ -107,16 +112,16 @@ class TestLlamaServerPreflightDeclines:
         run.assert_not_called()
         assert rec == {}
 
-    def test_everything_pinned_skips_the_subprocess(self, tmp_path, monkeypatch):
+    def test_everything_pinned_runs_no_fit(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
         cfg = _make_config(
             resolved_path=str(_write_dummy_gguf(tmp_path)),
             num_gpus=2,
             llama_server_kwargs={"n_ctx": 4096, "n_gpu_layers": 20, "tensor_split": [1.0, 1.0]},
         )
-        with patch("subprocess.run") as run:
-            rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        run.assert_not_called()
+        with patch("subprocess.run", return_value=_ESTIMATE) as run:
+            rec = _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
+        assert all("-fitc" not in call[0][0] for call in run.call_args_list)
         assert rec == {}
 
 
@@ -222,9 +227,9 @@ class TestLlamaServerPreflightArgs:
         monkeypatch.setenv("MSHIP_VARIANT", variant)
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
         cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=0)
-        with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl -1\n")) as run:
-            _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
+        with patch("subprocess.run", side_effect=[_ESTIMATE, _fit_result("-c 4096 -ngl -1\n")]) as run:
+            _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
+        args = _fit_call(run)
         assert args[args.index("--device") + 1] == "none"
 
     def test_a_metal_gpu_deploy_omits_device_flag(self, tmp_path, monkeypatch):
@@ -254,7 +259,7 @@ class TestLlamaServerPreflightArgs:
         cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=num_gpus)
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("--device") + 1] == devices
 
     def test_pinned_n_ctx_forwarded_as_total(self, tmp_path, monkeypatch):
@@ -266,7 +271,7 @@ class TestLlamaServerPreflightArgs:
         )
         with patch("subprocess.run", return_value=_fit_result("-c 16384 -ngl 18 -ts 10,8\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-c") + 1] == "16384"
 
     def test_pinned_n_gpu_layers_forwarded(self, tmp_path, monkeypatch):
@@ -276,7 +281,7 @@ class TestLlamaServerPreflightArgs:
         )
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 20\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-ngl") + 1] == "20"
 
     def test_pinned_tensor_split_forwarded(self, tmp_path, monkeypatch):
@@ -288,7 +293,7 @@ class TestLlamaServerPreflightArgs:
         )
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 18\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-ts") + 1] == "3.0,1.0"
 
     @pytest.mark.parametrize(("num_gpus", "forwarded"), [(1, True), (0, False)])
@@ -299,9 +304,10 @@ class TestLlamaServerPreflightArgs:
             num_gpus=num_gpus,
             llama_server_kwargs={"override_tensor": ["blk\\.0\\.ffn_.*_exps=CPU", "blk\\.1\\.ffn_.*_exps=CPU"]},
         )
-        with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 18\n")) as run:
-            _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
+        fit = _fit_result("-c 4096 -ngl 18\n")
+        with patch("subprocess.run", side_effect=[fit, _ESTIMATE] if num_gpus else [_ESTIMATE, fit]) as run:
+            _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
+        args = _fit_call(run)
         if forwarded:
             assert args[args.index("-ot") + 1] == "blk\\.0\\.ffn_.*_exps=CPU,blk\\.1\\.ffn_.*_exps=CPU"
         else:
@@ -316,7 +322,7 @@ class TestLlamaServerPreflightArgs:
         )
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-ub") + 1] == "2048"
         assert args[args.index("-fa") + 1] == "off"
         assert args[args.index("-ctk") + 1] == "q8_0"
@@ -329,7 +335,7 @@ class TestLlamaServerPreflightArgs:
         hw = HardwareProfile(gpus=[GPUInfo(0, 10 * 1024**3, "test", total_bytes=16 * 1024**3)])
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, hw)
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         expected = (10 * 1024) - (8 * 1024) + 1024
         assert args[args.index("-fitt") + 1] == str(expected)
 
@@ -339,7 +345,7 @@ class TestLlamaServerPreflightArgs:
         hw = HardwareProfile(gpus=[GPUInfo(0, 10 * 1024**3, "a"), GPUInfo(1, 8 * 1024**3, "b")])
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, hw)
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == "1024"
 
     def test_a_whole_igpu_margin_absorbs_ram_held_elsewhere(self, tmp_path, monkeypatch):
@@ -348,7 +354,7 @@ class TestLlamaServerPreflightArgs:
         gpu = GPUInfo(0, 35 * 1024**3, "igpu", total_bytes=56 * 1024**3, engine_free_bytes=56 * 1024**3)
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile(gpus=[gpu]))
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str((56 - 35) * 1024 + 1024)
 
     def test_a_whole_shared_memory_gpu_keeps_the_reserve_free(self, tmp_path, monkeypatch):
@@ -366,7 +372,7 @@ class TestLlamaServerPreflightArgs:
         )
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile(gpus=[gpu]))
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str(reserve_mib + 1024)
 
     def test_a_fractional_shared_memory_gpu_is_capped_at_its_share(self, tmp_path, monkeypatch):
@@ -377,7 +383,7 @@ class TestLlamaServerPreflightArgs:
         )
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile(gpus=[gpu]))
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str((100 - 64) * 1024 + 1024)
 
     def test_a_fractional_igpu_margin_is_against_llama_cpps_own_figure(self, tmp_path, monkeypatch):
@@ -386,7 +392,7 @@ class TestLlamaServerPreflightArgs:
         gpu = GPUInfo(0, 35 * 1024**3, "igpu", total_bytes=56 * 1024**3, engine_free_bytes=56 * 1024**3)
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile(gpus=[gpu]))
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str((56 - 28) * 1024 + 1024)
 
     def test_a_share_above_free_memory_is_capped_at_it(self, tmp_path, monkeypatch):
@@ -395,7 +401,7 @@ class TestLlamaServerPreflightArgs:
         hw = HardwareProfile(gpus=[GPUInfo(0, 4 * 1024**3, "test", total_bytes=16 * 1024**3)])
         with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 10\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, hw)
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == "1024"
 
 
@@ -429,7 +435,7 @@ class TestLlamaServerPreflightCpuBudget:
         results = [_fit_result("Host 0 100 10\n"), _fit_result(_FIT_STDOUT)]
         with patch("subprocess.run", side_effect=results) as run:
             rec = _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str(_PHYSICAL_MIB - _CPU_BUDGET_MIB)
         assert rec["n_ctx"] == 4096
 
@@ -438,7 +444,7 @@ class TestLlamaServerPreflightCpuBudget:
         results = [_fit_result("Host 2 100 10\n"), _fit_result(_FIT_STDOUT)]
         with patch("subprocess.run", side_effect=results) as run:
             _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str(_PHYSICAL_MIB - _CPU_BUDGET_MIB + 3)
 
     def test_split_gguf_parts_are_summed(self, tmp_path):
@@ -448,7 +454,7 @@ class TestLlamaServerPreflightCpuBudget:
         results = [_fit_result("Host 2 100 10\n"), _fit_result(_FIT_STDOUT)]
         with patch("subprocess.run", side_effect=results) as run:
             _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str(_PHYSICAL_MIB - _CPU_BUDGET_MIB + 5)
 
     def test_estimate_call_reuses_the_fit_arguments(self, tmp_path):
@@ -478,16 +484,8 @@ class TestLlamaServerPreflightCpuBudget:
             pytest.raises(ModelNotSizedError, match="where 0 MiB of RAM"),
         ):
             _recommend(LlamaServerPreflight(), cfg, hw)
-        args = run.call_args[0][0]
+        args = _fit_call(run)
         assert args[args.index("-fitt") + 1] == str(_PHYSICAL_MIB)
-
-    def test_unprobed_ram_uses_flat_margin(self, tmp_path):
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)))
-        with patch("subprocess.run", return_value=_fit_result(_FIT_STDOUT)) as run:
-            _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        args = run.call_args[0][0]
-        assert run.call_count == 1
-        assert args[args.index("-fitt") + 1] == "1024"
 
     def test_a_gpu_deploy_fits_its_gpu_not_the_ram_budget(self, tmp_path):
         cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1)
@@ -545,24 +543,10 @@ class TestLlamaServerPreflightCpuBudget:
         with patch("subprocess.run", side_effect=[_ESTIMATE, _CANNOT_FIT]), pytest.raises(ModelNotSizedError):
             _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
 
-    def test_all_three_fields_set_and_unprobed_ram_skips_the_subprocess(self, tmp_path):
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), llama_server_kwargs=_ALL_PINNED)
-        with patch("subprocess.run") as run:
-            rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        run.assert_not_called()
-        assert rec == {}
-
     def test_a_failed_fit_on_a_gpu_deploy_keeps_the_defaults(self, tmp_path):
         cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1)
         with patch("subprocess.run", return_value=_CANNOT_FIT) as run:
             rec = _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
-        assert run.call_count == 1
-        assert rec == {}
-
-    def test_a_failed_fit_with_unprobed_ram_keeps_the_defaults(self, tmp_path):
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)))
-        with patch("subprocess.run", return_value=_CANNOT_FIT) as run:
-            rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
         assert run.call_count == 1
         assert rec == {}
 
@@ -599,8 +583,8 @@ class TestLlamaServerPreflightThreads:
         cfg = _make_config(
             resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=4, llama_server_kwargs={"parallel": 4}
         )
-        with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl -1\n")):
-            rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
+        with patch("subprocess.run", side_effect=[_ESTIMATE, _fit_result("-c 4096 -ngl -1\n")]):
+            rec = _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
         assert rec["threads"] == 4
 
 
@@ -700,12 +684,6 @@ class TestLlamaServerPreflightGpuRam:
         rec, _ = self._recommend(cfg, [_fit_result("-c 4096 -ngl 20\n"), estimate])
         assert rec == {"n_ctx": 4096, "n_gpu_layers": 20}
         assert "the part left in RAM is not checked" in caplog.text
-
-    def test_unreadable_ram_runs_no_estimate(self, tmp_path):
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1)
-        rec, run = self._recommend(cfg, [_fit_result("-c 4096 -ngl 20\n")], HardwareProfile())
-        assert run.call_count == 1
-        assert rec == {"n_ctx": 4096, "n_gpu_layers": 20}
 
     def _igpu(self, *, shared_memory: bool) -> HardwareProfile:
         gpu = GPUInfo(0, 30 * 1024**3, "igpu", total_bytes=56 * 1024**3, shared_memory=shared_memory)

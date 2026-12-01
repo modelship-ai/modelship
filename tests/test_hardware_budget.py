@@ -79,6 +79,10 @@ class TestMemoryBudget:
         hw = HardwareProfile(ram_bytes=100 * _GIB, available_ram_bytes=5 * _GIB)
         assert memory_budget(_config(0), hw).ram_bytes == 0
 
+    def test_a_container_at_its_memory_limit_has_no_budget_not_its_whole_limit(self):
+        hw = HardwareProfile(ram_bytes=16 * _GIB, available_ram_bytes=0)
+        assert memory_budget(_config(0), hw).ram_bytes == 0
+
     def test_a_shared_memory_gpu_starts_from_its_free_figure(self):
         # The probe already took the RAM reserve off a shared-memory GPU's free figure.
         gpu = _gpu(60, total_gib=128, engine_free_bytes=70 * _GIB, shared_memory=True)
@@ -90,11 +94,6 @@ class TestMemoryBudget:
         budget = memory_budget(_config(num_gpus), HardwareProfile())
         assert budget.gpus == () and budget.ram_bytes is None
         assert "no GPU figures" in caplog.text
-
-    def test_unreadable_ram_is_an_empty_budget(self, caplog):
-        budget = memory_budget(_config(0), HardwareProfile())
-        assert budget.ram_bytes is None
-        assert "free RAM unreadable" in caplog.text
 
 
 class TestLlamaFitMargin:
@@ -125,9 +124,8 @@ class TestLlamaFitMargin:
         hw = HardwareProfile(ram_bytes=64 * _GIB, available_ram_bytes=40 * _GIB)
         assert llama_fit_margin_mib(memory_budget(_config(0), hw)) == LLAMA_FIT_MARGIN_MIB
 
-    @pytest.mark.parametrize("num_gpus", [0, 1])
-    def test_an_empty_budget_passes_no_margin(self, num_gpus):
-        assert llama_fit_margin_mib(memory_budget(_config(num_gpus), HardwareProfile())) is None
+    def test_no_gpu_figures_pass_no_margin(self):
+        assert llama_fit_margin_mib(memory_budget(_config(1), HardwareProfile())) is None
 
 
 class TestVllmGpuMemoryUtilization:
@@ -159,8 +157,8 @@ class TestVllmGpuMemoryUtilization:
         cfg = _config(2, vllm_engine_kwargs={"tensor_parallel_size": tp, "pipeline_parallel_size": pp})
         assert vllm_gpu_memory_utilization(cfg, memory_budget(cfg, _hw(_gpu(2)))) == 0.9
 
-    @pytest.mark.parametrize(("num_gpus", "expected"), [(0.5, 0.5), (1, 0.9), (0, 0.4)])
-    def test_an_empty_budget_keeps_todays_values(self, num_gpus, expected):
+    @pytest.mark.parametrize(("num_gpus", "expected"), [(0.5, 0.5), (1, 0.9)])
+    def test_no_gpu_figures_keep_the_share_or_vllms_default(self, num_gpus, expected):
         cfg = _config(num_gpus)
         assert vllm_gpu_memory_utilization(cfg, memory_budget(cfg, HardwareProfile())) == expected
 

@@ -33,11 +33,6 @@ class HardwareProfile:
     ram_bytes: int = 0
     available_ram_bytes: int = 0
 
-    @property
-    def sizing_ram_bytes(self) -> int:
-        """Free RAM when the probe read it, else total."""
-        return self.available_ram_bytes or self.ram_bytes
-
 
 @dataclass(frozen=True)
 class GpuCount:

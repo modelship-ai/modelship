@@ -186,9 +186,8 @@ class VllmPreflight:
         # vLLM's CPU worker multiplies gpu_memory_utilization by a total that
         # is clamped to the cgroup limit; hw.ram_bytes is the same quantity.
         denom_ram = hw.ram_bytes
-        if denom_ram <= 0 or budget.ram_bytes is None:
-            logger.info("preflight '%s': skipping — system RAM not discoverable", config.name)
-            return {}
+        if budget.ram_bytes is None:
+            raise ValueError("a CPU deploy's budget has no RAM figure")
 
         # Hybrid/SSM state accounting is device-agnostic; the CPU worker draws
         # mamba state from the same gmu*RAM pool, only the pool source differs.

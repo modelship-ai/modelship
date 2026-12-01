@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import os
 
+import psutil
+
 from modelship.logging import get_logger
 
 logger = get_logger("hardware")
@@ -40,15 +42,8 @@ def detect_ram_bytes() -> int:
 
     psutil reads /proc/meminfo, which the kernel does not namespace per container,
     so under a cap it reports the host's RAM. The real ceiling is in the cgroup
-    pseudo-files; take the tighter of the two. 0 when neither is readable."""
-    host_total = 0
-    try:
-        import psutil
-
-        host_total = int(psutil.virtual_memory().total)
-    except Exception:
-        logger.debug("preflight: psutil total-RAM probe failed", exc_info=True)
-    return _tighter_ram(host_total, _cgroup_memory_limit_bytes(), what="memory limit")
+    pseudo-files; take the tighter of the two."""
+    return _tighter_ram(int(psutil.virtual_memory().total), _cgroup_memory_limit_bytes(), what="memory limit")
 
 
 def detect_available_ram_bytes() -> int:
@@ -57,24 +52,15 @@ def detect_available_ram_bytes() -> int:
     Same host-vs-cgroup reconciliation as `detect_ram_bytes`, on headroom rather
     than the ceiling. `psutil.virtual_memory().available` counts reclaimable page
     cache as free but is not cgroup-namespaced, so under a cap it overestimates."""
-    host_available = 0
-    try:
-        import psutil
-
-        host_available = int(psutil.virtual_memory().available)
-    except Exception:
-        logger.debug("preflight: psutil available-RAM probe failed", exc_info=True)
-    return _tighter_ram(host_available, _cgroup_memory_available_bytes(), what="memory headroom")
+    return _tighter_ram(
+        int(psutil.virtual_memory().available), _cgroup_memory_available_bytes(), what="memory headroom"
+    )
 
 
 def _tighter_ram(host_bytes: int, cgroup_bytes: int | None, *, what: str) -> int:
-    """Take the tighter of a host psutil reading and the cgroup's, falling back to
-    whichever is readable, 0 if neither is."""
+    """The tighter of the host's psutil reading and the cgroup's; the host's when the cgroup sets no limit."""
     if cgroup_bytes is None:  # uncapped or unreadable cgroup
         return host_bytes
-    if host_bytes <= 0:
-        logger.debug("preflight: psutil unavailable; using cgroup %s %.2f GiB", what, cgroup_bytes / 1024**3)
-        return cgroup_bytes
     if cgroup_bytes < host_bytes:
         logger.debug(
             "preflight: cgroup %s %.2f GiB binds (host reports %.2f GiB)",
@@ -181,21 +167,12 @@ def _cgroup_reclaimable_cache_bytes(stat_paths: tuple[str, ...]) -> int | None:
     return None
 
 
-def shared_gpu_free_bytes() -> int | None:
+def shared_gpu_free_bytes() -> int:
     """Reads /proc/meminfo, not the cgroup, because GPU allocations don't count against a container's memory limit."""
-    try:
-        import psutil
-
-        mem = psutil.virtual_memory()
-    except Exception:
-        logger.debug("preflight: psutil available-RAM probe failed", exc_info=True)
-        return None
+    mem = psutil.virtual_memory()
     return max(0, int(mem.available) - ram_reserve_bytes(int(mem.total)))
 
 
 def physical_ram_mib() -> int:
-    """All physical RAM in MiB, the figure llama.cpp's CPU device reports as free; 0 when unreadable."""
-    try:
-        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 1024**2
-    except (ValueError, OSError):
-        return 0
+    """All physical RAM in MiB, the figure llama.cpp's CPU device reports as free."""
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 1024**2

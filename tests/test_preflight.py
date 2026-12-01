@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from modelship.hardware import GPUInfo, HardwareProfile
 from modelship.hardware.budget import memory_budget
-from modelship.hardware.limits import default_gpu_memory_utilization, resolve_gpu_memory_utilization
+from modelship.hardware.limits import VLLM_DEFAULT_GPU_MEMORY_UTILIZATION, resolve_gpu_memory_utilization
 from modelship.infer.infer_config import (
     ModelLoader,
     ModelshipModelConfig,
@@ -203,7 +203,7 @@ class TestVllmPreflight:
         (see test_context_recommendation_ignores_hardware)."""
         cases = (
             ("mla/40GiB", _MLA_CFG, 1, HardwareProfile(gpus=[GPUInfo(0, 40 * 1024**3, "test")])),
-            ("dense/cpu", _DENSE_CFG, 0, HardwareProfile(ram_bytes=64 * 1024**3)),
+            ("dense/cpu", _DENSE_CFG, 0, HardwareProfile(ram_bytes=64 * 1024**3, available_ram_bytes=64 * 1024**3)),
         )
         for label, config_json, num_gpus, hw in cases:
             case_dir = tmp_path / label.replace("/", "-")
@@ -229,7 +229,7 @@ class TestVllmPreflight:
         recs = {}
         for label, num_gpus, hw in (
             ("gpu", 1, HardwareProfile(gpus=[GPUInfo(0, 40 * 1024**3, "test")])),
-            ("cpu", 0, HardwareProfile(ram_bytes=64 * 1024**3)),
+            ("cpu", 0, HardwareProfile(ram_bytes=64 * 1024**3, available_ram_bytes=64 * 1024**3)),
         ):
             case_dir = tmp_path / label
             case_dir.mkdir()
@@ -363,13 +363,6 @@ class TestVllmPreflightCpu:
         hw = HardwareProfile(ram_bytes=32 * 1024**3, available_ram_bytes=32 * 1024**3)
         assert _recommend(VllmPreflight(), cfg, hw) == {}
 
-    def test_undiscoverable_host_ram_returns_empty(self, tmp_path):
-        # ram_bytes is the gmu denominator; an unreadable 0 must not divide.
-        snapshot = _write_model_snapshot(tmp_path, config_json=self._SMALL_MODEL_CFG, weight_bytes=1 * 1024**3)
-        cfg = _make_config(resolved_path=str(snapshot), num_gpus=0)
-        hw = HardwareProfile(ram_bytes=0, available_ram_bytes=256 * 1024**3)
-        assert _recommend(VllmPreflight(), cfg, hw) == {}
-
     def test_explicit_gpu_memory_utilization_rejected_on_cpu_deploy(self, tmp_path):
         snapshot = _write_model_snapshot(tmp_path, config_json=self._SMALL_MODEL_CFG, weight_bytes=1 * 1024**3)
         with pytest.raises(ValidationError, match="cannot be set"):
@@ -481,13 +474,7 @@ class TestVllmPreflightCpu:
 
 class TestDefaultGpuMemoryUtilization:
     """gpu_memory_utilization is derived, never a config field: preflight's recommendation, else the budget's
-    value, else 0.9 GPU / 0.4 CPU."""
-
-    def test_gpu_deploy_default(self):
-        assert default_gpu_memory_utilization(_make_config(num_gpus=1)) == 0.9
-
-    def test_cpu_deploy_default(self):
-        assert default_gpu_memory_utilization(_make_config(num_gpus=0)) == 0.4
+    value."""
 
     def test_explicit_gmu_on_cpu_deploy_rejected(self):
         with pytest.raises(ValidationError, match="cannot be set"):
@@ -751,7 +738,7 @@ class TestMlaKvCache:
         hw = HardwareProfile(gpus=[GPUInfo(0, 16 * 1024**3, "test")])
         rec = _recommend(VllmPreflight(), _make_config(resolved_path=str(snapshot)), hw)
         assert "gpu_memory_utilization" in rec
-        assert rec["gpu_memory_utilization"] < default_gpu_memory_utilization(_make_config())
+        assert rec["gpu_memory_utilization"] < VLLM_DEFAULT_GPU_MEMORY_UTILIZATION
 
     def test_recommend_reclaims_gpu_memory_utilization_at_higher_tp(self, tmp_path):
         snapshot = _write_model_snapshot(tmp_path, config_json=_MLA_CFG, weight_bytes=5 * 1024**3)
