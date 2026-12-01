@@ -21,10 +21,6 @@ logger = get_logger("preflight.llama_cpp")
 # convention.
 _NCTX_ALIGNMENT = 256
 
-# A fit below this n_ctx per slot is not used. Doubles as fit-params' own
-# `-fitc` floor, so it never solves below what we'd accept.
-_MIN_NCTX = 512
-
 _FIT_TIMEOUT_S = 30
 
 # The flags of `llama fit-params`' one stdout line, e.g. `-c N -ngl M -ts a,b -ot "pattern=CPU,..."`.
@@ -68,7 +64,7 @@ class LlamaServerPreflight:
 
         server_config = config.llama_server_config or LlamaServerConfig()
         fields_set = server_config.model_fields_set
-        pinned_ctx = "n_ctx" in fields_set
+        pinned_ctx = server_config.n_ctx is not None
         pinned_ngl = "n_gpu_layers" in fields_set
         pinned_ts = "tensor_split" in fields_set
 
@@ -97,7 +93,7 @@ class LlamaServerPreflight:
         ]
         base_args += device_args(config.num_gpus)
         args = list(base_args)
-        if pinned_ctx:
+        if server_config.n_ctx is not None:
             args += ["-c", str(server_config.n_ctx * server_config.parallel)]
         if pinned_ngl:
             args += ["-ngl", str(server_config.n_gpu_layers)]
@@ -115,9 +111,7 @@ class LlamaServerPreflight:
                     margin_mib = llama_fit_margin_mib(budget) or LLAMA_FIT_MARGIN_MIB
                 else:
                     margin_mib = _cpu_fit_margin_mib(config, args, model_path, budget_mib)
-                rec = _run_fit(
-                    config, [*args, "-fitc", str(_MIN_NCTX), "-fitt", str(margin_mib)], server_config.parallel
-                )
+                rec = _run_fit(config, [*args, "-fitt", str(margin_mib)], server_config.parallel)
             except _FitError as e:
                 if budget_mib is None:
                     logger.warning("preflight '%s': %s", config.name, e)
@@ -174,7 +168,9 @@ def _estimate_mib(args: list[str]) -> dict[str, tuple[int, int, int]]:
 
 def _launch_flags(server_config: LlamaServerConfig, num_gpus: float) -> list[str]:
     """The sizing flags llama_server_infer launches a GPU deploy with."""
-    flags = ["-c", str(server_config.n_ctx * server_config.parallel), "-ngl", str(server_config.n_gpu_layers)]
+    flags = ["-ngl", str(server_config.n_gpu_layers)]
+    if server_config.n_ctx is not None:
+        flags += ["-c", str(server_config.n_ctx * server_config.parallel)]
     if server_config.tensor_split:
         flags += ["-ts", ",".join(str(v) for v in server_config.tensor_split)]
     if server_config.override_tensor and num_gpus > 0:
@@ -261,11 +257,12 @@ def _run_fit(config: ModelshipModelConfig, args: list[str], parallel: int) -> di
     except ValueError:
         raise _FitError(f"could not parse fit-params output: {line!r}") from None
 
-    per_slot = (ctx_total // parallel // _NCTX_ALIGNMENT) * _NCTX_ALIGNMENT
-    if per_slot < _MIN_NCTX:
-        raise _FitError(
-            f"fit-params context {ctx_total} across parallel={parallel} yields n_ctx={per_slot} (< {_MIN_NCTX})"
-        )
+    per_slot = ctx_total // parallel
+    # A context smaller than one alignment step was pinned that small and stays as it is.
+    if per_slot >= _NCTX_ALIGNMENT:
+        per_slot = per_slot // _NCTX_ALIGNMENT * _NCTX_ALIGNMENT
+    if per_slot < 1:
+        raise _FitError(f"fit-params context {ctx_total} across parallel={parallel} yields no context per slot")
     rec: dict[str, Any] = {"n_ctx": per_slot}
     if ngl >= 0:
         rec["n_gpu_layers"] = ngl

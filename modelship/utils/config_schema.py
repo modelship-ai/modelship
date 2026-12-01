@@ -134,15 +134,16 @@ class LlamaServerConfig(_StrictModel):
     """Tunables for the ``llama_server`` loader, which drives a `llama-server`
     subprocess over its native OpenAI-compatible HTTP API."""
 
-    n_ctx: int = Field(default=2048, ge=1)
+    # Per slot. Unset, preflight sizes it, else llama-server's own fit does.
+    n_ctx: int | None = Field(default=None, ge=1)
     n_batch: int = 512
     # Preflight recommends a concrete count, so this default rarely launches; any
     # negative value means llama-server's own auto-fit to free device memory.
     n_gpu_layers: int = -1
     # Preflight recommends num_cpus here when the deploy reserves whole CPUs.
     threads: int | None = None
-    # The process is launched with `n_ctx * parallel`: llama-server splits its
-    # total context across slots.
+    # A set n_ctx launches the process with `n_ctx * parallel`: llama-server
+    # splits its total context across slots.
     parallel: int = Field(default=1, ge=1)
     chat_template: str | None = None
     mmproj: str | None = None

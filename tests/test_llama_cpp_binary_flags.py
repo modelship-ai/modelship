@@ -67,7 +67,6 @@ _FIT_PARAMS_FLAGS = [
     "-fa",
     "-ctk",
     "-ctv",
-    "-fitc",
     "-fitt",
     "-fitp",
     "--device",

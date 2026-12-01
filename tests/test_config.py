@@ -25,7 +25,7 @@ from modelship.utils.config_schema import parse_deployment_name
 class TestLlamaServerConfig:
     def test_defaults(self):
         config = LlamaServerConfig()
-        assert config.n_ctx == 2048
+        assert config.n_ctx is None
         assert config.n_batch == 512
         assert config.n_gpu_layers == -1
         assert config.threads is None

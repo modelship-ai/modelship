@@ -15,7 +15,7 @@ import tempfile
 import textwrap
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -140,6 +140,56 @@ class TestFitMargin:
         with patch.object(llama_server_infer, "discover_hardware", return_value=HardwareProfile()):
             infer = LlamaServerInfer(_make_config(num_gpus=1))
         assert infer._fit_margin_mib is None
+
+
+class TestContext:
+    """A set n_ctx launches `-c n_ctx * parallel`; unset, llama-server fits the context itself."""
+
+    def test_unset_passes_no_context(self):
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(), None)
+        assert "-c" not in args
+        assert "-fitc" not in args
+
+    def test_set_passes_the_total_across_slots(self):
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(n_ctx=4096, parallel=2), None)
+        assert args[args.index("-c") + 1] == "8192"
+        assert "-fitc" not in args
+
+    @pytest.mark.asyncio
+    async def test_the_deployed_context_is_read_from_props(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_executable(tmp_path, _FAKE_HEALTHY_SERVER))
+        infer = LlamaServerInfer(_make_config())
+        assert infer._slot_ctx is None
+        await infer.start()
+        try:
+            assert infer._slot_ctx == 2048
+        finally:
+            infer.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("slot_ctx", "n_ctx", "budget"), [(8192, None, 8092), (None, 4096, 3996)])
+    async def test_truncation_budget_is_the_slots_context(self, monkeypatch, slot_ctx, n_ctx, budget):
+        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+        kwargs = {} if n_ctx is None else {"n_ctx": n_ctx}
+        infer = _infer_with_client(lambda request: httpx.Response(500), **kwargs)
+        if slot_ctx is not None:
+            infer._slot_ctx = slot_ctx
+        truncate = AsyncMock(side_effect=lambda messages, budget, count: messages)
+        with patch.object(llama_server_infer, "truncate_messages_to_fit", truncate):
+            await infer._prepare_responses(
+                _responses_request(truncation="auto", max_output_tokens=100), RawRequestProxy(None, {})
+            )
+        assert truncate.call_args.args[1] == budget
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_context_skips_truncation(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+        infer = _infer_with_client(lambda request: httpx.Response(500))
+        truncate = AsyncMock()
+        with patch.object(llama_server_infer, "truncate_messages_to_fit", truncate):
+            await infer._prepare_responses(_responses_request(truncation="auto"), RawRequestProxy(None, {}))
+        truncate.assert_not_called()
 
 
 class TestSubprocessLifecycle:
