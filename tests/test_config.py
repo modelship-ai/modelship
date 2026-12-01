@@ -25,7 +25,7 @@ from modelship.utils.config_schema import parse_deployment_name
 class TestLlamaServerConfig:
     def test_defaults(self):
         config = LlamaServerConfig()
-        assert config.n_ctx == 2048
+        assert config.n_ctx is None
         assert config.n_batch == 512
         assert config.n_gpu_layers == -1
         assert config.threads is None
@@ -798,7 +798,7 @@ class TestReplicasShareAContextLength:
     def test_vllm_with_max_model_len_accepted(self):
         assert self._model(num_replicas=2, vllm_engine_kwargs={"max_model_len": 8192}).num_replicas == 2
 
-    @pytest.mark.parametrize("llama_server_config", [None, {}, {"parallel": 2}])
+    @pytest.mark.parametrize("llama_server_config", [None, {}, {"parallel": 2}, {"n_ctx": None}])
     def test_llama_server_without_n_ctx_rejected(self, llama_server_config):
         with pytest.raises(ValidationError, match=r"needs llama_server_config\.n_ctx set"):
             self._model(loader=ModelLoader.llama_server, num_replicas=2, llama_server_config=llama_server_config)

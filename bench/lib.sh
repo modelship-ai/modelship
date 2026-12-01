@@ -366,6 +366,9 @@ if loader == "llama_server":
 
     m_norm = normalize_llama_args(m_args)
     b_norm = normalize_llama_args(b_args)
+    # Launched without -c, modelship's context is llama-server's own fit, which the baseline pins with -c.
+    if "-c" not in m_args:
+        b_norm = [item for item in b_norm if item[0] != "-c"]
 
     with open(root / "launch-parity.txt", "w") as f:
         f.write(f"Modelship normalized: {m_norm}\n")
@@ -542,6 +545,9 @@ pin_baseline_engine_args() {
         args_line=$(grep -o "llama-server launch args for .*" "$log" | tail -1)
         [[ -n "$args_line" ]] || { echo "  warn: no llama-server launch args in the modelship log" >&2; return 0; }
         ctx=$(grep -o "'-c', '[0-9-]*'" <<< "$args_line" | grep -oE -- '-?[0-9]+' | tail -1)
+        # Launched without -c, llama-server fitted the context itself; the baseline gets what it deployed.
+        [[ -n "$ctx" ]] || ctx=$(sed -n 's/.*deployed context for .*: n_ctx=\([0-9]*\) total_slots=\([0-9]*\).*/\1 \2/p' \
+            "$log" | tail -1 | awk '{ print $1 * $2 }')
         ngl=$(grep -o "'-ngl', '[0-9-]*'" <<< "$args_line" | grep -oE -- '-?[0-9]+' | tail -1)
         # Emitted only for a multi-GPU split.
         ts=$(grep -o "'-ts', '[0-9.,]*'" <<< "$args_line" | grep -oE -- '[0-9.,]+' | tail -1) || true

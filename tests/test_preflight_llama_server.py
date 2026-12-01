@@ -77,8 +77,8 @@ def _write_fake_binary(tmp_path: Path) -> str:
 
 
 def _fit_call(run) -> list[str]:
-    """The fit-params call that solves the fit; the memory-estimate calls carry no `-fitc`."""
-    return next(call[0][0] for call in run.call_args_list if "-fitc" in call[0][0])
+    """The fit-params call that solves the fit; the memory-estimate calls carry `-fitp`."""
+    return next(call[0][0] for call in run.call_args_list if "-fitp" not in call[0][0])
 
 
 def _fit_result(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess:
@@ -121,7 +121,7 @@ class TestLlamaServerPreflightDeclines:
         )
         with patch("subprocess.run", return_value=_ESTIMATE) as run:
             rec = _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
-        assert all("-fitc" not in call[0][0] for call in run.call_args_list)
+        assert all("-fitp" in call[0][0] for call in run.call_args_list)
         assert rec == {}
 
 
@@ -190,14 +190,33 @@ class TestLlamaServerPreflightParsing:
             rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
         assert rec["n_ctx"] == 4096
 
-    def test_per_slot_below_minimum_declines(self, tmp_path, monkeypatch):
+    def test_no_context_per_slot_declines(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
         cfg = _make_config(
             resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1, llama_server_kwargs={"parallel": 64}
         )
-        with patch("subprocess.run", return_value=_fit_result("-c 16384 -ngl 33\n")):
+        with patch("subprocess.run", return_value=_fit_result("-c 32 -ngl 33\n")):
             rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
         assert rec == {}
+
+    def test_a_small_pinned_context_is_kept(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
+        cfg = _make_config(
+            resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1, llama_server_kwargs={"n_ctx": 200}
+        )
+        with patch("subprocess.run", return_value=_fit_result("-c 200 -ngl 33\n")) as run:
+            rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
+        assert _fit_call(run)[_fit_call(run).index("-c") + 1] == "200"
+        assert rec["n_ctx"] == 200
+
+    def test_the_fit_sends_no_context_floor(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
+        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1)
+        with patch("subprocess.run", return_value=_fit_result("-c 4096 -ngl 33\n")) as run:
+            _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
+        args = _fit_call(run)
+        assert "-fitc" not in args
+        assert "-c" not in args
 
     def test_nonzero_exit_returns_empty(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
@@ -529,9 +548,9 @@ class TestLlamaServerPreflightCpuBudget:
         [
             (1, subprocess.TimeoutExpired(cmd=["llama"], timeout=30)),
             (1, _fit_result("not the expected format\n")),
-            (64, _fit_result("-c 16384 -ngl -1\n")),
+            (64, _fit_result("-c 32 -ngl -1\n")),
         ],
-        ids=["timeout", "unparseable", "below the per-slot minimum"],
+        ids=["timeout", "unparseable", "no context per slot"],
     )
     def test_a_fit_without_a_usable_context_fails_the_load(self, tmp_path, parallel, fit):
         cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), llama_server_kwargs={"parallel": parallel})

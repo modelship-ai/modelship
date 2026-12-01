@@ -76,14 +76,14 @@ def main() -> int:
 
     # Preflight reads free RAM/VRAM, which moves between the two phases. The
     # harness pins what the modelship arm launched with.
-    n_ctx_total = int(_pinned("N_CTX_TOTAL", k.n_ctx * k.parallel))
+    n_ctx_total = _pinned("N_CTX_TOTAL", k.n_ctx * k.parallel if k.n_ctx is not None else None)
     n_gpu_layers = int(_pinned("N_GPU_LAYERS", k.n_gpu_layers))
     tensor_split = _pinned("TENSOR_SPLIT", ",".join(str(v) for v in k.tensor_split) if k.tensor_split else "")
     override_tensor = _pinned("OVERRIDE_TENSOR", ",".join(k.override_tensor) if k.override_tensor else "")
     fit_margin = _pinned("FIT_MARGIN_MIB", str(llama_fit_margin_mib(budget) or ""))
     k = k.model_copy(
         update={
-            "n_ctx": n_ctx_total // k.parallel,
+            "n_ctx": int(n_ctx_total) // k.parallel if n_ctx_total else None,
             "n_gpu_layers": n_gpu_layers,
             "tensor_split": [float(v) for v in tensor_split.split(",")] if tensor_split else None,
             "override_tensor": override_tensor.split(",") if override_tensor else None,

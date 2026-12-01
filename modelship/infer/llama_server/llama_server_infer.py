@@ -72,8 +72,6 @@ def serve_args(
     args = [
         "-m",
         model_path,
-        "-c",
-        str(config.n_ctx * config.parallel),
         "-b",
         str(config.n_batch),
         "-ub",
@@ -93,6 +91,9 @@ def serve_args(
         "--cache-ram",
         str(config.cache_ram_mib),
     ]
+    # Unset, llama-server fits each slot's context itself.
+    if config.n_ctx is not None:
+        args += ["-c", str(config.n_ctx * config.parallel)]
     args += device_args(model_config.num_gpus)
     if fit_margin_mib is not None:
         args += ["-fitt", str(fit_margin_mib)]
@@ -156,6 +157,8 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         self._server: ServerProcess | None = None
         self._socket: str | None = None
         self._client: httpx.AsyncClient | None = None
+        # Each slot's context as llama-server reports it in /props, the configured n_ctx until then.
+        self._slot_ctx: int | None = self.config.n_ctx
 
     def shutdown(self) -> None:
         if self._server is not None:
@@ -230,9 +233,9 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         ) as probe:
             await self._server.wait_healthy(probe, "/health", _STARTUP_TIMEOUT_S)
             logger.info("llama-server healthy for '%s' on %s", self.model_config.name, self._socket)
-            await self._log_deployed_context(probe)
+            await self._read_deployed_context(probe)
 
-    async def _log_deployed_context(self, probe: httpx.AsyncClient) -> None:
+    async def _read_deployed_context(self, probe: httpx.AsyncClient) -> None:
         try:
             resp = await probe.get("/props", timeout=5.0)
             resp.raise_for_status()
@@ -244,7 +247,9 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
                 n_ctx,
                 props.get("total_slots"),
             )
-        except (httpx.HTTPError, ValueError):
+            if isinstance(n_ctx, int) and n_ctx > 0:
+                self._slot_ctx = n_ctx
+        except (httpx.HTTPError, ValueError, AttributeError):
             logger.warning("could not read deployed context from /props for '%s'", self.model_config.name)
 
     async def warmup(self) -> None:
@@ -415,11 +420,14 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
                 counted.raise_for_status()
                 return len(counted.json()["tokens"])
 
-            budget = self.config.n_ctx - (request.max_output_tokens or 0)
-            try:
-                messages = await truncate_messages_to_fit(messages, budget, _count_tokens)
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
-                logger.warning("responses request %s: truncation skipped (%s)", request_id, e)
+            if self._slot_ctx is None:
+                logger.warning("responses request %s: truncation skipped (context size unknown)", request_id)
+            else:
+                budget = self._slot_ctx - (request.max_output_tokens or 0)
+                try:
+                    messages = await truncate_messages_to_fit(messages, budget, _count_tokens)
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+                    logger.warning("responses request %s: truncation skipped (%s)", request_id, e)
 
         chat_request.stream = bool(request.stream)
         return _build_payload(
