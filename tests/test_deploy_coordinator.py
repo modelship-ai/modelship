@@ -111,10 +111,32 @@ def _snapshot(states: dict) -> ServeSnapshot:
         deployments.setdefault((app, deployment), []).append(ListedReplica(replica, state, "n1"))
     return ServeSnapshot(
         [
-            ListedDeployment(app, deployment, "RUNNING", "UPDATING", len(replicas), len(replicas), replicas, [])
+            ListedDeployment(app, deployment, "RUNNING", "UPDATING", len(replicas), replicas, [])
             for (app, deployment), replicas in deployments.items()
         ]
     )
+
+
+@pytest.mark.asyncio
+class TestReplicaReports:
+    async def test_a_replica_that_finished_loading_frees_its_nodes_lease(self):
+        coord = await _loaded()
+        await coord.acquire("node", _holder("r1"))
+        await coord.replica_initialised("g.a-1", "r1")
+        assert coord._store.get("deploy-leases/node") is None
+        assert await coord.acquire("node", _holder("r2")) is None
+        assert coord._deaths._reported["r1"].initialised
+
+    async def test_another_replica_finishing_frees_nothing(self):
+        coord = await _loaded()
+        await coord.acquire("node", _holder("r1"))
+        await coord.replica_initialised("g.a-1", "r2")
+        assert await coord.acquire("node", _holder("r3")) == "held by a/r1"
+
+    async def test_a_stopping_replica_is_noted(self):
+        coord = _fresh()
+        coord.replica_stopping("g.a-1", "r1")
+        assert coord._deaths._reported["r1"].stopping
 
 
 @pytest.mark.asyncio
@@ -217,7 +239,7 @@ class TestReplicaDeathReports:
 class TestLoadFailures:
     @pytest.mark.parametrize(("fatal", "label"), [(True, "true"), (False, "false")])
     async def test_counted_for_its_gateway_model_and_loader(self, metrics, fatal, label):
-        _fresh().report_load_failure(_app_name(_raw("qwen")), "llama_server", "boom", fatal)
+        _fresh().report_load_failure(_app_name(_raw("qwen")), "llama_server", "boom", fatal, "r1")
         metrics.load_failures.inc.assert_called_once_with(
             tags={"gateway": "g", "model": "qwen", "loader": "llama_server", "fatal": label}
         )
@@ -226,14 +248,14 @@ class TestLoadFailures:
         coord = _fresh()
         app = _app_name(_raw("qwen"))
         coord.report_load_failure(app, "llama_server", "could not be sized", True, "r1", True)
-        assert coord._deaths._apps[app].refused == {"r1"}
+        assert coord._deaths._reported["r1"].refused
 
     async def test_only_a_fatal_reason_is_kept_for_the_worker(self, metrics):
         coord = _fresh()
         app = _app_name(_raw("qwen"))
-        coord.report_load_failure(app, "llama_server", "network blip", False)
+        coord.report_load_failure(app, "llama_server", "network blip", False, "r1")
         assert coord.pop_fatal_error(app) is None
-        coord.report_load_failure(app, "llama_server", "bad weights", True)
+        coord.report_load_failure(app, "llama_server", "bad weights", True, "r2")
         assert coord.pop_fatal_error(app) == "bad weights"
 
 

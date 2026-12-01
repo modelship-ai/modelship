@@ -1,23 +1,27 @@
 """Counts each model's and pipeline's replicas that die before running, and decides which apps to stop.
 
-Used by the deploy coordinator. A replica counts once, whether its backend death is reported or its death is seen
-in Serve's list. Serve gives up on a deployment by itself only until one of its replicas has run; after that it
-restarts a replica that dies in its constructor forever, so the deploy coordinator stops an app no request owns
-once `DEATHS_PER_REPLICA` times its replica ceiling of its replicas died.
+Used by the deploy coordinator. Serve gives up on a deployment by itself only until one of its replicas has run;
+after that it restarts a replica that dies in its constructor forever, so the deploy coordinator stops an app no
+request owns once `DEATHS_PER_REPLICA` times its replica ceiling of its replicas died before running.
 
-A death seen in Serve's list is not counted when the replica:
-- was seen running, or was recovered after a Serve controller restart;
-- was stopped at the read its deployment's target dropped (a scale-down);
-- belongs to an app a running deploy request owns;
-- reported a sizing refusal (`ModelNotSizedError`), which is retried until it fits.
+A replica tells the deploy coordinator what happened to it (`replica_reports.py`): that it finished loading, that
+its load failed or was refused, or that Serve is stopping it (Serve calls `__del__` on every replica it stops, even
+one still in `__init__`). A replica Serve lists as dead is judged by what it told:
 
-The count resets once Serve reports the app's deployment HEALTHY: every target replica runs. A replica lost with its node counts: a load that
-takes its node down is the model's fault, and a node lost for another reason adds at most one count per app.
+- finished loading: not a load death;
+- a sizing refusal (`ModelNotSizedError`): not counted, retried until it fits;
+- any other load failure: counted;
+- stopping, and nothing else: Serve stopped it (a scale-down, a delete, a drain): not counted;
+- nothing: it crashed, was killed (e.g. out of memory) or was lost with its node: counted. A load that takes its
+  node down is the model's fault, and a node lost for another reason adds at most one count per app.
+
+A backend death a replica reports counts too, once per replica whichever way it is seen. A death in an app a
+running deploy request owns is not counted, since the request's worker owns it. The count resets once Serve
+reports the app's deployment HEALTHY: every target replica runs.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from enum import Enum
 
 from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot
 from modelship.logging import get_logger
@@ -27,24 +31,23 @@ logger = get_logger("replica_deaths")
 
 DEATHS_PER_REPLICA = 3
 
-_STARTING = "STARTING"
-_STARTED_STATES = frozenset({"RUNNING", "UPDATING", "PENDING_MIGRATION"})
-_RECOVERING = "RECOVERING"
-_STOPPING = "STOPPING"
 _DELETING = "DELETING"
 _DEPLOY_FAILED = "DEPLOY_FAILED"
 _HEALTHY = "HEALTHY"
 _UNREPORTED = "exited without reporting an error (crashed, killed, e.g. out of memory, or lost with its node)"
 
 
-class Lifecycle(Enum):
-    """What this deploy coordinator saw of a live replica."""
+@dataclass
+class _Reported:
+    """What a replica told the deploy coordinator about itself."""
 
-    STARTING = "starting"
-    # its constructor finished
-    STARTED = "started"
-    # seen RECOVERING and never started: its state before a Serve controller restart is unknown
-    RECOVERED = "recovered"
+    initialised: bool = False
+    # the first line of a load failure's reason
+    failure: str | None = None
+    refused: bool = False
+    stopping: bool = False
+    # whether a read listed it dead with nothing reported
+    seen_silent: bool = False
 
 
 @dataclass
@@ -54,10 +57,6 @@ class _AppDeaths:
     counted: set[str] = field(default_factory=set)
     # the last counted death's reason
     reason: str = ""
-    # the last reported load failure, not yet matched to a death
-    pending_reason: str | None = None
-    # replicas that reported a sizing refusal
-    refused: set[str] = field(default_factory=set)
     # whether reaching the limit while a request owns the app was logged
     owned_logged: bool = False
 
@@ -92,11 +91,9 @@ class ReplicaDeaths:
     """Per-app counts of replicas that died before running; see the module docstring."""
 
     def __init__(self):
-        self._lifecycles: dict[str, Lifecycle] = {}
-        # dead replica ids already classified, counted or not
+        self._reported: dict[str, _Reported] = {}
+        # dead replica ids already judged, counted or not
         self._judged: set[str] = set()
-        # (app, deployment) -> target_num_replicas at the last read
-        self._targets: dict[tuple[str, str], int] = {}
         self._apps: dict[str, _AppDeaths] = {}
         # the first read only marks what's already dead as judged
         self._baselined = False
@@ -112,15 +109,18 @@ class ReplicaDeaths:
             if parse_gateway_app_name(listed.app) is None:
                 continue
             listed_ids |= {replica.replica for replica in (*listed.replicas, *listed.dead)}
-            if listed.app_status == _DELETING:
+            if listed.app_status == _DELETING or baseline:
                 # A deleted app's dead replicas never count, should Serve keep its list for a resubmit.
-                self._apps.pop(listed.app, None)
                 self._judged |= {replica.replica for replica in listed.dead}
+            if listed.app_status == _DELETING:
+                self._apps.pop(listed.app, None)
                 continue
             apps.add(listed.app)
             deaths = self._apps.setdefault(listed.app, _AppDeaths())
             deaths.limit = _limit(listed.ceiling)
-            self._observe_deployment(listed, deaths, baseline, in_flight)
+            for replica in listed.dead:
+                if replica.replica not in self._judged:
+                    self._judge(listed.app, replica, deaths, in_flight)
             if not _healthy(listed):
                 unhealthy.add(listed.app)
         stops = []
@@ -134,6 +134,19 @@ class ReplicaDeaths:
         self._prune(listed_ids, apps)
         return stops
 
+    def note_initialised(self, replica: str) -> None:
+        self._reported.setdefault(replica, _Reported()).initialised = True
+
+    def note_stopping(self, replica: str) -> None:
+        self._reported.setdefault(replica, _Reported()).stopping = True
+
+    def note_load_failure(self, replica: str, reason: str, refused: bool) -> None:
+        reported = self._reported.setdefault(replica, _Reported())
+        if refused:
+            reported.refused = True
+        else:
+            reported.failure = reason.splitlines()[0] if reason.strip() else _UNREPORTED
+
     def record_reported_death(self, app: str, replica: str, ceiling: int, reason: str) -> tuple[int, int]:
         """Counts *replica*'s reported backend death, in flight too: a request's worker reads the count.
         Returns the app's count and limit."""
@@ -142,16 +155,6 @@ class ReplicaDeaths:
         if replica not in deaths.counted:
             deaths.count(replica, reason)
         return len(deaths.counted), deaths.limit
-
-    def note_load_failure(self, app: str, replica: str | None, reason: str, refused: bool) -> None:
-        """Keeps a replica's reported load failure: a sizing refusal excuses its death, any other gives the
-        app's next counted death its reason."""
-        deaths = self._apps.setdefault(app, _AppDeaths())
-        if refused:
-            if replica is not None:
-                deaths.refused.add(replica)
-            return
-        deaths.pending_reason = reason.splitlines()[0] if reason else _UNREPORTED
 
     def crash_looping(self, apps: list[str]) -> dict[str, str]:
         """Each of *apps* at its death limit, with its last counted death's reason."""
@@ -162,71 +165,31 @@ class ReplicaDeaths:
         }
 
     def forget(self, apps: list[str]) -> None:
-        """Restarts the count of each of *apps*; what was seen of its replicas is kept."""
+        """Restarts the count of each of *apps*."""
         for app in apps:
             if (deaths := self._apps.get(app)) is not None:
                 deaths.reset()
-                deaths.pending_reason = None
 
-    def _observe_deployment(
-        self,
-        listed: ListedDeployment,
-        deaths: _AppDeaths,
-        baseline: bool,
-        in_flight: Callable[[str], bool],
-    ) -> None:
-        key = (listed.app, listed.deployment)
-        previous = self._targets.get(key)
-        scaled_down = previous is not None and listed.target < previous
-        self._targets[key] = listed.target
-        for replica in listed.replicas:
-            lifecycle = self._see(replica)
-            # Serve stops starting replicas first on a scale-down, so a loading one stopped now is not a death.
-            if scaled_down and lifecycle in (Lifecycle.STARTING, None):
-                self._judged.add(replica.replica)
-            # A replica already stopping when this deploy coordinator started has an unknown past.
-            if baseline and replica.state == _STOPPING:
-                self._judged.add(replica.replica)
-        for replica in listed.dead:
-            if replica.replica in self._judged:
-                continue
-            if baseline or scaled_down:
-                self._judged.add(replica.replica)
-                continue
-            self._judged.add(replica.replica)
-            self._judge(listed.app, replica, deaths, in_flight)
-
-    def _see(self, replica: ListedReplica) -> Lifecycle | None:
-        lifecycle = self._lifecycles.get(replica.replica)
-        if replica.state in _STARTED_STATES:
-            lifecycle = Lifecycle.STARTED
-        elif replica.state == _RECOVERING and lifecycle is not Lifecycle.STARTED:
-            lifecycle = Lifecycle.RECOVERED
-        elif replica.state == _STARTING and lifecycle is None:
-            lifecycle = Lifecycle.STARTING
-        if lifecycle is not None:
-            self._lifecycles[replica.replica] = lifecycle
-        return lifecycle
-
-    def _judge(
-        self,
-        app: str,
-        replica: ListedReplica,
-        deaths: _AppDeaths,
-        in_flight: Callable[[str], bool],
-    ) -> None:
-        """Counts *replica*'s death unless one of the module docstring's exclusions applies."""
-        # A STARTED replica finished its constructor, so its death is not a load death.
-        if self._lifecycles.get(replica.replica) not in (None, Lifecycle.STARTING):
+    def _judge(self, app: str, replica: ListedReplica, deaths: _AppDeaths, in_flight: Callable[[str], bool]) -> None:
+        """Counts *replica*'s death unless what it reported says it isn't a load death; see the module docstring."""
+        reported = self._reported.setdefault(replica.replica, _Reported())
+        silent = not (reported.initialised or reported.failure or reported.refused or reported.stopping)
+        if silent and not reported.seen_silent:
+            # Its stopping report is sent from `__del__` without waiting, so it may land after Serve lists it dead;
+            # a silent death is judged at the next read.
+            reported.seen_silent = True
             return
+        self._judged.add(replica.replica)
         # Only a death outside a request is acted on; the request's worker owns its apps.
-        if in_flight(app) or replica.replica in deaths.counted:
+        if reported.initialised or in_flight(app) or replica.replica in deaths.counted:
             return
-        if replica.replica in deaths.refused:
+        if reported.refused:
             logger.debug("%s: replica %s refused to load (could not be sized); not counted", app, replica.replica)
             return
-        reason = deaths.pending_reason or _UNREPORTED
-        deaths.pending_reason = None
+        if reported.failure is None and reported.stopping:
+            logger.debug("%s: replica %s was stopped by Serve while loading; not counted", app, replica.replica)
+            return
+        reason = reported.failure or _UNREPORTED
         deaths.count(replica.replica, reason)
         logger.warning(
             "%s: replica %s died while loading on node %s (%d of %d): %s",
@@ -258,12 +221,9 @@ class ReplicaDeaths:
 
     def _prune(self, listed_ids: set[str], apps: set[str]) -> None:
         """Drops what this snapshot no longer lists."""
-        self._lifecycles = {replica: seen for replica, seen in self._lifecycles.items() if replica in listed_ids}
+        self._reported = {replica: reported for replica, reported in self._reported.items() if replica in listed_ids}
         self._judged &= listed_ids
-        self._targets = {key: target for key, target in self._targets.items() if key[0] in apps}
         self._apps = {app: deaths for app, deaths in self._apps.items() if app in apps}
-        for deaths in self._apps.values():
-            deaths.refused &= listed_ids
 
 
 def _healthy(listed: ListedDeployment) -> bool:

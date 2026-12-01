@@ -8,9 +8,9 @@ or replica can:
   own worker actor (`deploy/worker.py`), and a gateway's version is committed only
   when one succeeds;
 - each gateway's routing version, which the gateway coordinator routes by;
-- one deploy lease per node, granted to a replica and freed once Serve lists it
-  RUNNING or no longer lists it, so loads on one node run one at a time (the
-  replica's side is `deploy_leases.py`);
+- one deploy lease per node, granted to a replica and freed once it reports it
+  finished loading, or Serve lists it RUNNING or no longer lists it, so loads on
+  one node run one at a time (the replica's side is `deploy_leases.py`);
 - a per-app count of replicas that die before running, shared with backend deaths; at 3 per replica an app
   no request owns is deleted (`replica_deaths.py`), and a deploy bringing it up fails;
 - fatal init errors, reported by a replica and read back by the worker, which
@@ -154,8 +154,8 @@ def _kill(handle) -> None:
 class DeployCoordinator:
     """Cluster-wide deploy bookkeeping: per-gateway deploy queues and routing versions, per-node
     deploy leases, per-app counts of replicas that die before running, and fatal errors. A lease is
-    freed once Serve lists its replica RUNNING, or doesn't list it on `_UNLISTED_CHECKS` checks in a
-    row; at 3 deaths per replica an app no request owns is deleted (`replica_deaths.py`)."""
+    freed once its replica reports it finished loading, Serve lists it RUNNING, or doesn't list it on
+    `_UNLISTED_CHECKS` checks in a row; at 3 deaths per replica an app no request owns is deleted (`replica_deaths.py`)."""
 
     def __init__(self):
         # nothing else configures logging in this process
@@ -618,7 +618,7 @@ class DeployCoordinator:
         loader: str,
         reason: str,
         fatal: bool,
-        replica: str | None = None,
+        replica: str,
         refused: bool = False,
     ) -> None:
         """Counts a replica's failed load; a fatal reason is kept for the worker, and a sizing refusal
@@ -627,7 +627,18 @@ class DeployCoordinator:
             MODEL_LOAD_FAILURES_TOTAL.inc(tags={**tags, "loader": loader, "fatal": str(fatal).lower()})
         if fatal:
             self._fatal_errors[deployment_name] = reason
-        self._deaths.note_load_failure(deployment_name, replica, reason, refused)
+        self._deaths.note_load_failure(replica, reason, refused)
+
+    async def replica_initialised(self, deployment_name: str, replica: str) -> None:
+        """*replica* finished loading: its death is no load death, and the node lease it holds is freed."""
+        self._deaths.note_initialised(replica)
+        for key, lease in list(self._leases.items()):
+            if lease.app == deployment_name and lease.replica == replica:
+                await self._release(key, lease)
+
+    def replica_stopping(self, deployment_name: str, replica: str) -> None:
+        """Serve is stopping *replica*: a death it reports nothing else about is Serve's doing."""
+        self._deaths.note_stopping(replica)
 
     def pop_fatal_error(self, deployment_name: str) -> str | None:
         return self._fatal_errors.pop(deployment_name, None)

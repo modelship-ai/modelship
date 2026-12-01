@@ -1,7 +1,7 @@
 """Serve's replicas as the deploy coordinator reads them.
 
 One read of Serve's details per deploy coordinator check: each deployment's live replicas, the replicas Serve
-stopped lately (`recent_dead_replicas`), its target and its replica ceiling. `get_serve_details` is a private
+stopped lately (`recent_dead_replicas`), its status and its replica ceiling. `get_serve_details` is a private
 Ray call; `TestServeStillListsReplicas` fails loudly if a Ray bump changes it. Used by the deploy
 coordinator's lease check and its replica-death count (`replica_deaths.py`).
 """
@@ -25,8 +25,6 @@ class ListedDeployment(NamedTuple):
     app_status: str
     # a DeploymentStatus value; HEALTHY once every target replica runs and nothing else is starting or stopping
     status: str
-    # target_num_replicas
-    target: int
     # max_replicas, or num_replicas
     ceiling: int
     replicas: list[ListedReplica]
@@ -76,7 +74,6 @@ def _listed(app: str, app_status: str, deployment: str, details: dict) -> Listed
         deployment,
         app_status,
         details["status"],
-        details.get("target_num_replicas", 0),
         replica_ceiling(set_scaling(details)),
         [_replica(replica) for replica in details.get("replicas", [])],
         [_replica(replica) for replica in details.get("recent_dead_replicas", [])],

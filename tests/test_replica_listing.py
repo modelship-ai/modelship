@@ -60,7 +60,6 @@ class TestReadServeSnapshot:
                     "DEPLOYING",
                     "UPDATING",
                     2,
-                    2,
                     [ListedReplica("r1", "RUNNING", "n1"), ListedReplica("r2", "STARTING", None)],
                     [],
                 )
@@ -71,7 +70,7 @@ class TestReadServeSnapshot:
         config = {"autoscaling_config": {"min_replicas": 0, "max_replicas": 4}}
         serve["applications"]["g.a-1"] = _app(ModelDeployment=_deployment(target=0, config=config))
         (listed,) = read_serve_snapshot().deployments
-        assert (listed.target, listed.ceiling) == (0, 4)
+        assert listed.ceiling == 4
 
     def test_dead_replicas_are_listed_with_their_node(self, serve):
         dead = [{"replica_id": "r0", "state": "STOPPED", "node_id": "n2"}]
@@ -120,7 +119,7 @@ class TestServeStillListsReplicas:
         assert hasattr(ServeControllerClient, "get_serve_details")
         assert hasattr(ServeController, "get_serve_instance_details")
         assert {"replica_id", "state", "node_id"} <= set(ReplicaDetails.model_fields)
-        assert {"status", "target_num_replicas", "deployment_config", "replicas", "recent_dead_replicas"} <= set(
+        assert {"status", "deployment_config", "replicas", "recent_dead_replicas"} <= set(
             DeploymentDetails.model_fields
         )
 
@@ -157,6 +156,17 @@ class TestServeStillListsReplicas:
         source = inspect.getsource(DeploymentState.check_curr_status)
         healthy = source.index("trigger=DeploymentStatusInternalTrigger.HEALTHY")
         assert "self._replica_failure_count = 0" in source[healthy : healthy + 300]
+
+    def test_serve_calls_the_destructor_of_every_replica_it_stops_even_while_loading(self):
+        # a replica's stopping report comes from its __del__ (replica_reports.report_stopping)
+        from ray.serve._private.replica import Replica, UserCallableWrapper
+
+        initialize = inspect.getsource(UserCallableWrapper.initialize_callable)
+        created = initialize.index("self._callable = self._deployment_def.__new__(self._deployment_def)")
+        assert created < initialize.index("self._callable.__init__")
+        assert "await self.shutdown()" in inspect.getsource(Replica._perform_graceful_shutdown)
+        assert "await self._user_callable_wrapper.call_destructor()" in inspect.getsource(Replica.shutdown)
+        assert "self._callable.__del__" in inspect.getsource(UserCallableWrapper.call_destructor)
 
     def test_the_replica_states_it_tells_apart(self):
         from ray.serve._private.common import ReplicaState

@@ -1,4 +1,4 @@
-"""The replica-death policy (`ReplicaDeaths`), driven by hand-built Serve snapshots."""
+"""The replica-death policy (`ReplicaDeaths`), driven by hand-built Serve snapshots and the replicas' reports."""
 
 import pytest
 
@@ -13,30 +13,18 @@ _GENERIC = "exited without reporting an error (crashed, killed, e.g. out of memo
 
 
 def _deployment(
-    app: str = APP,
-    live=(),
-    dead=(),
-    target: int = 1,
-    ceiling: int = 1,
-    status: str = "DEPLOYING",
-    health: str = "UPDATING",
+    app: str = APP, live=(), dead=(), ceiling: int = 1, status: str = "DEPLOYING", health: str = "UPDATING"
 ) -> ListedDeployment:
-    """*live* holds (replica, state) pairs, *dead* replica ids or (replica, node) pairs."""
+    """*live* holds (replica, state) pairs, *dead* replica ids."""
     return ListedDeployment(
         app,
         "ModelDeployment",
         status,
         health,
-        target,
         ceiling,
         [ListedReplica(replica, state, "n1") for replica, state in live],
-        [_dead(entry) for entry in dead],
+        [ListedReplica(replica, "STOPPED", "n1") for replica in dead],
     )
-
-
-def _dead(entry: str | tuple[str, str]) -> ListedReplica:
-    replica, node = entry if isinstance(entry, tuple) else (entry, "n1")
-    return ListedReplica(replica, "STOPPED", node)
 
 
 def _snapshot(*deployments: ListedDeployment) -> ServeSnapshot:
@@ -63,121 +51,104 @@ def _count(deaths: ReplicaDeaths, app: str = APP) -> int:
     return len(state.counted) if state is not None else 0
 
 
-def _die(deaths: ReplicaDeaths, *replicas: str, app: str = APP, ceiling: int = 1, in_flight=_idle):
-    """Each of *replicas* seen loading, then seen dead; returns the stops of the last read."""
-    stops = []
-    for replica in replicas:
-        deaths.observe(_snapshot(_deployment(app, live=[(replica, "STARTING")], ceiling=ceiling)), in_flight)
-        stops = deaths.observe(_snapshot(_deployment(app, dead=[replica], ceiling=ceiling)), in_flight)
-    return stops
+def _seen_dead(deaths: ReplicaDeaths, *dead: str, app: str = APP, ceiling: int = 1, in_flight=_idle) -> list[Stop]:
+    """Two reads listing *dead*, as a silent death is judged on its second; the stops of the last."""
+    deaths.observe(_snapshot(_deployment(app, dead=dead, ceiling=ceiling)), in_flight)
+    return deaths.observe(_snapshot(_deployment(app, dead=dead, ceiling=ceiling)), in_flight)
 
 
-class TestWhatCounts:
-    def test_a_replica_dead_while_starting_counts(self):
+class TestWhatTheReplicaReported:
+    def test_a_replica_that_reported_nothing_counts_from_its_second_read(self):
         deaths = _watched(_deployment())
-        _die(deaths, "r1")
-        assert _count(deaths) == 1
-
-    def test_a_replica_born_and_dead_between_reads_counts(self):
-        deaths = _watched(_deployment())
+        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
+        assert _count(deaths) == 0
         deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
         assert _count(deaths) == 1
+        assert deaths._apps[APP].reason == _GENERIC
 
-    @pytest.mark.parametrize("state", ["RUNNING", "UPDATING", "PENDING_MIGRATION"])
-    def test_a_replica_that_started_does_not_count_even_after_stopping(self, state):
+    def test_a_stop_report_that_lands_after_the_first_read_is_not_counted(self):
         deaths = _watched(_deployment())
-        deaths.observe(_snapshot(_deployment(live=[("r1", "STARTING")])), _idle)
-        deaths.observe(_snapshot(_deployment(live=[("r1", state)])), _idle)
-        deaths.observe(_snapshot(_deployment(live=[("r1", "STOPPING")])), _idle)
+        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
+        deaths.note_stopping("r1")
         deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
         assert _count(deaths) == 0
 
-    def test_a_recovered_replica_does_not_count(self):
+    def test_a_replica_that_finished_loading_does_not_count(self):
         deaths = _watched(_deployment())
-        deaths.observe(_snapshot(_deployment(live=[("r1", "STARTING")])), _idle)
-        deaths.observe(_snapshot(_deployment(live=[("r1", "RECOVERING")])), _idle)
-        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
+        deaths.note_initialised("r1")
+        _seen_dead(deaths, "r1")
         assert _count(deaths) == 0
 
-    def test_the_baseline_read_counts_nothing(self):
-        deaths = ReplicaDeaths()
-        deaths.observe(_snapshot(_deployment(dead=["r1", "r2", "r3"])), _idle)
-        deaths.observe(_snapshot(_deployment(dead=["r1", "r2", "r3"])), _idle)
+    def test_a_load_failure_counts_at_once_with_its_first_line(self):
+        deaths = _watched(_deployment())
+        deaths.note_load_failure("r1", "engine init failed\nTraceback ...", refused=False)
+        deaths.note_stopping("r1")
+        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
+        assert _count(deaths) == 1
+        assert deaths._apps[APP].reason == "engine init failed"
+
+    def test_a_sizing_refusal_does_not_count(self):
+        deaths = _watched(_deployment())
+        deaths.note_load_failure("r1", "could not be sized", refused=True)
+        _seen_dead(deaths, "r1")
         assert _count(deaths) == 0
 
-    def test_a_replica_stopping_at_the_baseline_does_not_count(self):
-        deaths = ReplicaDeaths()
-        deaths.observe(_snapshot(_deployment(live=[("r1", "STOPPING")])), _idle)
-        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
+    def test_a_replica_serve_stopped_while_loading_does_not_count(self):
+        deaths = _watched(_deployment())
+        deaths.note_stopping("r1")
+        _seen_dead(deaths, "r1")
         assert _count(deaths) == 0
 
     def test_a_dead_replica_is_judged_once(self):
         deaths = _watched(_deployment())
-        for _ in range(3):
+        for _ in range(4):
             deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
         assert _count(deaths) == 1
 
+    def test_the_baseline_read_counts_nothing(self):
+        deaths = ReplicaDeaths()
+        for _ in range(3):
+            deaths.observe(_snapshot(_deployment(dead=["r1", "r2", "r3"])), _idle)
+        assert _count(deaths) == 0
+
 
 class TestExclusions:
-    def test_a_target_drop_excuses_the_loading_and_the_dead_replicas_at_that_read(self):
-        deaths = _watched(_deployment(target=3, ceiling=3))
-        deaths.observe(_snapshot(_deployment(live=[("r1", "STARTING"), ("r2", "STARTING")], target=3)), _idle)
-        deaths.observe(
-            _snapshot(_deployment(live=[("r1", "STOPPING"), ("r4", "STOPPING")], dead=["r2", "r3"], target=1)), _idle
-        )
-        deaths.observe(_snapshot(_deployment(dead=["r1", "r2", "r3", "r4"], target=1)), _idle)
-        assert _count(deaths) == 0
-
-    def test_a_death_after_the_target_drop_counts(self):
-        deaths = _watched(_deployment(target=2))
-        deaths.observe(_snapshot(_deployment(target=1)), _idle)
-        deaths.observe(_snapshot(_deployment(dead=["r1"], target=1)), _idle)
-        assert _count(deaths) == 1
-
-    def test_a_replica_lost_with_its_node_counts(self):
+    def test_a_death_while_a_request_owns_the_app_is_not_counted_later(self):
         deaths = _watched(_deployment())
-        deaths.observe(_snapshot(_deployment(dead=[("r1", "gone")])), _idle)
-        assert _count(deaths) == 1
-
-    def test_a_sizing_refusal_does_not_count_but_a_later_death_does(self):
-        deaths = _watched(_deployment())
-        deaths.note_load_failure(APP, "r1", "could not be sized", refused=True)
+        _seen_dead(deaths, "r1", in_flight=_busy)
         deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
         assert _count(deaths) == 0
-        deaths.observe(_snapshot(_deployment(dead=["r1", "r2"])), _idle)
-        assert _count(deaths) == 1
 
-    def test_a_deleting_app_drops_its_state(self):
+    def test_a_deleting_app_drops_its_state_and_its_dead(self):
         deaths = _watched(_deployment())
-        _die(deaths, "r1")
+        _seen_dead(deaths, "r1")
         deaths.observe(_snapshot(_deployment(dead=["r1", "r2"], status="DELETING")), _idle)
         assert APP not in deaths._apps
-        deaths.observe(_snapshot(_deployment(dead=["r1", "r2"])), _idle)
+        _seen_dead(deaths, "r1", "r2")
         assert _count(deaths) == 0
 
     def test_the_gateway_app_is_ignored(self):
         deaths = _watched(_deployment("g"))
-        deaths.observe(_snapshot(_deployment("g", dead=["r1", "r2", "r3"])), _idle)
+        _seen_dead(deaths, "r1", "r2", "r3", app="g")
         assert deaths._apps == {}
 
     def test_a_pipeline_counts_and_is_stopped_as_a_pipeline(self):
         deaths = _watched(_deployment(PIPELINE))
-        stops = _die(deaths, "r1", "r2", "r3", app=PIPELINE)
+        stops = _seen_dead(deaths, "r1", "r2", "r3", app=PIPELINE)
         assert [(stop.name, stop.kind) for stop in stops] == [("voice", "pipeline")]
 
 
 class TestReportedDeaths:
     def test_a_reported_death_seen_dead_counts_once(self):
         deaths = _watched(_deployment())
-        deaths.observe(_snapshot(_deployment(live=[("r1", "STARTING")])), _idle)
         assert deaths.record_reported_death(APP, "r1", 1, "engine died") == (1, DEATHS_PER_REPLICA)
-        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
+        _seen_dead(deaths, "r1")
         assert _count(deaths) == 1
 
     def test_a_reported_death_counts_in_flight_and_a_seen_one_does_not(self):
         deaths = _watched(_deployment())
         deaths.record_reported_death(APP, "r1", 1, "engine died")
-        _die(deaths, "r2", in_flight=_busy)
+        _seen_dead(deaths, "r2", in_flight=_busy)
         assert _count(deaths) == 1
 
 
@@ -187,8 +158,9 @@ class TestStops:
         deaths = _watched(_deployment(ceiling=ceiling))
         limit = DEATHS_PER_REPLICA * ceiling
         replicas = [f"r{i}" for i in range(limit)]
-        assert _die(deaths, *replicas[:-1], ceiling=ceiling) == []
-        assert _die(deaths, replicas[-1], ceiling=ceiling) == [Stop(APP, "g", "qwen", "model", limit, limit, _GENERIC)]
+        assert _seen_dead(deaths, *replicas[:-1], ceiling=ceiling) == []
+        stops = _seen_dead(deaths, *replicas, ceiling=ceiling)
+        assert stops == [Stop(APP, "g", "qwen", "model", limit, limit, _GENERIC)]
 
     def test_an_app_in_flight_is_stopped_at_the_first_read_after_it(self):
         deaths = _watched(_deployment())
@@ -205,47 +177,39 @@ class TestStops:
 
     def test_apps_are_counted_separately(self):
         deaths = _watched(_deployment(), _deployment(OTHER))
-        deaths.observe(_snapshot(_deployment(dead=["r1", "r2"]), _deployment(OTHER, dead=["o1"])), _idle)
+        for _ in range(2):
+            deaths.observe(_snapshot(_deployment(dead=["r1", "r2"]), _deployment(OTHER, dead=["o1"])), _idle)
         assert (_count(deaths), _count(deaths, OTHER)) == (2, 1)
 
 
 class TestResets:
     def test_a_healthy_deployment_resets(self):
         deaths = _watched(_deployment())
-        _die(deaths, "r1", "r2")
+        _seen_dead(deaths, "r1", "r2")
         deaths.observe(_snapshot(_deployment(live=[("r3", "RUNNING")], health="HEALTHY")), _idle)
         assert _count(deaths) == 0
 
     @pytest.mark.parametrize("health", ["UPDATING", "UPSCALING", "UNHEALTHY"])
     def test_a_deployment_serve_does_not_call_healthy_keeps_the_count(self, health):
         deaths = _watched(_deployment())
-        _die(deaths, "r1")
+        _seen_dead(deaths, "r1")
         deaths.observe(_snapshot(_deployment(live=[("r2", "RUNNING")], health=health)), _idle)
         assert _count(deaths) == 1
 
     def test_forget_resets(self):
         deaths = _watched(_deployment())
-        _die(deaths, "r1")
+        _seen_dead(deaths, "r1")
         deaths.forget([APP])
         assert _count(deaths) == 0
-
-
-class TestReasons:
-    def test_a_reported_load_failure_gives_the_next_death_its_first_line_once(self):
-        deaths = _watched(_deployment())
-        deaths.note_load_failure(APP, "r1", "engine init failed\nTraceback ...", refused=False)
-        deaths.observe(_snapshot(_deployment(dead=["r1"])), _idle)
-        assert deaths._apps[APP].reason == "engine init failed"
-        deaths.observe(_snapshot(_deployment(dead=["r1", "r2"])), _idle)
-        assert deaths._apps[APP].reason == _GENERIC
 
 
 class TestPruning:
     def test_unlisted_replicas_and_apps_are_dropped(self):
         deaths = _watched(_deployment(), _deployment(OTHER))
-        deaths.observe(_snapshot(_deployment(live=[("r1", "STARTING")], dead=["r0"]), _deployment(OTHER)), _idle)
+        deaths.note_initialised("r1")
+        deaths.observe(_snapshot(_deployment(live=[("r1", "RUNNING")], dead=["r0"]), _deployment(OTHER)), _idle)
         deaths.observe(_snapshot(_deployment()), _idle)
-        assert (deaths._lifecycles, deaths._judged) == ({}, set())
+        assert (deaths._reported, deaths._judged) == ({}, set())
         assert set(deaths._apps) == {APP}
 
 
