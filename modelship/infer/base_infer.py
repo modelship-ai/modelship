@@ -407,7 +407,8 @@ class BaseInfer[Prepared](ABC):
             if (coordinator := self._deploy_coordinator()) is None:
                 logger.error("No deploy coordinator to report the backend death of '%s' to", config.name)
             else:
-                coordinator.report_replica_death.remote(serve.get_replica_context().app_name, ceiling, reason)
+                context = serve.get_replica_context()
+                coordinator.report_replica_death.remote(context.app_name, ceiling, reason, context.replica_id.unique_id)
         except Exception:
             logger.exception("Failed to report backend death for '%s'", self.model_config.name)
         logger.error("Exiting actor for '%s': %s", self.model_config.name, reason)

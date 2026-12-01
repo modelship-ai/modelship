@@ -68,9 +68,11 @@ def read_serve_snapshot() -> ServeSnapshot:
     ]
     if not any(listed.dead for listed in deployments):
         return ServeSnapshot(deployments)
+    from ray._private.state import state as gcs_state
+
     try:
         alive = frozenset(node["NodeID"] for node in ray.nodes() if node["Alive"])
-        draining = frozenset(ray._private.state.state.get_draining_nodes())
+        draining = frozenset(gcs_state.get_draining_nodes())
     except Exception as e:
         return ServeSnapshot(deployments, nodes_error=f"{type(e).__name__}: {e}")
     return ServeSnapshot(deployments, alive, draining)

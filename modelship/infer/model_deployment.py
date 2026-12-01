@@ -45,15 +45,19 @@ from modelship.utils.variant import current_variant
 logger = get_logger("infer.deployment")
 
 
-async def _report_load_failure(config: ModelshipModelConfig, reason: str, fatal: bool) -> None:
+async def _report_load_failure(config: ModelshipModelConfig, reason: str, fatal: bool, refused: bool = False) -> None:
+    """Reports the failed load to the deploy coordinator, awaited so a sizing refusal (*refused*) is recorded
+    before Serve sees the replica die."""
     try:
         from modelship.deploy.deploy_coordinator import find_coordinator
 
         if (coordinator := find_coordinator()) is None:
             logger.error("No deploy coordinator to report the load failure of '%s' to", config.name)
         else:
-            app_name = serve.get_replica_context().app_name
-            await coordinator.report_load_failure.remote(app_name, config.loader.value, reason, fatal)
+            context = serve.get_replica_context()
+            await coordinator.report_load_failure.remote(
+                context.app_name, config.loader.value, reason, fatal, context.replica_id.unique_id, refused
+            )
     except Exception:
         logger.exception("Failed to report the load failure of '%s' to the deploy coordinator", config.name)
 
@@ -141,7 +145,7 @@ class ModelDeployment(DeploymentBase):
                 logger.exception("Engine init failed for '%s'", config.name)
                 err_msg = f"{config.loader.value} engine init failed for '{config.name}': {e}"
                 reason = f"{err_msg}\n{traceback.format_exc()}"
-            await _report_load_failure(config, reason, fatal=True)
+            await _report_load_failure(config, reason, fatal=True, refused=isinstance(e, ModelNotSizedError))
 
             raise RuntimeError(err_msg) from e
 

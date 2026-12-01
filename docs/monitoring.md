@@ -231,6 +231,7 @@ Then reload Prometheus (`kill -HUP <pid>` or `POST /-/reload` if `--web.enable-l
 | `ModelshipKVCacheExhausted` | KV cache usage > 95% | 5m | Requests will queue or be preempted |
 | `ModelshipModelLoadFailure` | A model replica failed to load in the last 15m | 0m | A model can't come up; its replica log has the reason |
 | `ModelshipBackendCrashLooping` | A model's backend died 3+ times in 15m | 0m | `llama-server` or vLLM's engine keeps crashing |
+| `ModelshipStopped` | The deploy coordinator stopped a model or pipeline in the last 15m | 0m | Its replicas kept dying while loading (3 per replica); it answers 503 until `mship deploy` brings it back |
 | `ModelshipTargetDown` | `up{job="modelship"}` == 0 | 5m | Prometheus cannot scrape a node |
 | `ModelshipStateStoreErrors` | Any state-store op errors | 5m | Durable HA state failing — self-heal at risk |
 | `ModelshipDeployJobFailed` | `kube_job_failed` (condition true) > 0 | 0m | Deploy Job failed; last upgrade may not be applied (needs kube-state-metrics) |
@@ -321,6 +322,8 @@ Cluster-scoped metrics are **not** per-gateway, because the thing they measure i
 | `ray_modelship_model_load_failures_created_seconds_total` | Counter | `model`, `loader`, `fatal`, `gateway` | Unix time each `model_load_failures_total` series was created |
 | `ray_modelship_backend_deaths_total` | Counter | `model`, `gateway` | Deaths of a model's backend process (`llama-server`, vLLM's engine), reported by its replica |
 | `ray_modelship_backend_deaths_created_seconds_total` | Counter | `model`, `gateway` | Unix time each `backend_deaths_total` series was created |
+| `ray_modelship_stops_total` | Counter | `gateway`, `name`, `kind` | Models (`kind=model`) and pipelines (`kind=pipeline`) the deploy coordinator stopped because their replicas kept dying while loading |
+| `ray_modelship_stops_created_seconds_total` | Counter | `gateway`, `name`, `kind` | Unix time each `stops_total` series was created |
 
 ### Inference Timing
 
@@ -365,7 +368,7 @@ These cover the multi-node / HA machinery deployed by the Helm chart (gateway co
 | `ray_modelship_state_store_operations_total` | Counter | `backend`, `op`, `result` | State-store ops (`op`: `get`/`set`/`delete`; `result`: `ok`/`error`) |
 | `ray_modelship_state_store_operation_duration_seconds` | Histogram | `backend`, `op` | State-store operation latency |
 
-The deploy coordinator's four counters (`deploy_requests_total`, `deploy_models_changed_total`, `model_load_failures_total`, `backend_deaths_total`) start each series at its first value, which `increase()` doesn't count. Each has a `_created_seconds_total` counter with the same tags holding the Unix time the series was created, so the alerts and the Models Changed panel count a series created within their window in full.
+The deploy coordinator's five counters (`deploy_requests_total`, `deploy_models_changed_total`, `model_load_failures_total`, `backend_deaths_total`, `stops_total`) start each series at its first value, which `increase()` doesn't count. Each has a `_created_seconds_total` counter with the same tags holding the Unix time the series was created, so the alerts and the Models Changed panel count a series created within their window in full.
 
 ## Built-in Metrics from vLLM and Ray
 

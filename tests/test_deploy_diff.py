@@ -296,3 +296,18 @@ class TestPipelines:
     def test_a_pipeline_naming_a_model_the_gateway_lacks_still_deploys(self):
         diff = _pdiff([], [{**VOICE, "assistant_config": {"stt": "missing"}}], [A], apps=_held(A))
         assert diff.pipeline_actions == {"voice": "add"}
+
+
+class TestTouchedApps:
+    def test_deploys_replaced_and_retired_apps_and_leftovers(self):
+        diff = _diff([A2, B], [A], _held(A) | _held(C))
+        assert diff.touched_apps() == {_app_name(A2), _app_name(A), _app_name(B), _app_name(C)}
+
+    def test_rescales_and_not_kept_apps(self):
+        diff = _diff([C2, B], [C, B], _held(C, B))
+        assert diff.actions == {"c": "rescale", "b": "keep"}
+        assert diff.touched_apps() == {_app_name(C)}
+
+    def test_pipeline_deploys_and_rescales(self):
+        diff = _pdiff([], [VOICE3, CHAT], [A], [VOICE], _held(A) | _held_pipeline(VOICE))
+        assert diff.touched_apps() == {_pipeline_app(VOICE), _pipeline_app(CHAT)}

@@ -360,6 +360,7 @@ def _build_util_metrics():
             "deploy_models_changed_total": _NoOpCounter(),
             "model_load_failures_total": _NoOpCounter(),
             "backend_deaths_total": _NoOpCounter(),
+            "stops_total": _NoOpCounter(),
         }
 
     from ray.util.metrics import Counter, Gauge, Histogram
@@ -437,6 +438,18 @@ def _build_util_metrics():
                 tag_keys=("gateway", "model"),
             ),
         ),
+        "stops_total": _CreatedStampedCounter(
+            Counter(
+                "modelship_stops_total",
+                description="Models and pipelines stopped because their replicas kept dying while loading.",
+                tag_keys=("gateway", "name", "kind"),  # kind: model | pipeline
+            ),
+            Counter(
+                "modelship_stops_created_seconds_total",
+                description="Unix time each stops_total series was created.",
+                tag_keys=("gateway", "name", "kind"),
+            ),
+        ),
     }
 
 
@@ -479,3 +492,4 @@ DEPLOY_REQUESTS_TOTAL = _util_metrics["deploy_requests_total"]
 DEPLOY_MODELS_CHANGED_TOTAL = _util_metrics["deploy_models_changed_total"]
 MODEL_LOAD_FAILURES_TOTAL = _util_metrics["model_load_failures_total"]
 BACKEND_DEATHS_TOTAL = _util_metrics["backend_deaths_total"]
+STOPS_TOTAL = _util_metrics["stops_total"]
