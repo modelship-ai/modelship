@@ -7,7 +7,7 @@ import logging
 import re
 from pathlib import Path
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -129,15 +129,24 @@ class TestRunPreflightDispatch:
         with patch.object(VllmPreflight, "recommend", side_effect=failure), pytest.raises(ModelNotSizedError):
             _run_preflight(cfg, HardwareProfile())
 
-    def test_disabled_via_env_returns_empty_even_with_recommendation(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
+    def test_preflight_false_returns_empty_and_logs(self, caplog):
+        cfg = _make_config()
+        cfg.preflight = False
+        recommend = MagicMock(return_value={"max_model_len": 4096})
+        with patch.object(VllmPreflight, "recommend", recommend), caplog.at_level(logging.INFO):
+            result = _run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
+        assert result == {}
+        recommend.assert_not_called()
+        assert "preflight skipped for 'test-model': preflight: false is set" in caplog.text
+
+    def test_runs_the_estimator_by_default(self):
         cfg = _make_config()
         with patch.object(VllmPreflight, "recommend", return_value={"max_model_len": 4096}):
             result = _run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))
-        assert result == {}
+        assert result == {"max_model_len": 4096}
 
-    def test_enabled_by_default_when_env_unset(self, monkeypatch):
-        monkeypatch.delenv("MSHIP_PREFLIGHT", raising=False)
+    def test_the_old_env_switch_has_no_effect(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_PREFLIGHT", "false")
         cfg = _make_config()
         with patch.object(VllmPreflight, "recommend", return_value={"max_model_len": 4096}):
             result = _run_preflight(cfg, HardwareProfile(gpus=[GPUInfo(0, 24 * 1024**3, "test")]))

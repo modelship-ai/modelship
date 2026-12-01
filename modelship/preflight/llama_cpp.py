@@ -119,7 +119,7 @@ class LlamaServerPreflight:
                 raise ModelNotSizedError(
                     f"could not be sized for this node, where {budget_mib} MiB of RAM is available to it: {e}. "
                     "Give the node more free memory or lower n_ctx on its models, "
-                    "or pass --no-preflight to load it without this check."
+                    "or set preflight: false on this model to load it without this check."
                 ) from None
 
         if config.num_gpus > 0:
@@ -205,7 +205,7 @@ def _check_ram_outside_the_gpu(
         raise ModelNotSizedError(
             f"needs {ram_mib} MiB of RAM for the part that doesn't fit on its GPU, and {budget_mib} MiB is "
             "available to it. Give it more of the GPU (num_gpus), use a smaller quant or free RAM on the node, "
-            "or pass --no-preflight to load it without this check."
+            "or set preflight: false on this model to load it without this check."
         )
     shared = {gpu.index for gpu in hw.gpus if gpu.shared_memory}
     if shared:
@@ -218,7 +218,7 @@ def _check_ram_outside_the_gpu(
             raise ModelNotSizedError(
                 f"needs {ram_mib + on_shared_mib} MiB of system RAM, which its GPU shares, and {shared_mib} MiB is "
                 "available. Use a smaller quant or lower n_ctx, free RAM on the node, "
-                "or pass --no-preflight to load it without this check."
+                "or set preflight: false on this model to load it without this check."
             )
 
 

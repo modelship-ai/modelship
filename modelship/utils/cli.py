@@ -54,7 +54,6 @@ _ARG_TO_ENV: dict[str, str] = {
 # store_true flags -> (env var, value when passed).
 _SWITCH_TO_ENV: dict[str, tuple[str, str]] = {
     "no_metrics": ("MSHIP_METRICS", "false"),
-    "no_preflight": ("MSHIP_PREFLIGHT", "false"),
     "enable_ray_auth": ("MSHIP_RAY_AUTH", "true"),
 }
 
@@ -186,7 +185,6 @@ def _check_cancel_args(parser: argparse.ArgumentParser, args: argparse.Namespace
             ("--config", args.config),
             ("--reconcile", args.reconcile),
             ("--replace-strategy", args.replace_strategy),
-            ("--no-preflight", args.no_preflight),
         )
         if value
     ]
@@ -418,15 +416,6 @@ def _add_node_logging_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_model_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", help="Path to a models.yaml config file")
-    parser.add_argument(
-        "--no-preflight",
-        action="store_true",
-        default=None,
-        help=(
-            "Disable preflight hardware-based auto-sizing; models run on loader/library "
-            "defaults plus explicit config (env: MSHIP_PREFLIGHT). Useful for benchmarking."
-        ),
-    )
     add_group_help(parser)
 
 

@@ -66,8 +66,8 @@ def main() -> int:
     m._resolved_path = model_path
     print(f"rawllama resolved model -> {model_path}", flush=True)
 
-    # The same recommendation/override merge the actor runs; MSHIP_PREFLIGHT
-    # applies to both arms.
+    # The same recommendation/override merge the actor runs; the config's
+    # `preflight` applies to both arms.
     hw = discover_hardware()
     budget = memory_budget(m, hw)
     merged = recommend_and_merge(m, hw, budget, user_config.model_dump(exclude_unset=True))

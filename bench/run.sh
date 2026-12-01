@@ -26,7 +26,9 @@ NUM_WARMUPS=20
 # Timed sweeps per stack; we report the median so one noisy run can't dominate.
 REPEATS=3
 READY_TIMEOUT=900
-# On: both arms run preflight. Off: both fall back to loader/pydantic defaults.
+# On: both arms run preflight. Off: both run a copy of the config with `preflight: false`
+# on every model, which skips preflight's recommendations and checks; the engine settings
+# derived from the memory budget (vLLM's gpu_memory_utilization, llama-server's -fitt) stay.
 PREFLIGHT="on"
 # One device id, or a comma-separated list. Pins both arms to the same physical
 # GPU, which a host with unlike GPUs needs.
@@ -70,8 +72,6 @@ case "$PREFLIGHT" in
     on|off) ;;
     *) echo "--preflight must be on or off, got: $PREFLIGHT" >&2; exit 2 ;;
 esac
-MSHIP_PREFLIGHT_ENV="true"
-[[ "$PREFLIGHT" == "off" ]] && MSHIP_PREFLIGHT_ENV="false"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BENCH_DIR="$REPO_ROOT/bench"
@@ -121,6 +121,20 @@ if [[ -n "${NUM_CPUS:-}" ]]; then
     # per worker, and setting it container-wide would override that for the gateway too.
     OMP_THREADS=$(awk -v n="$NUM_CPUS" 'BEGIN {v = int(n); print (v < 1 ? 1 : v)}')
     BASELINE_ENV_ARGS+=(-e "OMP_NUM_THREADS=$OMP_THREADS")
+fi
+
+if [[ "$PREFLIGHT" == "off" ]]; then
+    # After the yaml_scalar reads above: the round-trip drops the config's comments.
+    # The image's python, which has PyYAML; only the `models:` entries get the field.
+    PREFLIGHT_OFF_CONFIG="$RESULTS_DIR/$(basename "$CONFIG")"
+    docker run --rm -i --entrypoint python "$IMAGE" -c '
+import sys, yaml
+data = yaml.safe_load(sys.stdin)
+for model in data.get("models") or []:
+    model["preflight"] = False
+yaml.safe_dump(data, sys.stdout, sort_keys=False)
+' < "$CONFIG" > "$PREFLIGHT_OFF_CONFIG"
+    CONFIG="$PREFLIGHT_OFF_CONFIG"
 fi
 
 LOAD_SHAPE_ARGS=(--max-concurrency "$CONCURRENCY")
@@ -190,7 +204,6 @@ start_modelship() {
     docker run -d "${DOCKER_GPU_ARGS[@]}" --ipc=host \
         --network "$BENCH_NET" -p "$API_PORT:8000" -p "$METRICS_PORT:8079" \
         -e MSHIP_METRICS=true \
-        -e MSHIP_PREFLIGHT="$MSHIP_PREFLIGHT_ENV" \
         -e MSHIP_GATEWAY_NAME="$GATEWAY_NAME" \
         -e MSHIP_GATEWAY_MIN_REPLICAS="${MSHIP_GATEWAY_MIN_REPLICAS:-1}" \
         -e MSHIP_GATEWAY_MAX_REPLICAS="${MSHIP_GATEWAY_MAX_REPLICAS:-4}" \
@@ -210,7 +223,6 @@ start_baseline() {
     # instead of `mship`; modelship imports from the engine venv on PATH.
     docker run -d "${DOCKER_GPU_ARGS[@]}" --ipc=host \
         --network "$BENCH_NET" -p "$API_PORT:8000" \
-        -e MSHIP_PREFLIGHT="$MSHIP_PREFLIGHT_ENV" \
         "${BASELINE_ENV_ARGS[@]}" \
         "${LLAMA_HTTP_ENV_ARGS[@]}" \
         -v "$CONFIG:/modelship/config/models.yaml:ro" \

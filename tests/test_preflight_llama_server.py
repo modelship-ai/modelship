@@ -525,7 +525,7 @@ class TestLlamaServerPreflightCpuBudget:
             f"could not be sized for this node, where {_CPU_BUDGET_MIB} MiB of RAM is available to it: "
             "fit-params exited 1: llama_fit_params: failed to fit CLI arguments to free memory, exiting. "
             "Give the node more free memory or lower n_ctx on its models, "
-            "or pass --no-preflight to load it without this check."
+            "or set preflight: false on this model to load it without this check."
         )
 
     def test_an_argument_error_is_reported_not_the_usage_text_after_it(self):
@@ -677,7 +677,7 @@ class TestLlamaServerPreflightGpuRam:
         assert str(failure.value) == (
             f"needs 11064 MiB of RAM for the part that doesn't fit on its GPU, and {_CPU_BUDGET_MIB} MiB is "
             "available to it. Give it more of the GPU (num_gpus), use a smaller quant or free RAM on the node, "
-            "or pass --no-preflight to load it without this check."
+            "or set preflight: false on this model to load it without this check."
         )
 
     def test_weights_outside_the_estimate_count(self, tmp_path):

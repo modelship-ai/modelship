@@ -637,7 +637,7 @@ class TestSubmitApp:
     def test_hands_off_without_waiting(self, monkeypatch):
         calls = []
         monkeypatch.setattr(strategy.serve, "run_many", lambda targets, **kwargs: calls.append(kwargs))
-        submit_app(_configs(A)[0], "gw", LoggingConfig(), {"MSHIP_PREFLIGHT": "false"})
+        submit_app(_configs(A)[0], "gw", LoggingConfig(), {"MSHIP_GATEWAY_NAME": "gw"})
         assert calls == [{"wait_for_applications_running": False}]
 
     def test_run_many_still_takes_wait_for_applications_running(self):
@@ -657,7 +657,7 @@ class TestRescaleApp:
         monkeypatch.setattr(strategy.serve, "run_many", lambda submitted, **kwargs: targets.extend(submitted))
         config = _configs(C)[0]
         config._pinned_source = LocalSource("/models/c.gguf")
-        live = LiveApp(config, {"env_vars": {"MSHIP_PREFLIGHT": "false"}}, "v7")
+        live = LiveApp(config, {"env_vars": {"MSHIP_GATEWAY_NAME": "gw"}}, "v7")
 
         rescale_app(_app_name(C), live, _configs(C2)[0].scaling(), LoggingConfig())
 
@@ -665,7 +665,7 @@ class TestRescaleApp:
         assert targets[0].name == deployment.name == _app_name(C)
         assert deployment._version == "v7"
         assert deployment.num_replicas == 2
-        assert deployment.ray_actor_options["runtime_env"] == {"env_vars": {"MSHIP_PREFLIGHT": "false"}}
+        assert deployment.ray_actor_options["runtime_env"] == {"env_vars": {"MSHIP_GATEWAY_NAME": "gw"}}
         assert deployment.init_args[0].num_replicas == 2
         assert deployment.init_args[0]._pinned_source == LocalSource("/models/c.gguf")
 

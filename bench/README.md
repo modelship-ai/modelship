@@ -60,7 +60,10 @@ stack; the summary reports the **median** so a single noisy run can't dominate.
 
 - `--preflight on|off` (default `on`) — run modelship's hardware-aware preflight
   in **both** arms, so the sweep measures the engine settings modelship ships.
-  `off` falls both arms back to loader/pydantic defaults.
+  `off` runs both arms on a copy of the config with `preflight: false` on every
+  model: preflight's recommendations and checks are skipped, and the engine
+  settings derived from the memory budget (vLLM's `gpu_memory_utilization`,
+  llama-server's `-fitt`) stay.
 - `--gpu-device ID[,ID...]` (default `0`) — the physical GPU(s) both arms are
   pinned to. Required for a meaningful result on a host with unlike GPUs; pass a
   comma-separated list for a multi-slot (`tp*pp > 1`) config.
@@ -213,8 +216,8 @@ Notes:
   [`rawllama_entrypoint.py`](rawllama_entrypoint.py)) run the same
   `run_preflight` → `merge_with_user_overrides` → `resolve_*` chain the loader
   actors run, then translate the result into `vllm serve` flags or a
-  `llama-server` launch command. Set `--preflight off` to take both arms back to
-  loader/pydantic defaults instead.
+  `llama-server` launch command. Set `--preflight off` to skip preflight's
+  recommendations and checks in both arms; the memory-budget settings stay.
 - **Phase B replays phase A's resolved engine args.** Preflight sizes itself from
   free RAM/VRAM, and the two phases deploy tens of minutes apart, so re-deriving
   can legitimately land on a different reservation — a difference that would make
