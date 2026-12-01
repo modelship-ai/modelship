@@ -69,7 +69,7 @@ The deploy coordinator logs `Stopping <app> on gateway <gateway>: N of its repli
 
 The log line ends with the last replica's reported error, or says it exited without one. To find the cause, read the replica's own log, `ray_modelship_model_load_failures_total`, and look for out-of-memory kills: `dmesg` on the node, or Ray's memory monitor in the raylet log.
 
-Not counted: replicas that refused to load because the model [could not be sized](#could-not-be-sized-for-this-node) (retried as before), and deaths while a deploy request runs on the model. A replica lost with its node counts, since a load that takes its node down is the model's fault. The count restarts once all the model's replicas run.
+Not counted: replicas that refused to load because the model [could not be sized](#could-not-be-sized-for-this-node) (retried as before), replicas Serve stopped itself (a scale-down, a delete, a drained node), and deaths while a deploy request runs on the model. A replica that crashed, was killed or was lost with its node while loading counts, since a load that takes its node down is the model's fault. The count restarts once all the model's replicas run.
 
 The model stays in the gateway's configuration. Once the cause is fixed, a bare deploy brings it back:
 
