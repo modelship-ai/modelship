@@ -22,7 +22,7 @@ Modelship is a **FastAPI gateway** exposing an OpenAI-compatible API, built on [
 
 Each model in `models.yaml` becomes an isolated Ray Serve deployment (`ModelDeployment` actor):
 
-- **Independent lifecycle** — one model crashing doesn't affect others
+- **Independent lifecycle** — one model crashing doesn't affect others. Serve restarts a crashed replica; if a model's replicas keep dying before they run, 3 per replica since it last had all its replicas running, the deploy coordinator deletes its deployment. The model stays configured and answers 503, and `mship deploy` brings it back
 - **Per-model GPU budgeting** — `num_gpus` controls VRAM allocation (e.g. `0.7` for 70%)
 - **One load per node** — a replica loading its model holds its node's lease from the deploy coordinator (`DeployCoordinator`, pinned to the head node), so loads on the same node run one at a time and their memory spikes don't overlap; different nodes load in parallel. Downloading happens before the lease is taken
 - **Additive by default** — `mship deploy` adds models to a running cluster without disrupting existing deployments. `--reconcile` instead makes the cluster match the config exactly (add/remove/replace); it never tears the cluster down
@@ -146,7 +146,9 @@ An unsatisfiable deploy pends. Ray Serve's slow-start warning lists only the rep
 |------|---------|
 | `modelship/launcher.py` | Entry point behind `mship start` / `join` / `deploy` / `stop` (`python -m modelship.launcher <command>`) — resolves cache root, checks Python version and the variant, hands off to `driver.py` |
 | `modelship/driver.py` | `start` / `join` / `deploy` / `stop`: bring up or attach to Ray, then send a deploy request (`start` converges on its config; `deploy` is additive by default, `--reconcile` to converge exactly) or cancel one |
-| `modelship/deploy/deploy_coordinator.py` | Per-gateway deploy queues, routing versions, node load leases, replica-death counts and fatal errors |
+| `modelship/deploy/deploy_coordinator.py` | Per-gateway deploy queues, routing versions, node load leases, replica-death counts (stopping a model whose replicas keep dying while loading) and fatal errors |
+| `modelship/deploy/replica_deaths.py` | Counts each model's and pipeline's replicas that die before running, and decides which apps to stop |
+| `modelship/deploy/replica_listing.py` | Serve's replicas, recently dead ones included, as the deploy coordinator reads them every 10 s |
 | `modelship/deploy/diff.py` | A deploy request's diff: each model's action and the order the actions run in |
 | `modelship/deploy/worker.py`, `strategy.py` | One deploy request's Serve work: the diff's steps, switch, commit or roll back |
 | `modelship/deploy/request_router.py`, `openai/utils/affinity.py` | The model deployments' request router, and the conversation key the gateway sends with each request |
