@@ -4,6 +4,143 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.12.0] - 2026-12-02
+
+### Breaking
+- preflight is a setting on each model
+- an assistant's settings move into assistant_config
+- pipelines are typed deployments, and an assistant holds its realtime sessions
+- deploy several models from the CLI, ffmpeg style
+- schedule models by Ray node labels; node_selector picks the node
+
+### Added
+- speculative decoding with an MTP head on llama_server
+- a named tool_choice forces that function on llama_server
+- a replica reports its load and its stop to the deploy coordinator
+- always pass the memory budget to the engine
+- log how each request ends and pass llama-server's cached tokens through
+- semantic_vad turn detection with Smart Turn
+- node_selector pins a pipeline's replicas to matching nodes
+- accept a reasoning effort of none to turn the llm's thinking off
+- wake words gate a realtime session's server VAD turns
+- the mic script prints what it hears as it streams in, and can log the session's events
+- a streaming stt model gets each turn's audio as it arrives
+- a session lasts at most 60 minutes, and the input audio buffer is capped in bytes
+- streaming speech to text with Nemotron 3.5 ASR
+- streamed transcription calls, pinned to the replica holding the stream
+- server VAD on onnxruntime, one Silero model per replica
+- cut a spoken answer off when the user talks over it
+- find turns with server VAD
+- speak answers with the pipeline's tts model
+- transcribe the client's committed audio turns
+- call the client's functions
+- ask a pipeline's stt model what it can do when a session opens
+- answer a text conversation with the pipeline's LLM
+- offline speech to text on sherpa_onnx with Parakeet TDT v3
+- deploy realtime pipelines and open /v1/realtime sessions
+- pipelines config section (experimental)
+- Silero voice activity detection library
+- default voice for sherpa_onnx TTS models
+
+### Fixed
+- stop the session's stream even when telling its replica fails
+- close the client before ending its session at the replica
+- refuse an empty spec.draft_model
+- turn Ray's memory monitor off so an out-of-memory node keeps its control plane
+- run llama-server without llama.cpp settings from the node's environment
+- recreate an engine environment built on another Python
+- run the engine on Python 3.12.15
+- set preflight: false on the models list only, and say the memory budget stays
+- count a replica lost with its node while loading
+- a deploy coordinator check that finds no Serve controller changes nothing
+- stop a model whose replicas keep dying while loading
+- scaled llama_server replicas refuse an explicit null n_ctx
+- launch without a default context
+- a streamed request llama-server refuses returns its HTTP error
+- a client leaving after a stream's final chunk is recorded as ok
+- count a stream's error frames and the Responses WebSocket's events in the request log
+- truncating an answer still spoken doesn't stop it
+- take only the reasoning efforts OpenAI's realtime spec allows
+- a paused turn ends where the turn detection in force says
+- name the function on response.function_call_arguments.done
+- no request setting reaches the next request, detect an unset language, honour flash_attn and num_cpus
+- a turn start the session answers with a commit or clear stops the feed quietly
+- a wake word's turn streams to the stt model only once it hears speech
+- a turn's stream gets no audio past its end, and a stream a closing session was finishing is closed
+- nemotron's stream ends with 640 ms of quiet, so a word cut off at the end isn't lost
+- a closed session drops its buffered audio at once, not when the cyclic GC runs
+- an event type the session doesn't take is the error even when the event is malformed
+- error codes follow OpenAI's, and the transcription backlog cap goes
+- a close or a stop fails the jobs waiting, and a last word lasts a frame
+- --metal needs macOS 14, the oldest onnxruntime's wheels install on
+- a session that fails closes the client's WebSocket as an error
+- an answer a silent turn cut off is given again
+- the mic script says the session closed instead of failing when the socket drops
+- a piece that said nothing is heard only with audio after it, and an open segment's speech ends at its speech end
+- join a transcript's segments with a space
+- let a scan in flight finish when server VAD is turned off
+- take a turn's audio before the session awaits, and scan what an outage missed
+- keep a turn the transcription queue can't take and scan on one set of settings
+- take one output modality and join CJK speech without spaces
+- bound the audio a session holds and stop a cancelled transcription
+- keep a call's full arguments once they're done
+- refuse an empty output_modalities
+- refuse max_output_tokens below 1 in session.update
+- report mixed-type top-level keys; group --model and --pipeline in the usage
+- verify a cached FileSource's sha256 before reusing it
+- log the default voice when a speech request names none
+
+### Changed
+- what preflight off leaves to each engine, and llama_server's spec block
+- check and download llama_server companion GGUFs through one helper
+- say Ray's memory monitor is off by default, not always
+- describe out-of-memory behaviour with Ray's memory monitor off
+- bump Ray to 2.60.1
+- bump llama.cpp to b12904
+- install the NVML header for the llama.cpp CUDA backend
+- suppress a vanished process in the load-death killer with contextlib
+- a model whose replicas keep dying while loading is stopped until a bare deploy
+- how a replica's reports decide whether its death counts
+- restart a model's death count when Serve reports it healthy
+- models stopped after repeated load deaths
+- read Serve's replicas once per deploy coordinator check
+- drop the fallbacks for an unreadable RAM probe
+- move the hardware probes out of preflight into modelship.hardware
+- turn thinking off in the realtime example's pipeline, not on its model
+- add a realtime example config and bring the pipeline docs up to date
+- carry Pipecat's BSD-2 license text in whisper_features.py
+- build Smart Turn on the first semantic_vad session, without onnxruntime's arena
+- the output side as its own parts, and Session down to dispatch
+- turn detection as an explicit state machine, with its rules and events
+- one commit path and one transcription path for a session's turns
+- split the assistant package into input/ and output/, with shared helpers
+- the deltas test streams in real time, as a microphone does
+- the stream decoder moves to its own module
+- streaming words go through nemo_transducer.words
+- each deployment class names its app's request router
+- sherpa's detector ends a turn 2-4 windows after the stream
+- validate client events and items as pydantic models
+- the gateway makes the model call; a session gets a respond function
+- run the early-cancel test on pytest-asyncio's loop
+- measure the long audio instead of guessing its length
+- split the sherpa_onnx loader into a shared base, TTS and STT, and families
+- format config_schema
+- keep a comment to its mechanical fact
+- keep a comment to its mechanical fact
+- open the model with --model before its --model.* flags
+- assert a word the transcription can't split
+- drop the unused scipy resampler
+- CPU last in the README quick start
+- CPU before Apple Silicon in the README quick start
+- CPU last in the README quick start
+- reorder README sections
+- variant lists on the install pages match the loader table
+- skip only the vLLM modules that import it
+- harness fixes for macOS, the killed head's port, and the concurrency check
+- loader-by-variant table, Grafana dashboard captures, README audit
+- the process-limit check is for cgroup v2
+- process-limit troubleshooting entry and f8_e4m3 on vulkan
+
 ## [0.11.0] - 2026-11-19
 
 ### Breaking
