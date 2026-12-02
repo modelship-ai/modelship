@@ -33,6 +33,19 @@ _WEATHER_TOOL = {
     },
 }
 
+_TIME_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_time",
+        "description": "Get the current time in a timezone",
+        "parameters": {
+            "type": "object",
+            "properties": {"timezone": {"type": "string"}},
+            "required": ["timezone"],
+        },
+    },
+}
+
 
 def _llama_server(model: str) -> psutil.Process:
     _, pid = _replica(model)
@@ -301,19 +314,29 @@ class TestChatLlamaServer:
         parsed = json.loads(message.content)
         assert "answer" in parsed
 
-    def test_named_function_tool_choice_falls_back_to_auto(self, client):
-        """Object-form `tool_choice` (named-function forcing) is globally unsupported
-        in llama.cpp; it silently falls back to `auto` rather than forcing or erroring."""
+    def test_named_function_tool_choice_forces_that_function(self, client):
+        # The question asks for the other tool, so only forcing produces a get_time call.
         completion = client.chat.completions.create(
             model="chat-llama-server",
-            messages=[{"role": "user", "content": "Say hello in one word."}],
-            tools=[_WEATHER_TOOL],
-            tool_choice={"type": "function", "function": {"name": "get_weather"}},
-            max_tokens=512,  # headroom for the reasoning preamble to not crowd out the answer
+            messages=[{"role": "user", "content": "What is the weather in Paris?"}],
+            tools=[_WEATHER_TOOL, _TIME_TOOL],
+            tool_choice={"type": "function", "function": {"name": "get_time"}},
+            max_tokens=512,  # headroom for the reasoning preamble to not crowd out the call
             seed=1,
         )
-        message = completion.choices[0].message
-        assert message.content, f"expected the free-text branch to stay reachable, got message={message!r}"
+        tool_calls = completion.choices[0].message.tool_calls
+        assert tool_calls, f"expected a forced tool call, got message={completion.choices[0].message!r}"
+        assert [call.function.name for call in tool_calls] == ["get_time"]
+
+    def test_named_function_tool_choice_without_that_tool_is_refused(self, client):
+        with pytest.raises(openai.BadRequestError):
+            client.chat.completions.create(
+                model="chat-llama-server",
+                messages=[{"role": "user", "content": "What is the weather in Paris?"}],
+                tools=[_WEATHER_TOOL],
+                tool_choice={"type": "function", "function": {"name": "get_time"}},
+                max_tokens=16,
+            )
 
     def test_tool_choice_none_answers_in_text(self, client):
         completion = client.chat.completions.create(

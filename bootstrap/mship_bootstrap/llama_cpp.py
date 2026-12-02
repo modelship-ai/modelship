@@ -18,19 +18,19 @@ from .fetch import fetch_and_extract_archive
 from .variants import Variant
 
 # Own-CI builds for every platform; see .github/workflows/llama-cpp-build.yml.
-_LLAMA_CPP_TAG = "b12465"
-_LLAMA_CPP_RELEASE = "llamacpp-b12465"
+_LLAMA_CPP_TAG = "b12904"
+_LLAMA_CPP_RELEASE = "llamacpp-b12904"
 _LLAMA_CPP_BUILDS_REPO = "modelship-ai/llama-cpp-builds"
 _LLAMA_CPP_RELEASE_URL = f"https://github.com/{_LLAMA_CPP_BUILDS_REPO}/releases/download/{_LLAMA_CPP_RELEASE}"
 
 # Line-anchored: llama-cpp-build.yml's pin job rewrites these by sed.
-_SHA256_LINUX_X64 = "488af17a0d55c40e54b82692531f0d9cd142bfe082bb8b1a86799e09671a775f"
-_SHA256_LINUX_ARM64 = "4d2f9f0c8fde2d5407ed52e6e5f1f1eb046af1a1fa6bd9757c8679a6ad59bb6c"
-_SHA256_MACOS_ARM64_METAL = "e2cbd4693501f039ff9db360276cfcb95c61dae1ad71e8f6430d6168b66a7c41"
-_SHA256_CUDA_X64 = "69c9513c5477ec462822348f0f7fc2aa8b94271eb53b6b011d5be3bb7532341f"
-_SHA256_CUDA_ARM64 = "f1dc1d2c9e0a358bdd7c9aca4b99959892f60308fa097ee6748ce233f2dfaa83"
-_SHA256_VULKAN_X64 = "4ded51e8b2e56619c2e1035c71e38a0c9c385fba2accae284e6b2a1b5192dd01"
-_SHA256_VULKAN_ARM64 = "2d7ff8d529149b85b011627d0df1c3f38c5d1ed7ce318a97642270397d503e2e"
+_SHA256_LINUX_X64 = "fc2dc0273db98de4448aea1c453a05b78dce9c541830a70a031228dcecfc8d8f"
+_SHA256_LINUX_ARM64 = "1309a1721976314cd9a3332dfd8a89773da8d9d0538bd8785168a920a1f22b36"
+_SHA256_MACOS_ARM64_METAL = "f9a602cb12decf988ea39ea5a94cee6a0a1dcb164735bfd4d0c8399f12951ee0"
+_SHA256_CUDA_X64 = "df142f14ae51eea38d24978cfc44277524f2410220aca539ac541ff5f5f4f322"
+_SHA256_CUDA_ARM64 = "d29fc411f2385cf1e6ae300a07ca10c37199327abe789fc8b768f3ddcd3e2c2a"
+_SHA256_VULKAN_X64 = "52ec07674c866216ef8f94dd7880491b997b74a8965560a5f4fc4c1f68aceedc"
+_SHA256_VULKAN_ARM64 = "ad1efdbfa29e2d8c47cbdd42a0900f4207edf3dd584472f52efc1bb1a01ebf18"
 
 # Static because the engine environment is pinned to one CPython minor.
 _TORCH_CUDA_LIBS = os.path.join("lib", "python3.12", "site-packages", "nvidia", "cu13", "lib")

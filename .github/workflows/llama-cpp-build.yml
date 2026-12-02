@@ -172,7 +172,8 @@ jobs:
             build-essential \
             cuda-nvcc-${CUDA_VERSION_DASH} \
             cuda-cudart-dev-${CUDA_VERSION_DASH} \
-            libcublas-dev-${CUDA_VERSION_DASH}
+            libcublas-dev-${CUDA_VERSION_DASH} \
+            cuda-nvml-dev-${CUDA_VERSION_DASH}
           echo "${CUDA_HOME}/bin" >> "$GITHUB_PATH"
 
       - name: ccache
