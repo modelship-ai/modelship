@@ -2018,6 +2018,21 @@ class TestStartHead:
             serve_utils.start_head(20)
             assert os.environ[name] == expected
 
+    @pytest.mark.parametrize(("given", "expected"), [(None, "0"), ("250", "250")])
+    def test_turns_rays_memory_monitor_off(self, given, expected):
+        from modelship.deploy import serve_utils
+
+        with (
+            patch.dict(os.environ),
+            patch.object(serve_utils.ray, "init"),
+            patch.object(serve_utils, "prune_ray_sessions"),
+        ):
+            os.environ.pop("RAY_memory_monitor_refresh_ms", None)
+            if given is not None:
+                os.environ["RAY_memory_monitor_refresh_ms"] = given  # noqa: SIM112 — Ray's spelling.
+            serve_utils.start_head(20)
+            assert os.environ["RAY_memory_monitor_refresh_ms"] == expected  # noqa: SIM112 — Ray's spelling.
+
     @pytest.mark.parametrize("name", ["RAY_max_direct_call_object_size", "RAY_task_rpc_inlined_bytes_limit"])
     @pytest.mark.parametrize(("given", "expected"), [(None, str(64 * 1024**2)), ("1024", "1024")])
     def test_ray_sends_calls_up_to_64_mib_inline(self, name, given, expected):
@@ -2068,6 +2083,16 @@ class TestRayReadsTheCleanupSwitches:
     def test_ray_knows_the_switch(self, binary, name):
         with open(TestRayReadsTheThreadSwitches._binaries()[binary], "rb") as f:
             assert name in f.read()
+
+
+class TestRayReadsTheMemoryMonitorSwitch:
+    @pytest.mark.parametrize(
+        "text",
+        [b"memory_monitor_refresh_ms", b"set the environment variable `RAY_memory_monitor_refresh_ms` to zero"],
+    )
+    def test_the_raylet_knows_zero_turns_the_monitor_off(self, text):
+        with open(TestRayReadsTheThreadSwitches._binaries()["raylet"], "rb") as f:
+            assert text in f.read()
 
 
 class TestRayReadsTheThreadSwitches:
@@ -2565,6 +2590,21 @@ class TestJoinCluster:
                 os.environ[name] = given
             serve_utils.join_cluster("head:6380")
             assert os.environ[name] == expected
+
+    @pytest.mark.parametrize(("given", "expected"), [(None, "0"), ("250", "250")])
+    def test_turns_rays_memory_monitor_off(self, given, expected):
+        from modelship.deploy import serve_utils
+
+        with (
+            patch.dict(os.environ),
+            patch.object(serve_utils, "_join_ray_cluster"),
+            patch.object(serve_utils, "prune_ray_sessions"),
+        ):
+            os.environ.pop("RAY_memory_monitor_refresh_ms", None)
+            if given is not None:
+                os.environ["RAY_memory_monitor_refresh_ms"] = given  # noqa: SIM112 — Ray's spelling.
+            serve_utils.join_cluster("head:6380")
+            assert os.environ["RAY_memory_monitor_refresh_ms"] == expected  # noqa: SIM112 — Ray's spelling.
 
     @pytest.mark.parametrize("name", ["RAY_max_direct_call_object_size", "RAY_task_rpc_inlined_bytes_limit"])
     @pytest.mark.parametrize(("given", "expected"), [(None, str(64 * 1024**2)), ("1024", "1024")])

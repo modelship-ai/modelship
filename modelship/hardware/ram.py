@@ -11,23 +11,28 @@ from modelship.logging import get_logger
 
 logger = get_logger("hardware")
 
-# A memory budget leaves 5% of RAM plus 1 GiB unused, and also the RAM Ray's OOM killer keeps free.
+# A memory budget leaves 5% of RAM plus 1 GiB unused, and also the headroom `oom_headroom` returns.
 RAM_RESERVE_FRACTION = 0.05
 RAM_RESERVE_FIXED_BYTES = 1024**3
 # Ray reads each setting from an env var named RAY_<setting>.
 _RAY_THRESHOLD_ENV = "RAY_memory_usage_threshold"
 _RAY_MONITOR_REFRESH_ENV = "RAY_memory_monitor_refresh_ms"
 _RAY_MEMORY_USAGE_THRESHOLD = 0.95  # Ray's default
+_KERNEL_OOM_HEADROOM = 0.05
 
 
 def ram_reserve_bytes(total_bytes: int) -> int:
-    return int(total_bytes * (RAM_RESERVE_FRACTION + ray_kill_headroom())) + RAM_RESERVE_FIXED_BYTES
+    return int(total_bytes * (RAM_RESERVE_FRACTION + oom_headroom())) + RAM_RESERVE_FIXED_BYTES
 
 
-def ray_kill_headroom() -> float:
-    """Fraction of RAM that Ray kills workers to keep free, or 0 if its memory monitor is off."""
-    if os.environ.get(_RAY_MONITOR_REFRESH_ENV, "").strip() == "0":
-        return 0.0
+def oom_headroom() -> float:
+    """Fraction of RAM a memory budget keeps free so the node doesn't reach an OOM killer; read by `ram_reserve_bytes`.
+
+    With Ray's memory monitor off, the default, it is room before the kernel's killer. With the monitor on, it is
+    the RAM above `RAY_memory_usage_threshold`, where Ray starts killing workers."""
+    # Unset is off: `start_head` and `join_cluster` default the refresh interval to 0.
+    if os.environ.get(_RAY_MONITOR_REFRESH_ENV, "").strip() in ("", "0"):
+        return _KERNEL_OOM_HEADROOM
     try:
         threshold = float(os.environ.get(_RAY_THRESHOLD_ENV, _RAY_MEMORY_USAGE_THRESHOLD))
     except ValueError:
