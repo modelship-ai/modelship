@@ -175,7 +175,7 @@ class TestRamReserve:
         monkeypatch.delenv("RAY_memory_usage_threshold", raising=False)
         monkeypatch.delenv("RAY_memory_monitor_refresh_ms", raising=False)
 
-    def test_covers_the_os_and_rays_kill_headroom(self):
+    def test_covers_the_os_and_the_oom_headroom(self):
         from modelship.hardware.ram import ram_reserve_bytes
 
         assert ram_reserve_bytes(100 * self._GIB) == int(100 * self._GIB * 0.10) + self._GIB
@@ -183,28 +183,34 @@ class TestRamReserve:
     def test_follows_rays_threshold(self, monkeypatch):
         from modelship.hardware.ram import ram_reserve_bytes
 
+        monkeypatch.setenv("RAY_memory_monitor_refresh_ms", "250")
         monkeypatch.setenv("RAY_memory_usage_threshold", "0.8")
         assert ram_reserve_bytes(100 * self._GIB) == pytest.approx(100 * self._GIB * 0.25 + self._GIB, abs=1)
 
-    def test_a_disabled_monitor_keeps_no_headroom(self, monkeypatch):
-        from modelship.hardware.ram import ray_kill_headroom
+    @pytest.mark.parametrize("refresh_ms", [None, "0"])
+    def test_a_disabled_monitor_keeps_five_percent(self, monkeypatch, refresh_ms):
+        from modelship.hardware.ram import oom_headroom
 
-        monkeypatch.setenv("RAY_memory_monitor_refresh_ms", "0")
-        assert ray_kill_headroom() == 0.0
+        if refresh_ms is not None:
+            monkeypatch.setenv("RAY_memory_monitor_refresh_ms", refresh_ms)
+        monkeypatch.setenv("RAY_memory_usage_threshold", "0.8")
+        assert oom_headroom() == 0.05
 
     @pytest.mark.parametrize("value", ["high", "nan", "inf", "-inf", "0", "-0.5", "1.5"])
     def test_an_invalid_threshold_takes_rays_default(self, monkeypatch, value):
-        from modelship.hardware.ram import ram_reserve_bytes, ray_kill_headroom
+        from modelship.hardware.ram import oom_headroom, ram_reserve_bytes
 
+        monkeypatch.setenv("RAY_memory_monitor_refresh_ms", "250")
         monkeypatch.setenv("RAY_memory_usage_threshold", value)
-        assert ray_kill_headroom() == pytest.approx(0.05)
+        assert oom_headroom() == pytest.approx(0.05)
         assert ram_reserve_bytes(100 * self._GIB) == pytest.approx(100 * self._GIB * 0.10 + self._GIB, abs=1)
 
     def test_a_threshold_of_one_keeps_no_headroom(self, monkeypatch):
-        from modelship.hardware.ram import ray_kill_headroom
+        from modelship.hardware.ram import oom_headroom
 
+        monkeypatch.setenv("RAY_memory_monitor_refresh_ms", "250")
         monkeypatch.setenv("RAY_memory_usage_threshold", "1")
-        assert ray_kill_headroom() == 0.0
+        assert oom_headroom() == 0.0
 
 
 class TestCudaIntegratedOrdinals:

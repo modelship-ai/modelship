@@ -299,7 +299,7 @@ This never gates the OpenAI API (`gateway.port`) or Prometheus metrics
 | `image.variant` | `cuda` | `cuda`\|`cpu`\|`vulkan`\|`thin`; anything else fails rendering. Worker default — appends `-cuda`/`-cpu`/`-vulkan` to the tag (`thin` is bare). Set `cpu` on CPU-only clusters, or per worker group for a mixed cluster. Does **not** affect the head (see below) |
 | `podSecurityContext` / `workerGroups[].podSecurityContext` | UID/GID/fsGroup `1000` | The security context of every pod the chart runs; a worker group's keys win over the cluster-wide ones. AMD and Intel GPUs need the host's render group in `supplementalGroups` (see [AMD and Intel GPUs](#amd-and-intel-gpus)) |
 | `head.image.variant` | `thin` | The head and the chart's Jobs always default to `thin` regardless of `image.variant` above — override only if you genuinely want model capacity on the head |
-| `rayVersion` | `2.60.0` | Must match the Ray in the image |
+| `rayVersion` | `2.60.1` | Must match the Ray in the image |
 | `models.config` | `models: []` | Your model set |
 | `gateway.autoscaling.minReplicas` / `maxReplicas` | `1` / `4` | Range the API gateway autoscales in; a `minReplicas` of 2 or more (with ≥1 worker) gives routing/ingress HA |
 | `gateway.autoscaling.targetOngoingRequests` | `64` | Ongoing requests per gateway replica that autoscaling aims for |

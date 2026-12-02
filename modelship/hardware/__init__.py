@@ -8,8 +8,8 @@ from modelship.hardware.profile import GpuCount, GPUInfo, HardwareProfile
 from modelship.hardware.ram import (
     detect_available_ram_bytes,
     detect_ram_bytes,
+    oom_headroom,
     ram_reserve_bytes,
-    ray_kill_headroom,
     shared_gpu_free_bytes,
 )
 
@@ -24,7 +24,7 @@ __all__ = [
     "discover_hardware",
     "gpu_share_bytes",
     "gpu_share_fraction",
+    "oom_headroom",
     "ram_reserve_bytes",
-    "ray_kill_headroom",
     "shared_gpu_free_bytes",
 ]

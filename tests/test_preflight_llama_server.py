@@ -425,7 +425,7 @@ class TestLlamaServerPreflightArgs:
 
 
 _CPU_HW = HardwareProfile(ram_bytes=16 * 1024**3, available_ram_bytes=12 * 1024**3)
-# 12 GiB free, less 5% of 16 GiB, Ray's 5% kill headroom and 1024 MiB.
+# 12 GiB free, less 5% of 16 GiB, the 5% OOM headroom and 1024 MiB.
 _CPU_BUDGET_MIB = 9625
 _PHYSICAL_MIB = 32768
 _FIT_STDOUT = "-c 4096 -ngl -1\n"
