@@ -1,0 +1,12 @@
+models:
+  - name: gemma
+    model: "unsloth/gemma-4-26B-A4B-it-GGUF:*UD-Q4_K_XL.gguf"
+    loader: llama_server
+    usecase: generate
+    num_gpus: 1
+    preflight: false
+    llama_server_config:
+      spec:
+        type: draft-mtp
+        draft_model: "unsloth/gemma-4-26B-A4B-it-GGUF:mtp-*.gguf"
+        draft_n_max: 2

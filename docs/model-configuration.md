@@ -354,7 +354,7 @@ If it's unset (the default), or a request doesn't carry the header, the caller l
 | `autoscaling_config` | object | Autoscale replicas with load instead of a fixed `num_replicas` (see [Autoscaling](#autoscaling)). A `vllm` or `llama_server` model with it must [set its context length](#scaling-a-deployment) |
 | `max_ongoing_requests` | int | Per-replica Ray Serve concurrency cap (default: Ray Serve's own default). Streaming requests hold a slot for the whole generation, so a low cap throttles upstream of the engine |
 | `node_selector` | map | Ray node labels the model's nodes must match, as `{key: value}`; a value can also be `!value`, `in(a,b)` or `!in(a,b)`. Every node has `modelship/variant`, `modelship/os` and `modelship/hostname`, plus its `--node-labels`, and on Kubernetes `ray.io/node-group` (the worker group's name); `mship info --<variant>` lists each node's. A `modelship/variant` key replaces the variants modelship picks for the loader. Default `{}`. See [Multi-node clusters](#multi-node-clusters) |
-| `preflight` | bool | Preflight's hardware auto-sizing and its check that the model fits. Default `true`. `false` runs the model on loader/library defaults plus explicit config, and its engine still gets the deploy's [memory budget](#the-memory-budget). Loaders without a preflight (`diffusers`, `whispercpp`, `sherpa_onnx`) ignore it. Useful for benchmarking |
+| `preflight` | bool | Default `true`. Preflight sizes the model for its node before the engine starts, and refuses a model it can't fit. `false` skips it: the model runs on its explicit config plus the engine's own defaults, and the engine still gets the deploy's [memory budget](#the-memory-budget). Nothing then checks that the model fits, which is the operator's to get right ([Preflight off](#preflight-off)). Loaders without a preflight (`diffusers`, `whispercpp`, `sherpa_onnx`) ignore it. Required to be `false` with `llama_server_config.spec` |
 | `vllm_engine_kwargs` | object | vLLM engine options (see [vLLM Loader](#vllm-loader)) |
 | `diffusers_config` | object | Diffusers pipeline options (see [Diffusers Loader](#diffusers-loader)) |
 | `llama_server_config` | object | llama-server loader options (see [llama_server Loader](#llama_server-loader)) |
@@ -380,6 +380,21 @@ Every replica of a loader with a memory setting works out how much memory it may
 | `diffusers` | `torch.cuda.set_per_process_memory_fraction` on a fractional `num_gpus` |
 
 A value you set in the model's config wins. When the GPU probe reads no GPU, the engine keeps its own defaults and the replica logs a warning. Each replica logs its budget once, with the figures it came from and the setting it became. So a whole-GPU `vllm` deploy next to other memory users loads with a smaller KV cache instead of failing at startup, and a fractional deploy can come out below its share when the GPU has less free.
+
+### Preflight off
+
+With `preflight: false`, a replica starts its engine without preflight's sizing, and nothing checks first that the model fits. Each engine still gets the [memory budget](#the-memory-budget), and fits what it can inside it on its own:
+
+| Loader | Left to the engine | When the model doesn't fit |
+|---|---|---|
+| `llama_server` | llama.cpp's own fit places an unset `n_ctx` and `n_gpu_layers` inside the budget on a GPU. It doesn't check RAM: a CPU deploy without `n_ctx` takes the model's full training context per slot, and on a GPU nothing checks what stays in RAM. A speculative-decoding drafter (`spec`) may be left out of its fit. | llama.cpp logs that its fit failed and loads anyway. The node then runs out of memory (below). |
+| `vllm` | vLLM measures the model and puts its KV cache into `gpu_memory_utilization`, still derived from the budget. Preflight's fixes are skipped: room for an MLA model's workspace, `max_num_seqs` for hybrid models, `max_num_batched_tokens` for multimodal ones, and the CPU KV-cache sizing. | vLLM refuses to start, and the replica's load fails. |
+| `stable_diffusion_cpp` | A fractional deploy still gets `max_vram`. Preflight's `auto_fit: false` and CPU `vae_tiling` aren't set. | sd.cpp's auto-fit moves what doesn't fit into RAM, then reads the rest from disk as it runs, much slower. |
+| `diffusers` | No preflight, so the same with it on or off: a fractional deploy gets `torch.cuda.set_per_process_memory_fraction`, a whole GPU or the CPU nothing. | PyTorch fails with an out-of-memory error when the pipeline loads or when a request allocates past the limit. |
+
+`whispercpp` and `sherpa_onnx` have neither a preflight nor a memory setting.
+
+When a node runs out of memory, the kernel kills the process using the most memory: normally a model's backend, though not always the model that ran out ([Troubleshooting](troubleshooting.md#a-models-backend-is-killed-for-low-memory-on-a-dgx-spark)). llama.cpp and vLLM allocate their context while they load, so a model too big for its node fails while loading, and once its replicas have failed often enough it is [stopped](troubleshooting.md#a-model-was-stopped-its-replicas-kept-dying-while-loading).
 
 ## Sharing one GPU
 
@@ -628,6 +643,7 @@ Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/lla
 | `reasoning_budget_message` | string | — | Text written before the end-of-thinking marker when the budget runs out (`--reasoning-budget-message`). A sentence there gives cleaner answers, as on [vLLM](#limiting-thinking) |
 | `reasoning_preserve` | bool | `None` (the chat template's own default) | `true` keeps the reasoning of past turns in the prompt (`--reasoning-preserve`), `false` drops it (`--no-reasoning-preserve`), on templates that support it |
 | `media_allow_private_urls` | bool | `false` | Let llama-server fetch `image_url`/`audio_url` media from localhost and private (LAN) addresses (`--media-allow-private-urls`). Off, such a URL is refused; `data:` URIs and public URLs work either way |
+| `spec` | map | — | Speculative decoding with an MTP head; off when absent. Needs `preflight: false` — see [Speculative decoding (MTP)](#speculative-decoding-mtp) |
 
 On a GPU deploy, whatever doesn't fit on the GPU (layers, or a MoE model's experts) stays in RAM. `llama fit-params` sizes only the GPU, so preflight then asks it what the fitted launch keeps in RAM and refuses the deploy when that is more than the node has free, after the same reserve a CPU deploy keeps. Weights count even though llama.cpp maps them from the file: a model that pages its weights from disk is too slow to use. On a GPU that uses system RAM (a DGX Spark's GB10, an AMD iGPU), the GPU's part, a vision model's `mmproj` included, and the RAM part come out of the same free memory and are checked together.
 
@@ -669,6 +685,41 @@ models:
     llama_server_config:
       mmproj: "lmstudio-community/Qwen3-VL-8B-Instruct-GGUF:mmproj-Qwen3-VL-8B-Instruct-F16.gguf"
 ```
+
+### Speculative decoding (MTP)
+
+Set `spec` to draft tokens with a model's multi-token-prediction head (llama.cpp's `--spec-type draft-mtp`). The head is either in the model's own GGUF, or a separate file named by `draft_model`.
+
+```yaml
+models:
+  - name: gemma
+    model: "unsloth/gemma-4-26B-A4B-it-GGUF:*UD-Q4_K_XL.gguf"
+    loader: llama_server
+    usecase: generate
+    num_gpus: 1
+    preflight: false
+    llama_server_config:
+      spec:
+        type: draft-mtp
+        draft_model: "unsloth/gemma-4-26B-A4B-it-GGUF:mtp-*.gguf"
+        draft_n_max: 2
+```
+
+Every field of `spec` but `type` is optional. An unset one passes no flag, so llama-server's own default applies.
+
+| Field | Type | Flag | Description |
+|---|---|---|---|
+| `type` | `draft-mtp` | `--spec-type` | Required |
+| `draft_model` | string | `-md` | The MTP head's GGUF, written like `mmproj`: `repo:file`, `repo:glob` (subfolders match), a local file or a local `dir:glob`. It is downloaded like the model, and llama-server gets its local path. Leave it out when the MTP layers are in the model's own GGUF |
+| `draft_n_max` | int ≥ 1 | `--spec-draft-n-max` | Number of tokens to draft |
+| `draft_n_min` | int ≥ 0 | `--spec-draft-n-min` | Minimum number of drafted tokens to use |
+| `draft_p_min` | float, 0–1 | `--spec-draft-p-min` | Minimum speculative decoding probability |
+| `draft_cache_type_k` / `draft_cache_type_v` | string | `-ctkd` / `-ctvd` | The drafter's KV cache types, from the same list as `cache_type_k` |
+| `draft_n_gpu_layers` | int, `auto` or `all` | `-ngld` | The drafter's layers on the GPU. Not passed when `num_gpus` is `0` |
+| `draft_n_ubatch` | int ≥ 1 | `--spec-draft-n-ubatch` | The drafter's physical batch size |
+
+- `spec` needs `preflight: false`: `llama fit-params` can't size a drafter. See [Preflight off](#preflight-off).
+- Leave room for the drafter: llama.cpp's own fit may not count it.
 
 ### Embeddings (GGUF)
 
