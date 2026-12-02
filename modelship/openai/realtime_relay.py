@@ -140,14 +140,16 @@ class _Relay:
             # deleted (a pipeline replaced or removed) never returns.
             with contextlib.suppress(Exception):
                 await self.websocket.close(code=code)
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(self._end_at_replica(), _END_CALLS_S)
+            await self._end_at_replica()
 
     async def _end_at_replica(self) -> None:
-        """Tells the session's replica its client left, unless it heard already, and stops the session's stream."""
+        """Tells the session's replica its client left, unless it heard already, and stops the session's stream. Each
+        call gets its own limit, and stopping the stream doesn't depend on the first call succeeding."""
         if not self._left:
-            await self._leave()
-        await self.link.stop()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._leave(), _END_CALLS_S)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self.link.stop(), _END_CALLS_S)
 
     async def _pump(self, stream: AsyncIterator[RealtimeFrame]) -> int:
         """Sends the session's frames to the client until the session ends; the close code it ended with."""

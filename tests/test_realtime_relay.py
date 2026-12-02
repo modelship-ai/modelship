@@ -273,3 +273,15 @@ class TestEndingAtAGoneReplica:
         task, websocket = await _relay(link)
         await asyncio.wait_for(task, 5)
         assert websocket.closed == 1011
+
+    @pytest.mark.asyncio
+    async def test_the_stream_is_stopped_when_telling_the_replica_the_client_left_fails(self):
+        class _FailingLeave(_Link):
+            async def leave(self, key: str) -> None:
+                raise ConnectionError("replica unreachable")
+
+        link = _FailingLeave(ConnectionError("replica died"), held=False)
+        task, websocket = await _relay(link)
+        await task
+        assert websocket.closed == 1011
+        assert link.stopped
