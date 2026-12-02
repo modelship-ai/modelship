@@ -646,11 +646,11 @@ pyyaml==6.0.3 \
     #   huggingface-hub
     #   ray
     #   uvicorn
-ray==2.60.0 \
-    --hash=sha256:0f08c7af063583b68be55feab90dd056255d4d689a37e67bc94fcad79800a29e \
-    --hash=sha256:897c66d944c908d7c7475a37232dcfb15c1413f8e5cc7aeeaec0784ef101eb59 \
-    --hash=sha256:b951b40965947a63615830916be04f26440d234de1e9a29dbf2155d03fa9ad2a \
-    --hash=sha256:b9ee3d2bd3210b97e2e253046333a12e08617c6fb3e6a1fac082689d6709660a
+ray==2.60.1 \
+    --hash=sha256:323305504ecd8363d033811b921ac404b982074e663784b47e98d42beb0c9abd \
+    --hash=sha256:55b367a69cbb9036ba91ad8e38f42a4bd27cc860637e18554d79b783f743098a \
+    --hash=sha256:9efc064e268ae33af10a20e7e1869dc7b8b47a7d2177db50665c925f4b819b07 \
+    --hash=sha256:f54dff964e4ea2b3cb988966b12a370a69efc002d1156c34181e726ee235248a
     # via mship-engine
 ray-haproxy==2.8.25 ; sys_platform == 'linux' \
     --hash=sha256:51671f11afb571ed5b37042f9287daf48de235f2d32ad18b732ee9587e9ad076 \
