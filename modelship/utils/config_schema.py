@@ -137,7 +137,7 @@ class LlamaServerSpecConfig(_StrictModel):
 
     type: Literal["draft-mtp"]
     # Unset, the MTP layers are in the model's own GGUF.
-    draft_model: str | None = None
+    draft_model: str | None = Field(default=None, min_length=1)
     # Checked by `resolve_all_model_sources`, downloaded by
     # `BaseInfer.ensure_downloaded`, which overwrites `draft_model` above.
     _pinned_draft_model: "PinnedSource | None" = PrivateAttr(default=None)

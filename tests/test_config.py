@@ -1004,6 +1004,10 @@ class TestLlamaServerSpec:
         with pytest.raises(ValidationError):
             self._cfg(spec)
 
+    def test_an_empty_draft_model_is_refused(self):
+        with pytest.raises(ValidationError, match="draft_model"):
+            self._cfg({"type": "draft-mtp", "draft_model": ""})
+
     def test_refused_with_preflight_on(self):
         message = "llama_server_config.spec needs preflight: false: preflight can't size a speculative-decoding drafter"
         with pytest.raises(ValidationError, match=message):
