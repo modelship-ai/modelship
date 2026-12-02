@@ -29,6 +29,8 @@ logger = get_logger("realtime")
 
 # how long a session whose client left has to end before its stream is stopped
 _WIND_DOWN_S = 10.0
+# how long the calls that end a session at its replica may take, since that replica may be gone
+_END_CALLS_S = 5.0
 
 
 class PipelineLink(Protocol):
@@ -134,13 +136,20 @@ class _Relay:
         finally:
             for task in tasks:
                 task.cancel()
-            if not self._left:
-                with contextlib.suppress(Exception):
-                    await self._leave()
-            with contextlib.suppress(Exception):
-                await self.link.stop()
+            # The client is closed first: the calls below go to the session's replica, and a call to an app that was
+            # deleted (a pipeline replaced or removed) never returns.
             with contextlib.suppress(Exception):
                 await self.websocket.close(code=code)
+            await self._end_at_replica()
+
+    async def _end_at_replica(self) -> None:
+        """Tells the session's replica its client left, unless it heard already, and stops the session's stream. Each
+        call gets its own limit, and stopping the stream doesn't depend on the first call succeeding."""
+        if not self._left:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._leave(), _END_CALLS_S)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self.link.stop(), _END_CALLS_S)
 
     async def _pump(self, stream: AsyncIterator[RealtimeFrame]) -> int:
         """Sends the session's frames to the client until the session ends; the close code it ended with."""
