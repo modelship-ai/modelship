@@ -9,6 +9,7 @@ import pytest
 
 from modelship.infer.pipelines import relay
 from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, RealtimeOpening
+from modelship.openai import realtime_relay
 from modelship.openai.realtime_relay import serve_relay
 
 VOICE = {"name": "voice", "type": "assistant", "assistant_config": {"stt": "w"}}
@@ -236,4 +237,39 @@ class TestRelaying:
         task, websocket = await _relay(link)
         await websocket.inbound.put("e0")
         await task
+        assert websocket.closed == 1011
+
+
+class _GoneLink(_Link):
+    """A replica whose app was deleted: its stream fails, and a call to it never returns."""
+
+    def __init__(self) -> None:
+        super().__init__(ConnectionError("replica died"), held=False)
+        self.calls = asyncio.Event()
+
+    async def leave(self, key: str) -> None:
+        self.calls.set()
+        await asyncio.Event().wait()
+
+    async def stop(self) -> None:
+        self.calls.set()
+        await asyncio.Event().wait()
+
+
+class TestEndingAtAGoneReplica:
+    @pytest.mark.asyncio
+    async def test_the_client_is_closed_before_the_replica_is_called(self, monkeypatch):
+        monkeypatch.setattr(realtime_relay, "_END_CALLS_S", 30.0)
+        link = _GoneLink()
+        task, websocket = await _relay(link)
+        await link.calls.wait()
+        assert websocket.closed == 1011
+        task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_calls_to_a_replica_that_never_answers_end_after_their_limit(self, monkeypatch):
+        monkeypatch.setattr(realtime_relay, "_END_CALLS_S", 0.05)
+        link = _GoneLink()
+        task, websocket = await _relay(link)
+        await asyncio.wait_for(task, 5)
         assert websocket.closed == 1011

@@ -13,6 +13,7 @@ import wave
 import httpx
 import pytest
 import yaml
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from modelship.infer.pipelines.assistant.codecs import to_pcm16
@@ -97,6 +98,61 @@ class TestPipelines:
         assert _app(VOICE) not in serve_apps()
         assert "voice" not in _listed()
         assert _first_event("?model=voice")["error"]["code"] == "model_not_found"
+
+
+def _closed_with(ws, timeout: float) -> int | None:
+    """The close code *ws* gets within *timeout* seconds, reading past any events; None while it stays open."""
+    end = time.monotonic() + timeout
+    try:
+        while (left := end - time.monotonic()) > 0:
+            ws.recv(timeout=left)
+    except ConnectionClosed as closed:
+        return closed.rcvd.code if closed.rcvd else None
+    except TimeoutError:
+        pass
+    return None
+
+
+# Serve stops a deleted pipeline's replica after its graceful shutdown timeout (20 s), and the session it held ends then.
+_SESSION_ENDS_S = 90
+
+
+@pytest.mark.integration
+class TestSessionsOfADeletedPipeline:
+    """A session on a pipeline that is replaced or removed is closed when its replica goes, and a new one opens on
+    what replaced it."""
+
+    def _deploy(self, model_deployer, tmp_path_factory, pipelines: list[dict], name: str, *args: str) -> None:
+        config = tmp_path_factory.mktemp(name) / "models.yaml"
+        config.write_text(yaml.dump({"models": [STT], "pipelines": pipelines}))
+        model_deployer.run("--config", str(config), *args, log_name=name)
+
+    @pytest.fixture(autouse=True)
+    def _voice(self, model_deployer, tmp_path_factory):
+        self._deploy(model_deployer, tmp_path_factory, [VOICE], "realtime-deleted", "--reconcile")
+        model_deployer.forget()
+        yield
+        model_deployer.deploy()
+
+    def test_a_session_on_a_replaced_pipeline_is_closed_and_a_new_one_opens_on_the_replacement(
+        self, model_deployer, tmp_path_factory
+    ):
+        with connect(f"{REALTIME}?model=voice", open_timeout=30) as ws:
+            assert json.loads(ws.recv(timeout=30))["type"] == "session.created"
+            terse = {
+                **VOICE,
+                "assistant_config": {**VOICE["assistant_config"], "session_defaults": {"instructions": "Be terse."}},
+            }
+            self._deploy(model_deployer, tmp_path_factory, [terse], "realtime-replaced")
+            assert _closed_with(ws, _SESSION_ENDS_S) == 1011
+        event = _first_event("?model=voice")
+        assert (event["type"], event["session"]["instructions"]) == ("session.created", "Be terse.")
+
+    def test_a_session_on_a_removed_pipeline_is_closed(self, model_deployer, tmp_path_factory):
+        with connect(f"{REALTIME}?model=voice", open_timeout=30) as ws:
+            assert json.loads(ws.recv(timeout=30))["type"] == "session.created"
+            self._deploy(model_deployer, tmp_path_factory, [], "realtime-removed", "--reconcile")
+            assert _closed_with(ws, _SESSION_ENDS_S) == 1011
 
 
 def _until(ws, kind: str) -> list[dict]:
