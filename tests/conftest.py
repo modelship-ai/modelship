@@ -321,6 +321,38 @@ MODEL_CONFIGS: dict[str, dict] = {
             "trust_remote_code": True,
         },
     },
+    "mtp-drafter-llama-server": {
+        "name": "mtp-drafter-llama-server",
+        # The MTP head is a separate GGUF, passed as `draft_model`.
+        "model": "unsloth/gemma-4-E2B-it-GGUF:*Q4_K_M.gguf",
+        "usecase": "generate",
+        "loader": "llama_server",
+        "num_cpus": 2,
+        "preflight": False,
+        "llama_server_config": {
+            "n_ctx": 4096,
+            "parallel": 2,
+            "spec": {
+                "type": "draft-mtp",
+                "draft_model": "unsloth/gemma-4-E2B-it-GGUF:mtp-gemma-4-E2B-it.gguf",
+                "draft_n_max": 2,
+            },
+        },
+    },
+    "mtp-in-model-llama-server": {
+        "name": "mtp-in-model-llama-server",
+        # The MTP layers are in the model's own GGUF.
+        "model": "unsloth/Qwen3.5-0.8B-MTP-GGUF:*Q4_K_M.gguf",
+        "usecase": "generate",
+        "loader": "llama_server",
+        "num_cpus": 2,
+        "preflight": False,
+        "llama_server_config": {
+            "n_ctx": 4096,
+            "parallel": 2,
+            "spec": {"type": "draft-mtp", "draft_n_max": 2},
+        },
+    },
     "stt-model": {
         "name": "stt-model",
         "model": "openai/whisper-tiny",

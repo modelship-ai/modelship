@@ -125,3 +125,34 @@ class TestLlamaServerGgufRule:
             resolve_all_model_sources(ModelshipConfig(models=[cfg]))
         assert cfg.llama_server_config is not None
         assert cfg.llama_server_config._pinned_mmproj == mmproj_pin
+
+
+class TestLlamaServerDraftModel:
+    def _cfg(self, draft_model: str) -> ModelshipModelConfig:
+        return _make_cfg(
+            loader=ModelLoader.llama_server,
+            num_gpus=0,
+            preflight=False,
+            llama_server_config={"spec": {"type": "draft-mtp", "draft_model": draft_model}},
+        )
+
+    def test_a_gguf_draft_model_is_pinned(self):
+        cfg = self._cfg("some/repo-GGUF:mtp-*.gguf")
+        draft_pin = _GGUF_PIN._replace(filename="mtp-model.gguf")
+        with patch("modelship.utils.sources.check_model_source", side_effect=[_GGUF_PIN, draft_pin]):
+            resolve_all_model_sources(ModelshipConfig(models=[cfg]))
+        assert cfg.llama_server_config is not None and cfg.llama_server_config.spec is not None
+        assert cfg.llama_server_config.spec._pinned_draft_model == draft_pin
+
+    def test_a_draft_model_that_is_not_a_gguf_file_is_rejected(self):
+        cfg = self._cfg("some/repo-GGUF:mtp.bin")
+        with (
+            patch(
+                "modelship.utils.sources.check_model_source",
+                side_effect=[_GGUF_PIN, _GGUF_PIN._replace(filename="mtp.bin")],
+            ),
+            pytest.raises(
+                ValueError, match=re.escape("draft_model 'some/repo-GGUF:mtp.bin' does not resolve to a GGUF")
+            ),
+        ):
+            resolve_all_model_sources(ModelshipConfig(models=[cfg]))

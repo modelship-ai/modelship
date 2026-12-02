@@ -81,7 +81,7 @@ class ClientDisconnectedError(Exception):
 
 
 async def _download_companion(pinned: PinnedSource, model_name: str, label: str) -> str:
-    """The local path of a GGUF a llama_server model loads beside its own; for `BaseInfer.ensure_downloaded`."""
+    """Downloads a llama_server model's second GGUF, whose config key is *label*, and returns its path."""
     try:
         path = await locked_download(pinned, model_name)
     except ModelSourceError:
@@ -139,6 +139,11 @@ class BaseInfer[Prepared](ABC):
             # Clearing the pin makes a second call a no-op.
             llama_cfg.mmproj = await _download_companion(llama_cfg._pinned_mmproj, model_config.name, "mmproj")
             llama_cfg._pinned_mmproj = None
+
+        spec = llama_cfg.spec if llama_cfg is not None else None
+        if spec is not None and spec._pinned_draft_model is not None:
+            spec.draft_model = await _download_companion(spec._pinned_draft_model, model_config.name, "draft_model")
+            spec._pinned_draft_model = None
 
     async def run_blocking(self, fn: Callable[[threading.Event], T], *, exclusive: bool = True) -> T:
         if exclusive:

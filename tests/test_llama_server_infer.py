@@ -141,6 +141,58 @@ class TestFitMargin:
         assert infer._fit_margin_mib is None
 
 
+class TestSpecArgs:
+    """`llama_server_config.spec` passes one speculative-decoding flag per field set."""
+
+    _FLAGS = (
+        "--spec-type",
+        "-md",
+        "--spec-draft-n-max",
+        "--spec-draft-n-min",
+        "--spec-draft-p-min",
+        "-ctkd",
+        "-ctvd",
+        "-ngld",
+        "--spec-draft-n-ubatch",
+    )
+    _EVERY_FIELD: ClassVar[dict] = {
+        "type": "draft-mtp",
+        "draft_model": "/cache/mtp.gguf",
+        "draft_n_max": 2,
+        "draft_n_min": 0,
+        "draft_p_min": 0.0,
+        "draft_cache_type_k": "q8_0",
+        "draft_cache_type_v": "q4_0",
+        "draft_n_gpu_layers": "all",
+        "draft_n_ubatch": 128,
+    }
+
+    def _spec_flags(self, spec: dict | None, num_gpus: float = 1) -> dict[str, str]:
+        config = LlamaServerConfig.model_validate({"spec": spec})
+        model = _make_config(num_gpus=num_gpus, preflight=False)
+        args = llama_server_infer.serve_args("/m.gguf", model, config, None)
+        return {flag: args[args.index(flag) + 1] for flag in self._FLAGS if flag in args}
+
+    def test_no_spec_passes_no_flag(self):
+        assert self._spec_flags(None) == {}
+
+    def test_only_the_type_set_passes_only_the_type(self):
+        assert self._spec_flags({"type": "draft-mtp"}) == {"--spec-type": "draft-mtp"}
+
+    def test_every_field_maps_to_its_flag(self):
+        values = ("draft-mtp", "/cache/mtp.gguf", "2", "0", "0.0", "q8_0", "q4_0", "all", "128")
+        assert self._spec_flags(self._EVERY_FIELD) == dict(zip(self._FLAGS, values, strict=True))
+
+    def test_no_drafter_layers_without_a_gpu(self):
+        assert "-ngld" not in self._spec_flags(self._EVERY_FIELD, num_gpus=0)
+
+    def test_the_replica_launches_with_the_spec_block(self):
+        with patch.object(llama_server_infer, "discover_hardware", return_value=HardwareProfile()):
+            infer = LlamaServerInfer(_make_config(preflight=False, spec={"type": "draft-mtp", "draft_n_max": 2}))
+        args = llama_server_infer.serve_args("/m.gguf", infer.model_config, infer.config, None)
+        assert args[args.index("--spec-draft-n-max") + 1] == "2"
+
+
 class TestContext:
     """A set n_ctx launches `-c n_ctx * parallel`; unset, llama-server fits the context itself."""
 

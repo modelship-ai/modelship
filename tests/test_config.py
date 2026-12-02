@@ -976,3 +976,53 @@ class TestResolveMaxModelLen:
         from modelship.utils.config_schema import VllmEngineConfig
 
         assert resolve_max_model_len(VllmEngineConfig()) == _AUTO_FIT_MAX_MODEL_LEN
+
+
+class TestLlamaServerSpec:
+    """`llama_server_config.spec`: llama-server's MTP speculative decoding, refused with preflight on."""
+
+    def _cfg(self, spec: dict, **fields) -> ModelshipModelConfig:
+        return ModelshipModelConfig.model_validate(
+            {
+                "name": "m",
+                "model": "org/repo:model.gguf",
+                "usecase": "generate",
+                "loader": "llama_server",
+                "preflight": False,
+                "llama_server_config": {"spec": spec},
+                **fields,
+            }
+        )
+
+    def test_draft_mtp_alone_is_accepted_with_every_other_field_unset(self):
+        server = self._cfg({"type": "draft-mtp"}).llama_server_config
+        assert server is not None and server.spec is not None
+        assert server.spec.model_dump(exclude={"type"}, exclude_none=True) == {}
+
+    @pytest.mark.parametrize("spec", [{}, {"type": "draft-simple"}, {"type": "draft-mtp", "draft_gpu": 0}])
+    def test_a_missing_or_other_type_and_an_unknown_key_are_refused(self, spec):
+        with pytest.raises(ValidationError):
+            self._cfg(spec)
+
+    def test_refused_with_preflight_on(self):
+        message = "llama_server_config.spec needs preflight: false: preflight can't size a speculative-decoding drafter"
+        with pytest.raises(ValidationError, match=message):
+            self._cfg({"type": "draft-mtp"}, preflight=True)
+
+    @pytest.mark.parametrize("layers", [0, 99, "auto", "all"])
+    def test_draft_n_gpu_layers_takes_a_count_or_llamas_words(self, layers):
+        server = self._cfg({"type": "draft-mtp", "draft_n_gpu_layers": layers}).llama_server_config
+        assert server is not None and server.spec is not None
+        assert server.spec.draft_n_gpu_layers == layers
+
+    def test_its_keys_are_cli_flags(self):
+        from modelship.deploy.config import validate_models
+        from modelship.utils.cli import parse_args
+
+        argv = ["--model", "org/repo:model.gguf", "--model.loader", "llama_server", "--model.usecase", "generate"]
+        argv += ["--model.preflight", "false"]
+        argv += ["--model.llama-server-config.spec.type", "draft-mtp"]
+        argv += ["--model.llama-server-config.spec.draft-model", "x"]
+        server = validate_models(parse_args("deploy", argv).models).models[0].llama_server_config
+        assert server is not None and server.spec is not None
+        assert server.spec.draft_model == "x"

@@ -32,6 +32,7 @@ _PIPELINE_APP_NAME_RE = re.compile(rf"([^.]+)\.(.+)-p[0-9a-f]{{{FINGERPRINT_LEN}
 _FINGERPRINT_EXCLUDED_FIELDS = {"name", "num_replicas", "autoscaling_config"}
 
 ChatTemplateContentFormatOption = Literal["auto", "string", "openai"]
+LlamaKvCacheType = Literal["f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"]
 
 
 class ModelUsecase(StrEnum):
@@ -130,6 +131,26 @@ class DiffusersConfig(_StrictModel):
     guidance_scale: float = 7.5
 
 
+class LlamaServerSpecConfig(_StrictModel):
+    """``llama_server_config.spec``: llama-server's speculative decoding with an MTP head. An unset field passes no
+    flag."""
+
+    type: Literal["draft-mtp"]
+    # Unset, the MTP layers are in the model's own GGUF.
+    draft_model: str | None = None
+    # Checked by `resolve_all_model_sources`, downloaded by
+    # `BaseInfer.ensure_downloaded`, which overwrites `draft_model` above.
+    _pinned_draft_model: "PinnedSource | None" = PrivateAttr(default=None)
+    draft_n_max: int | None = Field(default=None, ge=1)
+    draft_n_min: int | None = Field(default=None, ge=0)
+    draft_p_min: float | None = Field(default=None, ge=0, le=1)
+    draft_cache_type_k: LlamaKvCacheType | None = None
+    draft_cache_type_v: LlamaKvCacheType | None = None
+    # Used only with a GPU.
+    draft_n_gpu_layers: int | Literal["auto", "all"] | None = None
+    draft_n_ubatch: int | None = Field(default=None, ge=1)
+
+
 class LlamaServerConfig(_StrictModel):
     """Tunables for the ``llama_server`` loader, which drives a `llama-server`
     subprocess over its native OpenAI-compatible HTTP API."""
@@ -155,8 +176,8 @@ class LlamaServerConfig(_StrictModel):
     cache_ram_mib: int = Field(default=0, ge=-1)
     ubatch_size: int = Field(default=512, ge=1)
     flash_attn: Literal["on", "off", "auto"] = "auto"
-    cache_type_k: Literal["f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"] = "f16"
-    cache_type_v: Literal["f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"] = "f16"
+    cache_type_k: LlamaKvCacheType = "f16"
+    cache_type_v: LlamaKvCacheType = "f16"
     # Proportional split across GPUs for offloading (`-ts`); None splits evenly.
     tensor_split: list[float] | None = Field(default=None, min_length=1)
     # `pattern=buffer` entries for `-ot`, e.g. `exps=CPU`.
@@ -167,6 +188,7 @@ class LlamaServerConfig(_StrictModel):
     reasoning_preserve: bool | None = None
     # llama-server fetches http(s) media URLs itself; unset, it refuses local and private addresses.
     media_allow_private_urls: bool = False
+    spec: LlamaServerSpecConfig | None = None
 
     @field_validator("flash_attn", "reasoning", mode="before")
     @classmethod
@@ -315,6 +337,15 @@ class ModelshipModelConfig(_StrictModel):
     @classmethod
     def sort_node_selector(cls, value: dict[str, str]) -> dict[str, str]:
         return sorted_node_selector(value)
+
+    @model_validator(mode="after")
+    def check_spec_has_preflight_off(self):
+        server = self.llama_server_config
+        if self.preflight and server is not None and server.spec is not None:
+            raise ValueError(
+                "llama_server_config.spec needs preflight: false: preflight can't size a speculative-decoding drafter"
+            )
+        return self
 
     @model_validator(mode="after")
     def check_autoscaling_excludes_num_replicas(self):

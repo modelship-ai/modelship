@@ -7,6 +7,7 @@ import pytest
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import (
     LlamaServerConfig,
+    LlamaServerSpecConfig,
     ModelLoader,
     ModelshipModelConfig,
     ModelUsecase,
@@ -137,3 +138,29 @@ class TestEnsureDownloadedMmproj:
             pytest.raises(ModelSourceError, match="stale"),
         ):
             await BaseInfer.ensure_downloaded(config)
+
+
+@pytest.mark.asyncio
+class TestEnsureDownloadedDraftModel:
+    async def test_downloads_overwrites_the_field_and_clears_the_pin(self):
+        config = ModelshipModelConfig(
+            name="m",
+            model="org/repo:model.gguf",
+            usecase=ModelUsecase.generate,
+            loader=ModelLoader.llama_server,
+            preflight=False,
+            llama_server_config=LlamaServerConfig(
+                spec=LlamaServerSpecConfig(type="draft-mtp", draft_model="org/repo:mtp.gguf")
+            ),
+        )
+        assert config.llama_server_config is not None and config.llama_server_config.spec is not None
+        spec = config.llama_server_config.spec
+        spec._pinned_draft_model = _PIN
+        with patch(
+            "modelship.infer.base_infer.locked_download", new_callable=AsyncMock, return_value="/cache/mtp.gguf"
+        ) as mock_d:
+            await BaseInfer.ensure_downloaded(config)
+            await BaseInfer.ensure_downloaded(config)
+        mock_d.assert_awaited_once_with(_PIN, "m")
+        assert spec.draft_model == "/cache/mtp.gguf"
+        assert spec._pinned_draft_model is None
