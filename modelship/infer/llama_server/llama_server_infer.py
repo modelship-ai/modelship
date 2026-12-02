@@ -15,7 +15,13 @@ from modelship.hardware.devices import device_args
 from modelship.hardware.limits import llama_fit_margin_mib
 from modelship.infer.base_infer import BaseInfer, ClientDisconnectedError
 from modelship.infer.engine_stats import EngineRequestStats
-from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig, ModelUsecase, RawRequestProxy
+from modelship.infer.infer_config import (
+    LlamaServerConfig,
+    LlamaServerSpecConfig,
+    ModelshipModelConfig,
+    ModelUsecase,
+    RawRequestProxy,
+)
 from modelship.infer.server_process import ServerProcess, close_client
 from modelship.logging import TRACE, get_logger
 from modelship.openai.protocol import (
@@ -63,6 +69,24 @@ from modelship.utils.variant import current_variant
 logger = get_logger("infer.llama_server")
 
 _STARTUP_TIMEOUT_S = float(os.environ.get("MSHIP_LLAMA_SERVER_STARTUP_TIMEOUT", "900"))
+
+
+def _spec_args(spec: LlamaServerSpecConfig, num_gpus: float) -> list[str]:
+    """`llama serve`'s speculative-decoding flags, one for each field set."""
+    flags = {
+        "--spec-type": spec.type,
+        # `ensure_downloaded` made this a local path.
+        "-md": spec.draft_model,
+        "--spec-draft-n-max": spec.draft_n_max,
+        "--spec-draft-n-min": spec.draft_n_min,
+        "--spec-draft-p-min": spec.draft_p_min,
+        "-ctkd": spec.draft_cache_type_k,
+        "-ctvd": spec.draft_cache_type_v,
+        # Without a GPU the drafter follows `--device none`.
+        "-ngld": spec.draft_n_gpu_layers if num_gpus > 0 else None,
+        "--spec-draft-n-ubatch": spec.draft_n_ubatch,
+    }
+    return [arg for flag, value in flags.items() if value is not None for arg in (flag, str(value))]
 
 
 def serve_args(
@@ -114,6 +138,8 @@ def serve_args(
     if config.mmproj:
         # A local path: BaseInfer.ensure_downloaded resolved it before the loader was built.
         args += ["--mmproj", config.mmproj]
+    if config.spec is not None:
+        args += _spec_args(config.spec, model_config.num_gpus)
     if model_config.usecase == ModelUsecase.embed:
         args += ["--embedding"]
     if config.cache_reuse > 0:
@@ -144,7 +170,8 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
     def __init__(self, model_config: ModelshipModelConfig):
         super().__init__(model_config)
         user_config = model_config.llama_server_config or LlamaServerConfig()
-        user_overrides = user_config.model_dump(exclude_unset=True)
+        # `model_copy` below doesn't validate: a dumped `spec` would replace the block with a dict.
+        user_overrides = user_config.model_dump(exclude_unset=True, exclude={"spec"})
 
         hw = discover_hardware()
         budget = memory_budget(model_config, hw)

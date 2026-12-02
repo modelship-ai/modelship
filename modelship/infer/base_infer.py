@@ -42,7 +42,7 @@ from modelship.openai.protocol import (
 )
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
 from modelship.utils.downloads import locked_download
-from modelship.utils.sources import ModelDownloadError, ModelSourceError
+from modelship.utils.sources import ModelDownloadError, ModelSourceError, PinnedSource
 
 logger = get_logger("infer")
 
@@ -78,6 +78,18 @@ T = TypeVar("T")
 class ClientDisconnectedError(Exception):
     """Raised by `BaseInfer.run_cancellable` when the client disconnects before
     the guarded work finishes."""
+
+
+async def _download_companion(pinned: PinnedSource, model_name: str, label: str) -> str:
+    """Downloads a llama_server model's second GGUF, whose config key is *label*, and returns its path."""
+    try:
+        path = await locked_download(pinned, model_name)
+    except ModelSourceError:
+        raise
+    except Exception as e:
+        raise ModelDownloadError(f"Failed to download {label} for '{model_name}': {e}") from e
+    logger.info("Downloaded %s for '%s' -> %s", label, model_name, path)
+    return path
 
 
 class BaseInfer[Prepared](ABC):
@@ -125,14 +137,13 @@ class BaseInfer[Prepared](ABC):
         if llama_cfg is not None and llama_cfg._pinned_mmproj is not None:
             # Overwrites the public `mmproj` field with the final path.
             # Clearing the pin makes a second call a no-op.
-            try:
-                llama_cfg.mmproj = await locked_download(llama_cfg._pinned_mmproj, model_config.name)
-            except ModelSourceError:
-                raise
-            except Exception as e:
-                raise ModelDownloadError(f"Failed to download mmproj for '{model_config.name}': {e}") from e
+            llama_cfg.mmproj = await _download_companion(llama_cfg._pinned_mmproj, model_config.name, "mmproj")
             llama_cfg._pinned_mmproj = None
-            logger.info("Downloaded mmproj for '%s' -> %s", model_config.name, llama_cfg.mmproj)
+
+        spec = llama_cfg.spec if llama_cfg is not None else None
+        if spec is not None and spec._pinned_draft_model is not None:
+            spec.draft_model = await _download_companion(spec._pinned_draft_model, model_config.name, "draft_model")
+            spec._pinned_draft_model = None
 
     async def run_blocking(self, fn: Callable[[threading.Event], T], *, exclusive: bool = True) -> T:
         if exclusive:

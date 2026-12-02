@@ -21,7 +21,7 @@ if str(_BOOTSTRAP_DIR) not in sys.path:
 from mship_bootstrap.fetch import FetchError, fetch_and_extract_archive  # noqa: E402
 from mship_bootstrap.llama_cpp import _SERVER_BUILDS  # noqa: E402
 
-from modelship.utils.config_schema import LlamaServerConfig  # noqa: E402
+from modelship.utils.config_schema import LlamaKvCacheType, LlamaServerSpecConfig  # noqa: E402
 from modelship.utils.llama_env import LLAMA_CPP_SETTINGS  # noqa: E402
 
 # Every flag llama_server_infer.py's _launch and serve_args send to `llama serve`.
@@ -47,6 +47,15 @@ _SERVE_FLAGS = [
     "--chat-template",
     "--chat-template-file",
     "--mmproj",
+    "--spec-type",
+    "-md",
+    "--spec-draft-n-max",
+    "--spec-draft-n-min",
+    "--spec-draft-p-min",
+    "-ctkd",
+    "-ctvd",
+    "-ngld",
+    "--spec-draft-n-ubatch",
     "--embedding",
     "--cache-reuse",
     "--context-shift",
@@ -132,10 +141,13 @@ def test_every_setting_read_from_the_environment_is_dropped(llama_binary, subcom
 
 def test_cache_types_still_recognized(llama_binary):
     help_text = _help_text(llama_binary, "serve")
-    types = {
-        t
-        for name in ("cache_type_k", "cache_type_v")
-        for t in get_args(LlamaServerConfig.model_fields[name].annotation)
-    }
-    missing = sorted(t for t in types if not _flag_present(help_text, t))
+    missing = sorted(t for t in get_args(LlamaKvCacheType) if not _flag_present(help_text, t))
     assert not missing, f"llama serve no longer lists KV cache types: {missing}"
+
+
+def test_spec_types_still_recognized(llama_binary):
+    help_text = _help_text(llama_binary, "serve")
+    missing = sorted(
+        t for t in get_args(LlamaServerSpecConfig.model_fields["type"].annotation) if not _flag_present(help_text, t)
+    )
+    assert not missing, f"llama serve no longer lists speculative types: {missing}"

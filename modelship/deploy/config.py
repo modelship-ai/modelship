@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
 logger = get_logger("startup")
 
+_COMPANION_GLOB_EXAMPLES = {"mmproj": "mmproj-*.gguf", "draft_model": "mtp-*.gguf"}
+
 
 def load_yaml_config(path: str) -> ModelshipConfig:
     with open(path) as f:
@@ -91,7 +93,7 @@ def resolve_all_model_sources(yml_conf: ModelshipConfig) -> None:
     """Pre-flight: check every built-in-loader model's source, without
     downloading any weight bytes.
 
-    Populates `_pinned_source` (and, for llama_server, the mmproj pin) on each
+    Populates `_pinned_source` (and, for llama_server, the mmproj and draft_model pins) on each
     config in place; actual download happens per-replica in
     `BaseInfer.ensure_downloaded`. Raises on the first failure (auth,
     missing repo, missing file, glob-no-match) so the operator sees it before
@@ -131,16 +133,14 @@ def resolve_all_model_sources(yml_conf: ModelshipConfig) -> None:
         cfg._pinned_source = pinned
         logger.info("Checked '%s' (%s)", cfg.name, _pin_label(pinned))
 
-        if cfg.loader == ModelLoader.llama_server and cfg.llama_server_config and cfg.llama_server_config.mmproj:
-            mmproj = cfg.llama_server_config.mmproj
-            logger.info("Checking mmproj source for '%s': %s", cfg.name, mmproj)
-            pinned_mmproj = check_model_source(mmproj, trust_remote_code=trust_remote_code)
-            if not pinned_mmproj.resolves_to_gguf:
-                raise ValueError(
-                    f"Model '{cfg.name}': mmproj {mmproj!r} does not resolve to a GGUF file. Pick one with the "
-                    f"`:filename` syntax (glob supported), e.g. `repo:mmproj-*.gguf`."
+        if cfg.loader == ModelLoader.llama_server and cfg.llama_server_config:
+            server = cfg.llama_server_config
+            if server.mmproj:
+                server._pinned_mmproj = _check_companion_gguf(cfg.name, "mmproj", server.mmproj, trust_remote_code)
+            if server.spec and server.spec.draft_model:
+                server.spec._pinned_draft_model = _check_companion_gguf(
+                    cfg.name, "draft_model", server.spec.draft_model, trust_remote_code
                 )
-            cfg.llama_server_config._pinned_mmproj = pinned_mmproj
 
         # GGUF is not supported on the vllm loader (vLLM 0.24 dropped in-tree
         # GGUF). Reject early using the listed filename, before any download.
@@ -155,6 +155,21 @@ def resolve_all_model_sources(yml_conf: ModelshipConfig) -> None:
                 f"Model '{cfg.name}': {cfg.model!r} does not resolve to a GGUF file, which the llama_server loader "
                 f"needs. Pick one with the `:filename` syntax (glob supported), e.g. `repo:*Q4_K_M.gguf`."
             )
+
+
+def _check_companion_gguf(model_name: str, label: str, ref: str, trust_remote_code: bool) -> "PinnedSource":
+    """Checks a llama_server model's second GGUF, whose config key is *label*."""
+    # Deferred: pulls huggingface_hub.
+    from modelship.utils.sources import check_model_source
+
+    logger.info("Checking %s source for '%s': %s", label, model_name, ref)
+    pinned = check_model_source(ref, trust_remote_code=trust_remote_code)
+    if not pinned.resolves_to_gguf:
+        raise ValueError(
+            f"Model '{model_name}': {label} {ref!r} does not resolve to a GGUF file. Pick one with the "
+            f"`:filename` syntax (glob supported), e.g. `repo:{_COMPANION_GLOB_EXAMPLES[label]}`."
+        )
+    return pinned
 
 
 def validate_models(raw_models: list[dict], raw_pipelines: list[dict] | None = None) -> ModelshipConfig:
