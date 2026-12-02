@@ -52,7 +52,7 @@ vLLM reserves VRAM based on `num_gpus` — a whole number of GPUs, or a fraction
 
 ## A model's backend is killed for low memory on a DGX Spark
 
-modelship turns Ray's memory monitor off, so Ray kills no workers for low memory. When a node runs out of memory, the kernel kills the process using the most memory, normally a model's backend (`llama-server`, vLLM's engine), and the model's replica is restarted. `dmesg` on the node shows the kill.
+By default modelship turns Ray's memory monitor off, so Ray kills no workers for low memory; a non-zero `RAY_memory_monitor_refresh_ms` in a node's environment turns it back on there. With the monitor off, when a node runs out of memory, the kernel kills the process using the most memory, normally a model's backend (`llama-server`, vLLM's engine), and the model's replica is restarted. `dmesg` on the node shows the kill.
 
 On a DGX Spark the GPU's memory is the node's memory. Preflight keeps a reserve free when it sizes a deploy, but explicit settings can exceed it: fractional `num_gpus` that sum past about 0.85, or a large `n_ctx` or `max_model_len`. Lower them until the models fit.
 
@@ -69,7 +69,7 @@ A `llama_server` model on `num_gpus: 0` is sized against the RAM its node has fr
 
 The deploy coordinator logs `Stopping <app> on gateway <gateway>: N of its replicas died before running …` at ERROR, and the model answers 503 `model not ready`. Serve restarts a replica that dies while loading forever, so once 3 replicas per replica of the model (its `num_replicas`, or `autoscaling_config.max_replicas`) have died before running, the deploy coordinator deletes its deployment. A pipeline is stopped the same way. The `ModelshipStopped` alert fires on it.
 
-The log line ends with the last replica's reported error, or says it exited without one. To find the cause, read the replica's own log, `ray_modelship_model_load_failures_total`, and look for out-of-memory kills in `dmesg` on the node.
+The log line ends with the last replica's reported error, or says it exited without one. To find the cause, read the replica's own log, `ray_modelship_model_load_failures_total`, and look for out-of-memory kills: `dmesg` on the node, or the raylet log if you turned Ray's memory monitor on.
 
 Not counted: replicas that refused to load because the model [could not be sized](#could-not-be-sized-for-this-node) (retried as before), replicas Serve stopped itself (a scale-down, a delete, a drained node), and deaths while a deploy request runs on the model. A replica that crashed, was killed or was lost with its node while loading counts, since a load that takes its node down is the model's fault. The count restarts once all the model's replicas run.
 
