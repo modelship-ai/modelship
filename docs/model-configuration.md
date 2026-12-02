@@ -370,7 +370,7 @@ Every replica of a loader with a memory setting works out how much memory it may
 
 - A fractional `num_gpus`: the smaller of its share of the GPU's total and the memory free at load. Loads on a node run one at a time, so the free figure is current; the share caps it because Ray has promised the rest of the GPU to other deploys.
 - A whole GPU: the memory free on each of its GPUs, less 1 GiB.
-- `num_gpus: 0`: the node's free RAM (a container memory limit counts) less a reserve of 5% of its RAM, Ray's out-of-memory headroom (5% at Ray's default `RAY_memory_usage_threshold` of 0.95) and 1 GiB.
+- `num_gpus: 0`: the node's free RAM (a container memory limit counts) less a reserve of 5% of its RAM, a further 5% kept for the out-of-memory killer (`1 − RAY_memory_usage_threshold` instead if you turn Ray's memory monitor on) and 1 GiB.
 
 | Loader | Setting |
 |---|---|
@@ -398,7 +398,7 @@ Each GPU-capable loader sizes and enforces its share differently:
 
 A fractional deploy is sized to the smaller of its **declared share of the GPU's total capacity** and the memory free when it loads; when free memory falls short of the share, it logs a warning naming both numbers and comes out below its share.
 
-On a `cuda` node whose GPU is integrated (an NVIDIA DGX Spark's GB10), the GPU's memory is also system RAM, and NVIDIA's monitoring library can't report it. Preflight asks CUDA whether the GPU is integrated, the same check llama.cpp and vLLM make, and sizes deploys from `/proc/meminfo`: the GPU's total is the node's RAM, and what's free is `MemAvailable` less a reserve of 5% of RAM, Ray's out-of-memory headroom (5% at Ray's default `RAY_memory_usage_threshold` of 0.95) and 1 GiB. A whole-GPU `vllm` deploy gets `gpu_memory_utilization` from that free memory less 1 GiB, at most 0.9, as on any GPU. Fractions are of the node's RAM: keep them summing to **at most 0.85** there, so the OS and Ray stay under Ray's threshold.
+On a `cuda` node whose GPU is integrated (an NVIDIA DGX Spark's GB10), the GPU's memory is also system RAM, and NVIDIA's monitoring library can't report it. Preflight asks CUDA whether the GPU is integrated, the same check llama.cpp and vLLM make, and sizes deploys from `/proc/meminfo`: the GPU's total is the node's RAM, and what's free is `MemAvailable` less a reserve of 5% of RAM, a further 5% kept for the out-of-memory killer (`1 − RAY_memory_usage_threshold` instead if you turn Ray's memory monitor on) and 1 GiB. A whole-GPU `vllm` deploy gets `gpu_memory_utilization` from that free memory less 1 GiB, at most 0.9, as on any GPU. Fractions are of the node's RAM: keep them summing to **at most 0.85** there, so the OS and Ray keep their headroom.
 
 On a `vulkan` node whose GPU is integrated (an AMD APU such as Strix Halo), the GPU's memory is system RAM. Preflight sizes a `llama_server` deploy, whole or fractional, against what is really free: on AMD, the free part of the BIOS carve-out plus the free GTT, capped by `MemAvailable` less the same reserve as on a DGX Spark. It reads `/proc/meminfo`, not the container's memory limit, because GTT allocations don't count against `docker run --memory`. llama.cpp's own free figure ignores RAM that other processes hold, so without this a model loaded next to a `vllm` CPU deploy would be sized as if that RAM were still free.
 
