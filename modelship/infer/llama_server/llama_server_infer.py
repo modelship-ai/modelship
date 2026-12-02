@@ -56,6 +56,7 @@ from modelship.openai.utils.chat import (
 from modelship.openai.utils.responses import build_response_from_parsed, responses_validation_error
 from modelship.preflight import recommend_and_merge
 from modelship.utils import base_request_id, random_uuid
+from modelship.utils.llama_env import llama_cpp_env
 from modelship.utils.socket_dir import session_socket_dir
 from modelship.utils.variant import current_variant
 
@@ -222,7 +223,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         ]
 
         self._server = ServerProcess("llama-server", self.model_config.name, self.backend_died)
-        await self._server.launch(args)
+        await self._server.launch(args, env=llama_cpp_env())
 
     async def _wait_healthy(self) -> None:
         assert self._server is not None

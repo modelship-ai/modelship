@@ -14,6 +14,7 @@ from modelship.hardware.ram import physical_ram_mib
 from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig
 from modelship.logging import get_logger
 from modelship.preflight.base import ModelNotSizedError
+from modelship.utils.llama_env import llama_cpp_env
 
 logger = get_logger("preflight.llama_cpp")
 
@@ -231,7 +232,9 @@ def _device_index(device: str) -> int | None:
 def _invoke(args: list[str]) -> subprocess.CompletedProcess[str]:
     """Runs fit-params. `_FitError` when it can't be run, times out or exits non-zero."""
     try:
-        result = subprocess.run(args, capture_output=True, text=True, timeout=_FIT_TIMEOUT_S, check=False)
+        result = subprocess.run(
+            args, capture_output=True, text=True, timeout=_FIT_TIMEOUT_S, check=False, env=llama_cpp_env()
+        )
     except (OSError, subprocess.SubprocessError) as e:
         raise _FitError(f"fit-params invocation failed: {e}") from None
     if result.returncode != 0:

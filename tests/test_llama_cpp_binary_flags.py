@@ -22,6 +22,7 @@ from mship_bootstrap.fetch import FetchError, fetch_and_extract_archive  # noqa:
 from mship_bootstrap.llama_cpp import _SERVER_BUILDS  # noqa: E402
 
 from modelship.utils.config_schema import LlamaServerConfig  # noqa: E402
+from modelship.utils.llama_env import LLAMA_CPP_SETTINGS  # noqa: E402
 
 # Every flag llama_server_infer.py's _launch and serve_args send to `llama serve`.
 _SERVE_FLAGS = [
@@ -113,6 +114,20 @@ def test_fit_params_flags_still_recognized(llama_binary):
     help_text = _help_text(llama_binary, "fit-params")
     missing = [f for f in _FIT_PARAMS_FLAGS if not _flag_present(help_text, f)]
     assert not missing, f"llama fit-params no longer documents: {missing}"
+
+
+# Read only by downloads, which no flag modelship passes starts.
+_ENV_LEFT_IN_PLACE = {"HF_TOKEN"}
+
+
+@pytest.mark.parametrize("subcommand", ["serve", "fit-params"])
+def test_every_setting_read_from_the_environment_is_dropped(llama_binary, subcommand):
+    names = set(re.findall(r"\(env: ([A-Z0-9_]+)\)", _help_text(llama_binary, subcommand)))
+    assert names, f"llama {subcommand} --help lists no environment variables"
+    kept = sorted(
+        n for n in names - _ENV_LEFT_IN_PLACE if not n.startswith("LLAMA_ARG_") and n not in LLAMA_CPP_SETTINGS
+    )
+    assert not kept, f"llama {subcommand} reads settings llama_cpp_env() keeps: {kept}"
 
 
 def test_cache_types_still_recognized(llama_binary):
