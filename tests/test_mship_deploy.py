@@ -2049,6 +2049,17 @@ class TestStartHead:
             serve_utils.start_head(20)
             assert os.environ[name] == expected
 
+    def test_names_its_own_proxy_callback(self):
+        from modelship.deploy import serve_utils
+
+        with (
+            patch.dict(os.environ, {"RAY_SERVE_HTTP_PROXY_CALLBACK_IMPORT_PATH": "operator.module:callback"}),
+            patch.object(serve_utils.ray, "init"),
+            patch.object(serve_utils, "prune_ray_sessions"),
+        ):
+            serve_utils.start_head(20)
+            assert os.environ["RAY_SERVE_HTTP_PROXY_CALLBACK_IMPORT_PATH"].startswith("modelship.")
+
 
 class TestCheckPortsFree:
     def test_exits_naming_a_port_another_socket_listens_on(self):
@@ -2485,6 +2496,18 @@ class TestJoinCluster:
             serve_utils.join_cluster("head:6380")
         assert "HIP_VISIBLE_DEVICES" not in seen
         assert "Ignoring HIP_VISIBLE_DEVICES='1'" in caplog.text
+
+    def test_names_the_proxy_callback_before_joining(self, monkeypatch):
+        from modelship.deploy import serve_utils
+
+        monkeypatch.setenv("RAY_SERVE_HTTP_PROXY_CALLBACK_IMPORT_PATH", "operator.module:callback")
+        seen = {}
+        with (
+            patch.object(serve_utils, "_join_ray_cluster", side_effect=lambda _: seen.update(os.environ)),
+            patch.object(serve_utils, "prune_ray_sessions"),
+        ):
+            serve_utils.join_cluster("head:6380")
+        assert seen["RAY_SERVE_HTTP_PROXY_CALLBACK_IMPORT_PATH"].startswith("modelship.")
 
     def test_starts_the_node_without_a_driver(self):
         from modelship.deploy import serve_utils

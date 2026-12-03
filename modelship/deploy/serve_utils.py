@@ -23,6 +23,7 @@ from ray.serve.schema import ApplicationStatus, LoggingConfig
 
 from modelship.deploy.capabilities import node_labels
 from modelship.deploy.local_nodes import kill_groups, worker_groups
+from modelship.deploy.proxy_websockets import set_proxy_callback
 from modelship.hardware.gpus import count_gpus
 from modelship.logging import get_logger
 from modelship.openai.api import ModelshipAPI
@@ -347,6 +348,7 @@ def start_head(lib_level: int) -> int:
     os.environ.setdefault("RAY_max_direct_call_object_size", str(64 * 1024**2))
     os.environ.setdefault("RAY_task_rpc_inlined_bytes_limit", str(64 * 1024**2))
     os.environ.setdefault("GRPC_VERBOSITY", "ERROR")
+    set_proxy_callback()
     # ray.init's only hook for the GCS port; unset, Ray picks a random one per start.
     os.environ.setdefault("RAY_GCS_SERVER_PORT", os.environ.get("MSHIP_GCS_PORT", str(_DEFAULT_RAY_GCS_PORT)))
     init_kwargs = _own_cluster_init_kwargs()
@@ -393,6 +395,7 @@ def join_cluster(address: str) -> int:
     os.environ.setdefault("RAY_max_direct_call_object_size", str(64 * 1024**2))
     os.environ.setdefault("RAY_task_rpc_inlined_bytes_limit", str(64 * 1024**2))
     os.environ.setdefault("GRPC_VERBOSITY", "ERROR")
+    set_proxy_callback()
     if metrics_port := os.environ.get("MSHIP_METRICS_PORT"):
         _check_ports_free({"--metrics-port": int(metrics_port)})
     prune_ray_sessions()
