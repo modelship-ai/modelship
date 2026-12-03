@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.12.1] - 2026-12-03
+
+### Fixed
+- give a slow client 120 seconds to answer a ping
+- keep a slow client that pings connected
+- don't cut an answer's first sentence at 80 characters
+
 ## [0.12.0] - 2026-12-02
 
 ### Breaking
