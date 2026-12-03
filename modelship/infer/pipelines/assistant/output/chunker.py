@@ -1,13 +1,12 @@
-"""Cutting an answer's text into the pieces its speech says, as the LLM writes it: the first piece short, at a sentence
-or a clause, so audio starts soon, and the pieces after it whole sentences. Pure text functions; `speech.py` speaks
-the pieces."""
+"""Cutting an answer's text into the pieces its speech says, as the LLM writes it: the first piece ends at the first
+sentence end or clause mark, so audio starts soon, and the pieces after it are whole sentences. Pure text functions;
+`speech.py` speaks the pieces."""
 
 import re
 
 # the fewest characters a piece holds, unless it ends the answer
 MIN_CHARS = 20
-# the most the first piece holds, and the most any other does
-FIRST_CHARS = 80
+# the most a piece holds
 MAX_CHARS = 200
 
 _SENTENCE_ENDS = frozenset(".!?…")
@@ -66,7 +65,7 @@ def separator(piece: str) -> str:
 
 
 class Chunker:
-    """Cuts streamed text into pieces to speak: the first short, at a sentence or clause, the rest at sentences."""
+    """Cuts streamed text into pieces to speak: the first at a sentence or clause, the rest at sentences."""
 
     def __init__(self) -> None:
         self._text = ""
@@ -124,22 +123,21 @@ class Chunker:
 
     def _cut(self, final: bool) -> int | None:
         text = self._text
-        limit = FIRST_CHARS if self._first else MAX_CHARS
         boundaries = [
             (end, sentence) for end, sentence in self._boundaries(final) if len(text[:end].strip()) >= MIN_CHARS
         ]
         for end, sentence in boundaries:
-            if end > limit:
+            if end > MAX_CHARS:
                 break
             if sentence or self._first:
                 return end
-        if len(text) > limit:
+        if len(text) > MAX_CHARS:
             # a long run without a sentence end: its last clause, else its last word
-            clauses = [end for end, _ in boundaries if end <= limit]
+            clauses = [end for end, _ in boundaries if end <= MAX_CHARS]
             if clauses:
                 return clauses[-1]
-            space = max(text.rfind(" ", 0, limit + 1), text.rfind("\n", 0, limit + 1))
-            return space if space > 0 and len(text[:space].strip()) >= MIN_CHARS else limit
+            space = max(text.rfind(" ", 0, MAX_CHARS + 1), text.rfind("\n", 0, MAX_CHARS + 1))
+            return space if space > 0 and len(text[:space].strip()) >= MIN_CHARS else MAX_CHARS
         if final:
             return len(text)
         return None
