@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from modelship.infer.pipelines.assistant.codecs import from_wav, read_wav, resample, to_pcm16
-from modelship.infer.pipelines.assistant.output.chunker import FIRST_CHARS, MAX_CHARS, Chunker, speakable
+from modelship.infer.pipelines.assistant.output.chunker import MAX_CHARS, Chunker, speakable
 from modelship.infer.pipelines.assistant.output.playback import TAIL_SECONDS, Playback
 from modelship.infer.pipelines.assistant.output.speech import Speech
 from modelship.openai.protocol.realtime import RealtimeError
@@ -73,11 +73,9 @@ class TestChunker:
         pieces = _pieces("Here is the list:\n1. Buy milk and eggs.\n2. Call the plumber.", 1)
         assert pieces == ["Here is the list:\n1. Buy milk and eggs.", "2. Call the plumber."]
 
-    def test_the_first_piece_without_a_boundary_ends_at_a_word_by_80_characters(self):
-        text = "and then we walked along the river for a while talking about nothing in particular until the sun set"
-        first = _pieces(text, 1)[0]
-        assert len(first) <= FIRST_CHARS
-        assert text.startswith(first + " ")
+    def test_a_first_sentence_without_a_clause_mark_is_spoken_whole(self):
+        first = "I do not have access to your current location so I cannot tell you the exact time."
+        assert _pieces(first + " Please check your clock.", 4) == [first, "Please check your clock."]
 
     def test_a_long_sentence_is_cut_at_its_last_clause_before_200_characters(self):
         pieces = _pieces(LONG_SENTENCE, 3)
@@ -91,14 +89,13 @@ class TestChunker:
     def test_a_long_run_without_punctuation_is_cut_at_words_and_no_piece_passes_its_limit(self):
         text = " ".join(["word"] * 150)
         pieces = _pieces(text, 7)
-        assert len(pieces[0]) <= FIRST_CHARS
         assert all(len(piece) <= MAX_CHARS for piece in pieces)
         assert all(piece.split(" ") == ["word"] * len(piece.split(" ")) for piece in pieces)
         assert sum(len(piece.split(" ")) for piece in pieces) == 150
 
     def test_a_run_without_spaces_is_cut_at_the_limit(self):
         pieces = _pieces("x" * 450, 9)
-        assert [len(piece) for piece in pieces] == [FIRST_CHARS, MAX_CHARS, 450 - FIRST_CHARS - MAX_CHARS]
+        assert [len(piece) for piece in pieces] == [MAX_CHARS, MAX_CHARS, 450 - 2 * MAX_CHARS]
 
     def test_a_boundary_at_the_end_of_the_text_waits_for_what_follows(self):
         chunker = Chunker()
