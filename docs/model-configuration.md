@@ -300,7 +300,7 @@ With `wake`, a realtime session's server VAD turns start only after a wake word,
 A session on a pipeline with `tts` speaks its answers:
 
 - A response whose `output_modalities` is `[audio]` sends the LLM's text as `response.output_audio_transcript.delta` events as it is written, and the `tts` model's speech as `response.output_audio.delta` events of base64 audio, up to half a second each. `response.done` comes after the last of the audio.
-- The `tts` model speaks the text a piece at a time while the LLM writes it. The first piece ends at the first sentence end or clause mark (`,` `;` `:` or a dash) once it has 20 characters, so audio starts soon. The pieces after it are whole sentences. A piece that would pass 200 characters, the first included, is cut at its last clause or word, and the sentences waiting when the model is free go in one call. Markdown is left out of what is spoken, not of the transcript.
+- The `tts` model speaks the text a piece at a time while the LLM writes it. The first piece ends at the first sentence end or clause mark (`,` `;` `:` or a dash), even after one word such as "Sure,", so audio starts soon. The pieces after it are whole sentences, of at least 20 characters unless the answer ends first. A piece that would pass 200 characters, the first included, is cut at its last clause or word, and the sentences waiting when the model is free go in one call. Markdown is left out of what is spoken, not of the transcript.
 - `audio.output` sets the `format` (`audio/pcm` at its `rate`, 24000 by default and any rate from 8000 to 48000, or G.711 `audio/pcmu` or `audio/pcma`), the `voice` (a name or `{id: ...}`, passed to the `tts` model; unset, the model's default) and the `speed` (0.25 to 1.5). A `response.create` can set its own `audio.output.format` and `voice`. The pipeline's replica resamples the model's speech and encodes G.711.
 - The answer stays in the conversation as an assistant message with an `output_audio` part that holds the transcript, which the LLM sees as text on the next response. The audio itself isn't kept.
 - A piece the `tts` model fails to speak fails the response with an `error` event; what was written so far stays in the transcript. `response.cancel` stops both the LLM and the speech, and no audio follows it.
@@ -844,6 +844,7 @@ Parakeet, offline:
 
 - It finds the language itself and takes none: a request's `language` is accepted and ignored.
 - Audio longer than 30 s is cut at its pauses into pieces of at most 30 s, found with [Silero VAD](https://github.com/snakers4/silero-vad), which the model downloads beside its bundle. With `stream`, each piece is a `transcript.text.delta`.
+- A piece that gives no text is transcribed once more with half a second of silence before it: Parakeet returns nothing for some short recordings it reads that way. Audio with no speech is therefore decoded twice, and may still come back empty.
 
 Nemotron, streaming:
 

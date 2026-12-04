@@ -2,6 +2,9 @@
 
 Audio longer than `MAX_SEGMENT_S` is cut at Silero's silences into pieces of at most that length, decoded one
 after another. A transducer's memory and time grow faster than its input.
+
+A piece that gives no text is decoded once more with silence before it: Parakeet returns nothing for some short
+recordings that it reads that way.
 """
 
 import contextlib
@@ -39,6 +42,8 @@ logger = get_logger("infer.sherpa_onnx")
 
 SAMPLE_RATE = 16000
 MAX_SEGMENT_S = 30.0
+# the silence put before a piece that is decoded again
+RETRY_SILENCE_S = 0.5
 # a transcript segment ends at a word ending in one of these
 _SENTENCE_ENDS = (".", "?", "!", "。", "？", "！")
 # verbose_json needs a language; these models neither take nor report one
@@ -90,6 +95,11 @@ def _segment(index: int, sentence: list[TranscriptionWord]) -> TranscriptionSegm
     return TranscriptionSegment(id=index, start=sentence[0].start, end=sentence[-1].end, text=text)
 
 
+def _not_before(words: list[TranscriptionWord], start: float) -> list[TranscriptionWord]:
+    """*words*, none timed before *start*: one heard in the silence added before a piece begins with the piece."""
+    return [TranscriptionWord(word=w.word, start=max(w.start, start), end=max(w.end, start)) for w in words]
+
+
 def _encode_transcript_event(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
@@ -113,13 +123,21 @@ class SherpaOnnxSttInfer(SherpaOnnxInfer):
     def _load(self) -> None:
         self.recognizer = self.family.recognizer(self.entry, self.bundle_dir(), self.threads, PROVIDER)
 
-    def _decode(self, piece: Piece) -> Decoded:
+    def _recognize(self, samples: np.ndarray) -> Any:
+        """The recognizer's result for *samples*."""
         stream = self.recognizer.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, piece.samples)
+        stream.accept_waveform(SAMPLE_RATE, samples)
         self.recognizer.decode_stream(stream)
-        result = stream.result
-        found = self.family.words(list(result.tokens), list(result.timestamps), list(result.durations), piece.offset)
-        return Decoded(result.text.strip(), found)
+        return stream.result
+
+    def _decode(self, piece: Piece) -> Decoded:
+        result, offset = self._recognize(piece.samples), piece.offset
+        if not result.text.strip():
+            silence = np.zeros(int(RETRY_SILENCE_S * SAMPLE_RATE), dtype=np.float32)
+            result = self._recognize(np.concatenate([silence, piece.samples]))
+            offset -= RETRY_SILENCE_S  # times count from the start of the audio, which now has silence before it
+        found = self.family.words(list(result.tokens), list(result.timestamps), list(result.durations), offset)
+        return Decoded(result.text.strip(), _not_before(found, piece.offset))
 
     def _decode_all(self, parts: list[Piece], stop: threading.Event, emit: Callable[[Decoded], None]) -> None:
         for part in parts:

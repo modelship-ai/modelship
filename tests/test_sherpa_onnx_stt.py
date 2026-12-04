@@ -128,10 +128,11 @@ def _wav(seconds: float = 1.0) -> bytes:
 
 
 class _Recognizer:
-    """Decodes each piece to the next scripted result."""
+    """Decodes each stream to the next scripted result, keeping what it was given."""
 
     def __init__(self, *results: SimpleNamespace):
         self.results = list(results)
+        self.heard: list[np.ndarray] = []
 
     def create_stream(self):
         recognizer = self
@@ -139,6 +140,7 @@ class _Recognizer:
         class _Stream:
             def accept_waveform(self, rate, samples):
                 assert rate == 16000
+                recognizer.heard.append(samples)
 
             @property
             def result(self):
@@ -219,6 +221,32 @@ class TestTranscription:
             {"type": "transcript.text.delta", "delta": "two"},
             {"type": "transcript.text.done", "text": "one two"},
         ]
+
+    def test_audio_that_gives_no_text_is_decoded_again_with_silence_before_it(self, monkeypatch):
+        infer = _infer(monkeypatch, _result(), _result((" one", 0.7, 0.1)))
+        request = _request(response_format="verbose_json", timestamp_granularities=["word"])
+        result = asyncio.run(infer.create_transcription(_wav(), request, None))
+        assert isinstance(result, TranscriptionResponseVerbose)
+        assert result.text == "one"
+        # the word's time leaves out the silence added before the audio
+        assert [(w.start, w.end) for w in result.words] == [(0.2, 0.3)]
+        first, again = infer.recognizer.heard
+        silence = int(stt_infer.RETRY_SILENCE_S * stt_infer.SAMPLE_RATE)
+        assert len(again) == len(first) + silence
+        assert not again[:silence].any() and np.array_equal(again[silence:], first)
+
+    def test_audio_is_decoded_again_only_once(self, monkeypatch):
+        infer = _infer(monkeypatch, _result(), _result())
+        result = asyncio.run(infer.create_transcription(_wav(), _request(), None))
+        assert isinstance(result, TranscriptionResponse) and result.text == ""
+        assert len(infer.recognizer.heard) == 2
+
+    def test_a_word_heard_in_the_added_silence_is_not_timed_before_its_piece(self, monkeypatch):
+        infer = _infer(monkeypatch, _result((" a", 0, 0.1)), _result(), _result((" two", 0.1, 0.1)), parts=2)
+        request = _request(response_format="verbose_json", timestamp_granularities=["word"])
+        result = asyncio.run(infer.create_transcription(_wav(), request, None))
+        assert isinstance(result, TranscriptionResponseVerbose)
+        assert [(w.word, w.start, w.end) for w in result.words] == [("a", 0.0, 0.1), ("two", 40.0, 40.0)]
 
     def test_audio_that_does_not_decode_is_an_error(self, monkeypatch):
         result = asyncio.run(_infer(monkeypatch).create_transcription(b"not audio", _request(), None))

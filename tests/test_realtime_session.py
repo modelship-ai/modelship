@@ -1491,8 +1491,8 @@ class TestAudioOutput:
             _open(ws)
             self._answer(ws)
         assert [request.input for request in tts.requests] == [
-            "Sure, I can help with that.",
-            "The kitchen lights are on. The oven is hot. Dinner is at seven.",
+            "Sure,",
+            "I can help with that. The kitchen lights are on. The oven is hot. Dinner is at seven.",
         ]
 
     def test_markdown_is_spoken_without_its_symbols_and_kept_in_the_transcript(self):
@@ -1500,7 +1500,7 @@ class TestAudioOutput:
         with self._session(_Llm(_answer("**Sure**, the `kitchen` lights are on.")), tts) as ws:
             _open(ws)
             events = self._answer(ws)
-        assert [request.input for request in tts.requests] == ["Sure, the kitchen lights are on."]
+        assert [request.input for request in tts.requests] == ["Sure,", "the kitchen lights are on."]
         assert (
             events[-1]["response"]["output"][0]["content"][0]["transcript"] == "**Sure**, the `kitchen` lights are on."
         )
