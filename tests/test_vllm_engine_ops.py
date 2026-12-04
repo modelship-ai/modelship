@@ -65,6 +65,28 @@ class TestBuildVllmRequest:
         vllm_req = engine_ops.build_vllm_request(request)
         assert vllm_req.chat_template_kwargs == {"a": 1}
 
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ({}, {"enable_thinking": False}),
+            ({"chat_template_kwargs": {"a": 1}}, {"enable_thinking": False, "a": 1}),
+            ({"chat_template_kwargs": {"enable_thinking": True}}, {"enable_thinking": True}),
+        ],
+    )
+    def test_effort_off_is_sent_as_the_thinking_switch(self, extra, expected):
+        request = ChatCompletionRequest.model_validate(
+            {"model": "m", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "off", **extra}
+        )
+        vllm_req = engine_ops.build_vllm_request(request)
+        assert vllm_req.reasoning_effort is None
+        assert vllm_req.chat_template_kwargs == expected
+
+    def test_another_effort_reaches_vllm_as_it_is(self):
+        request = ChatCompletionRequest.model_validate(
+            {"model": "m", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"}
+        )
+        assert engine_ops.build_vllm_request(request).reasoning_effort == "none"
+
     def test_cache_salt_set_from_identity(self):
         # cache_salt scopes vLLM's prefix-cache reuse per caller identity.
         request = ChatCompletionRequest.model_validate({"model": "m", "messages": [{"role": "user", "content": "hi"}]})
