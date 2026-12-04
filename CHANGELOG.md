@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.12.2] - 2026-12-04
+
+### Added
+- lazy_mode, to keep a model's engram table on disk
+
+### Fixed
+- keep the first piece's turn through a long run of Markdown
+- don't take Markdown alone for an answer's first piece
+- transcribe again with silence around when a piece gives no text
+
+### Changed
+- bump llama.cpp to b12981
+- put the retry's silence before the piece only
+- speak an answer's first clause however short it is
+
 ## [0.12.1] - 2026-12-03
 
 ### Fixed
