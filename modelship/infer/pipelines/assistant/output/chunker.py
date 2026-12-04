@@ -1,10 +1,10 @@
 """Cutting an answer's text into the pieces its speech says, as the LLM writes it: the first piece ends at the first
-sentence end or clause mark, so audio starts soon, and the pieces after it are whole sentences. Pure text functions;
-`speech.py` speaks the pieces."""
+sentence end or clause mark, however short, so audio starts soon, and the pieces after it are whole sentences. Pure
+text functions; `speech.py` speaks the pieces."""
 
 import re
 
-# the fewest characters a piece holds, unless it ends the answer
+# the fewest characters a piece after the first holds, unless it ends the answer
 MIN_CHARS = 20
 # the most a piece holds
 MAX_CHARS = 200
@@ -121,11 +121,15 @@ class Chunker:
             found.append((end, sentence))
         return found
 
+    def _long_enough(self, piece: str) -> bool:
+        """Whether *piece* may be spoken on its own: the first as soon as it has something to say."""
+        if self._first:
+            return any(char.isalnum() for char in piece)
+        return len(piece.strip()) >= MIN_CHARS
+
     def _cut(self, final: bool) -> int | None:
         text = self._text
-        boundaries = [
-            (end, sentence) for end, sentence in self._boundaries(final) if len(text[:end].strip()) >= MIN_CHARS
-        ]
+        boundaries = [(end, sentence) for end, sentence in self._boundaries(final) if self._long_enough(text[:end])]
         for end, sentence in boundaries:
             if end > MAX_CHARS:
                 break

@@ -35,12 +35,13 @@ class TestChunker:
     @pytest.mark.parametrize(
         ("text", "expected"),
         [
-            # a short answer is spoken whole
-            ("Sure, done.", ["Sure, done."]),
-            # a first sentence under 20 characters joins the next
+            # the first piece is cut at the first mark, even after one word
+            ("Sure, done.", ["Sure,", "done."]),
+            ("Yes! It is.", ["Yes!", "It is."]),
+            # a later sentence under 20 characters joins the next
             (
-                "Sure, done. The kitchen lights are on now. Anything else?",
-                ["Sure, done. The kitchen lights are on now.", "Anything else?"],
+                "Sure. Done. The kitchen lights are on now. Anything else?",
+                ["Sure.", "Done. The kitchen lights are on now.", "Anything else?"],
             ),
             # the first piece ends at a clause; the next at a sentence
             (
@@ -71,7 +72,13 @@ class TestChunker:
 
     def test_a_numbered_item_is_never_spoken_alone(self):
         pieces = _pieces("Here is the list:\n1. Buy milk and eggs.\n2. Call the plumber.", 1)
-        assert pieces == ["Here is the list:\n1. Buy milk and eggs.", "2. Call the plumber."]
+        assert pieces == ["Here is the list:", "1. Buy milk and eggs.", "2. Call the plumber."]
+
+    def test_a_first_piece_has_something_to_say(self):
+        assert _pieces("... , Well, the kitchen lights are on now.", 1) == [
+            "... , Well,",
+            "the kitchen lights are on now.",
+        ]
 
     def test_a_first_sentence_without_a_clause_mark_is_spoken_whole(self):
         first = "I do not have access to your current location so I cannot tell you the exact time."
@@ -186,8 +193,8 @@ class TestSpeech:
         speaker.release.set()
         assert await speech.finish() is None
         assert speaker.texts == [
-            "Sure, I can help with that.",
-            "The kitchen lights are on. The oven is preheating now. Dinner is at seven tonight.",
+            "Sure,",
+            "I can help with that. The kitchen lights are on. The oven is preheating now. Dinner is at seven tonight.",
         ]
         audio = b"".join(sent)
         assert len(audio) == 2 * sum(len(text) for text in speaker.texts)
@@ -203,8 +210,8 @@ class TestSpeech:
         speaker.release.set()
         await speech.finish()
         assert speaker.texts == [
-            "今天的天气非常好，我们一起去公园散步吧。",
-            "然后我们一起去吃一顿很好吃的晚饭吧。之后我们再一起回家去休息一下好吗？还有别的事情吗？",
+            "今天的天气非常好，",
+            "我们一起去公园散步吧。然后我们一起去吃一顿很好吃的晚饭吧。之后我们再一起回家去休息一下好吗？还有别的事情吗？",
         ]
 
     @pytest.mark.asyncio
@@ -223,9 +230,12 @@ class TestSpeech:
     async def test_markdown_is_not_spoken_and_a_piece_with_nothing_to_say_is_skipped(self):
         speaker = _Speaker()
         speech, _ = _speech(speaker)
-        speech.write("**Sure**, the kitchen lights are on.\n---\n")
+        speech.write("**Sure**, the kitchen lights are on.\n")
+        while len(speaker.texts) < 2:
+            await asyncio.sleep(0)
+        speech.write("---\n")
         await speech.finish()
-        assert speaker.texts == ["Sure, the kitchen lights are on."]
+        assert speaker.texts == ["Sure,", "the kitchen lights are on."]
 
     @pytest.mark.asyncio
     async def test_a_failed_piece_stops_the_speech(self):
