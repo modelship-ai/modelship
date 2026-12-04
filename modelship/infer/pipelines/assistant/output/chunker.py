@@ -122,9 +122,10 @@ class Chunker:
         return found
 
     def _long_enough(self, piece: str) -> bool:
-        """Whether *piece* may be spoken on its own: the first as soon as it has something to say."""
+        """Whether *piece* may be spoken on its own: the first as soon as it has something to say, which Markdown
+        alone doesn't."""
         if self._first:
-            return any(char.isalnum() for char in piece)
+            return bool(speakable(piece))
         return len(piece.strip()) >= MIN_CHARS
 
     def _cut(self, final: bool) -> int | None:

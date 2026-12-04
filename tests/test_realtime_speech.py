@@ -80,6 +80,11 @@ class TestChunker:
             "the kitchen lights are on now.",
         ]
 
+    @pytest.mark.parametrize("markup", ["```python\n", "![](https://example.com/a.png)\n"])
+    def test_markdown_with_nothing_to_say_is_not_the_first_piece(self, markup):
+        pieces = _pieces(f"{markup}Sure, here is what you asked for.", step=1)
+        assert [speakable(piece) for piece in pieces] == ["Sure,", "here is what you asked for."]
+
     def test_a_first_sentence_without_a_clause_mark_is_spoken_whole(self):
         first = "I do not have access to your current location so I cannot tell you the exact time."
         assert _pieces(first + " Please check your clock.", 4) == [first, "Please check your clock."]
