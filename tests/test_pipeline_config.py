@@ -111,6 +111,14 @@ class TestAssistantSchema:
             defaults.reasoning.effort,
         ) == ("Be brief.", ["text"], "inf", "low")
 
+    @pytest.mark.parametrize("effort", ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"])
+    def test_session_defaults_take_every_chat_reasoning_effort(self, effort):
+        defaults = _assistant(
+            name="assistant", llm="qwen", session_defaults={"reasoning": {"effort": effort}}
+        ).assistant_config.session_defaults
+        assert defaults is not None and defaults.reasoning is not None
+        assert defaults.reasoning.effort == effort
+
     @pytest.mark.parametrize(
         "session_defaults",
         [
@@ -121,8 +129,6 @@ class TestAssistantSchema:
             {"voice": "af_heart"},
             {"turn_detection": None},
             {"reasoning": {"effort": "huge"}},
-            {"reasoning": {"effort": "max"}},
-            {"reasoning": {"effort": "none"}},
             {"audio": {"input": {"turn_detection": {"type": "semantic_vad", "silence_duration_ms": 800}}}},
             {"audio": {"input": {"turn_detection": {"type": "semantic_vad", "eagerness": "eager"}}}},
             {"audio": {"input": {"turn_detection": {"type": "server_vad", "eagerness": "high"}}}},

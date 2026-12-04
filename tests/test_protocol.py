@@ -24,6 +24,7 @@ from modelship.openai.protocol import (
     TranslationResponseVerbose,
     create_error_response,
 )
+from modelship.openai.protocol.realtime import RealtimeReasoning
 
 
 def test_error_info_code_accepts_string_or_none():
@@ -165,11 +166,16 @@ def _literal_values(annotation) -> set:
     return {value for arg in get_args(annotation) for value in get_args(arg)}
 
 
-def test_chat_request_reasoning_effort_matches_openai():
+def test_chat_request_reasoning_effort_is_openais_and_off():
     from openai.types.shared import ReasoningEffort
 
     ours = ChatCompletionRequest.model_fields["reasoning_effort"].annotation
-    assert _literal_values(ours) == _literal_values(ReasoningEffort)
+    assert _literal_values(ours) == _literal_values(ReasoningEffort) | {"off"}
+
+
+@pytest.mark.parametrize("effort", ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"])
+def test_a_realtime_session_takes_every_chat_reasoning_effort(effort):
+    assert RealtimeReasoning(effort=effort).effort == effort
 
 
 def test_chat_request_rejects_an_unknown_reasoning_effort():

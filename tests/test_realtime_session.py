@@ -545,10 +545,10 @@ class TestSessionUpdate:
         assert error["code"] == "invalid_value"
         assert error["param"].startswith("session.output_modalities")
 
-    def test_a_reasoning_effort_outside_the_spec_is_refused(self):
+    def test_an_unknown_reasoning_effort_is_refused(self):
         with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
-            ws.send_json({"type": "session.update", "session": {"reasoning": {"effort": "none"}}})
+            ws.send_json({"type": "session.update", "session": {"reasoning": {"effort": "turbo"}}})
             error = ws.receive_json()["error"]
         assert error["code"] == "invalid_value"
         assert error["param"].startswith("session.reasoning.effort")
@@ -796,6 +796,17 @@ class TestResponses:
         assert not [event for event in events if "reasoning" in event["type"]]
         assert [event["output_index"] for event in events if "output_index" in event] == [0] * 6
         assert [item["role"] for item in llm.requests[1].input] == ["user", "assistant"]
+
+    @pytest.mark.parametrize("effort", ["off", "none", "max"])
+    def test_the_pipelines_reasoning_effort_reaches_the_llm(self, effort):
+        llm = _Llm(_answer("A."))
+        pipeline = {**ASSISTANT, "session_defaults": {"reasoning": {"effort": effort}}}
+        with _client(_route(pipeline), llm=llm).websocket_connect("/v1/realtime?model=assistant") as ws:
+            _open(ws)
+            _say(ws, "Hi")
+            ws.send_json({"type": "response.create"})
+            _until(ws, "response.done")
+        assert [r.reasoning for r in llm.requests] == [{"effort": effort}]
 
     def test_a_response_takes_its_own_settings_over_the_sessions(self):
         llm = _Llm(_answer("A."), _answer("B."))

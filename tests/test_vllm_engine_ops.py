@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 from unittest.mock import Mock
 
 import pytest
+from pydantic import ValidationError
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
@@ -64,6 +65,42 @@ class TestBuildVllmRequest:
         )
         vllm_req = engine_ops.build_vllm_request(request)
         assert vllm_req.chat_template_kwargs == {"a": 1}
+
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ({}, {"enable_thinking": False}),
+            ({"chat_template_kwargs": {"a": 1}}, {"enable_thinking": False, "a": 1}),
+            ({"chat_template_kwargs": {"enable_thinking": True}}, {"enable_thinking": True}),
+        ],
+    )
+    def test_effort_off_is_sent_as_the_thinking_switch(self, extra, expected):
+        request = ChatCompletionRequest.model_validate(
+            {"model": "m", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "off", **extra}
+        )
+        vllm_req = engine_ops.build_vllm_request(request)
+        assert vllm_req.reasoning_effort is None
+        assert vllm_req.chat_template_kwargs == expected
+
+    @pytest.mark.parametrize("kwargs", ["", "a=1", [], ["a"], 0])
+    def test_effort_off_leaves_malformed_template_kwargs_to_vllms_validation(self, kwargs):
+        request = ChatCompletionRequest.model_validate(
+            {
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "off",
+                "chat_template_kwargs": kwargs,
+            }
+        )
+        with pytest.raises(ValidationError) as refused:
+            engine_ops.build_vllm_request(request)
+        assert refused.value.errors()[0]["loc"][0] == "chat_template_kwargs"
+
+    def test_another_effort_reaches_vllm_as_it_is(self):
+        request = ChatCompletionRequest.model_validate(
+            {"model": "m", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"}
+        )
+        assert engine_ops.build_vllm_request(request).reasoning_effort == "none"
 
     def test_cache_salt_set_from_identity(self):
         # cache_salt scopes vLLM's prefix-cache reuse per caller identity.

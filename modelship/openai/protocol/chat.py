@@ -8,6 +8,10 @@ from pydantic import BaseModel, Field, model_validator
 from modelship.openai.protocol.base import OpenAIBaseModel, random_uuid
 from modelship.openai.protocol.usage import UsageInfo
 
+# Every effort a request, a realtime session or a pipeline may name: OpenAI's values and `off`, which some chat
+# templates use. Which of them a model takes is its template's to say.
+ReasoningEffort = Literal["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
 # ---------------------------------------------------------------------------
 # Tool calls
 # ---------------------------------------------------------------------------
@@ -90,7 +94,7 @@ class ChatCompletionRequest(OpenAIBaseModel):
     top_p: float | None = None
     tools: list[dict[str, Any]] | None = None
     tool_choice: str | dict[str, Any] | None = None
-    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    reasoning_effort: ReasoningEffort | None = None
     parallel_tool_calls: bool | None = True
     prompt_cache_key: str | None = None
     user: str | None = None
