@@ -111,6 +111,14 @@ class TestAssistantSchema:
             defaults.reasoning.effort,
         ) == ("Be brief.", ["text"], "inf", "low")
 
+    @pytest.mark.parametrize("effort", ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"])
+    def test_session_defaults_take_every_chat_reasoning_effort(self, effort):
+        defaults = _assistant(
+            name="assistant", llm="qwen", session_defaults={"reasoning": {"effort": effort}}
+        ).assistant_config.session_defaults
+        assert defaults is not None and defaults.reasoning is not None
+        assert defaults.reasoning.effort == effort
+
     @pytest.mark.parametrize(
         "session_defaults",
         [

@@ -797,6 +797,17 @@ class TestResponses:
         assert [event["output_index"] for event in events if "output_index" in event] == [0] * 6
         assert [item["role"] for item in llm.requests[1].input] == ["user", "assistant"]
 
+    @pytest.mark.parametrize("effort", ["off", "none", "max"])
+    def test_the_pipelines_reasoning_effort_reaches_the_llm(self, effort):
+        llm = _Llm(_answer("A."))
+        pipeline = {**ASSISTANT, "session_defaults": {"reasoning": {"effort": effort}}}
+        with _client(_route(pipeline), llm=llm).websocket_connect("/v1/realtime?model=assistant") as ws:
+            _open(ws)
+            _say(ws, "Hi")
+            ws.send_json({"type": "response.create"})
+            _until(ws, "response.done")
+        assert [r.reasoning for r in llm.requests] == [{"effort": effort}]
+
     def test_a_response_takes_its_own_settings_over_the_sessions(self):
         llm = _Llm(_answer("A."), _answer("B."))
         with self._session(llm) as ws:

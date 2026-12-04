@@ -70,8 +70,10 @@ def build_vllm_request(request: ChatCompletionRequest, cache_salt: str | None = 
     # thinking switch instead.
     if request_data.get("reasoning_effort") == "off":
         del request_data["reasoning_effort"]
-        kwargs = request_data.get("chat_template_kwargs") or {}
-        request_data["chat_template_kwargs"] = {"enable_thinking": False, **kwargs}
+        kwargs = request_data.get("chat_template_kwargs")
+        # a value that is no mapping stays as it is, for vLLM's validation to refuse
+        if kwargs is None or isinstance(kwargs, dict):
+            request_data["chat_template_kwargs"] = {"enable_thinking": False, **(kwargs or {})}
     if cache_salt is not None:
         request_data["cache_salt"] = cache_salt
     return VllmChatCompletionRequest(**request_data)
