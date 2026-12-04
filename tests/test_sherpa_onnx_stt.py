@@ -222,7 +222,7 @@ class TestTranscription:
             {"type": "transcript.text.done", "text": "one two"},
         ]
 
-    def test_audio_that_gives_no_text_is_decoded_again_with_silence_around_it(self, monkeypatch):
+    def test_audio_that_gives_no_text_is_decoded_again_with_silence_before_it(self, monkeypatch):
         infer = _infer(monkeypatch, _result(), _result((" one", 0.7, 0.1)))
         request = _request(response_format="verbose_json", timestamp_granularities=["word"])
         result = asyncio.run(infer.create_transcription(_wav(), request, None))
@@ -232,8 +232,8 @@ class TestTranscription:
         assert [(w.start, w.end) for w in result.words] == [(0.2, 0.3)]
         first, again = infer.recognizer.heard
         silence = int(stt_infer.RETRY_SILENCE_S * stt_infer.SAMPLE_RATE)
-        assert len(again) == len(first) + 2 * silence
-        assert not again[:silence].any() and not again[-silence:].any()
+        assert len(again) == len(first) + silence
+        assert not again[:silence].any() and np.array_equal(again[silence:], first)
 
     def test_audio_is_decoded_again_only_once(self, monkeypatch):
         infer = _infer(monkeypatch, _result(), _result())

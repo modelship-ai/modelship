@@ -3,8 +3,8 @@
 Audio longer than `MAX_SEGMENT_S` is cut at Silero's silences into pieces of at most that length, decoded one
 after another. A transducer's memory and time grow faster than its input.
 
-A piece that gives no text is decoded once more with silence around it: Parakeet returns nothing for some short
-recordings that it reads with silence around them.
+A piece that gives no text is decoded once more with silence before it: Parakeet returns nothing for some short
+recordings that it reads that way.
 """
 
 import contextlib
@@ -42,7 +42,7 @@ logger = get_logger("infer.sherpa_onnx")
 
 SAMPLE_RATE = 16000
 MAX_SEGMENT_S = 30.0
-# the silence on each side of a piece that is decoded again
+# the silence put before a piece that is decoded again
 RETRY_SILENCE_S = 0.5
 # a transcript segment ends at a word ending in one of these
 _SENTENCE_ENDS = (".", "?", "!", "。", "？", "！")
@@ -134,7 +134,7 @@ class SherpaOnnxSttInfer(SherpaOnnxInfer):
         result, offset = self._recognize(piece.samples), piece.offset
         if not result.text.strip():
             silence = np.zeros(int(RETRY_SILENCE_S * SAMPLE_RATE), dtype=np.float32)
-            result = self._recognize(np.concatenate([silence, piece.samples, silence]))
+            result = self._recognize(np.concatenate([silence, piece.samples]))
             offset -= RETRY_SILENCE_S  # times count from the start of the audio, which now has silence before it
         found = self.family.words(list(result.tokens), list(result.timestamps), list(result.durations), offset)
         return Decoded(result.text.strip(), _not_before(found, piece.offset))
