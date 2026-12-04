@@ -354,7 +354,7 @@ If it's unset (the default), or a request doesn't carry the header, the caller l
 | `autoscaling_config` | object | Autoscale replicas with load instead of a fixed `num_replicas` (see [Autoscaling](#autoscaling)). A `vllm` or `llama_server` model with it must [set its context length](#scaling-a-deployment) |
 | `max_ongoing_requests` | int | Per-replica Ray Serve concurrency cap (default: Ray Serve's own default). Streaming requests hold a slot for the whole generation, so a low cap throttles upstream of the engine |
 | `node_selector` | map | Ray node labels the model's nodes must match, as `{key: value}`; a value can also be `!value`, `in(a,b)` or `!in(a,b)`. Every node has `modelship/variant`, `modelship/os` and `modelship/hostname`, plus its `--node-labels`, and on Kubernetes `ray.io/node-group` (the worker group's name); `mship info --<variant>` lists each node's. A `modelship/variant` key replaces the variants modelship picks for the loader. Default `{}`. See [Multi-node clusters](#multi-node-clusters) |
-| `preflight` | bool | Default `true`. Preflight sizes the model for its node before the engine starts, and refuses a model it can't fit. `false` skips it: the model runs on its explicit config plus the engine's own defaults, and the engine still gets the deploy's [memory budget](#the-memory-budget). Nothing then checks that the model fits, which is the operator's to get right ([Preflight off](#preflight-off)). Loaders without a preflight (`diffusers`, `whispercpp`, `sherpa_onnx`) ignore it. Required to be `false` with `llama_server_config.spec` |
+| `preflight` | bool | Default `true`. Preflight sizes the model for its node before the engine starts, and refuses a model it can't fit. `false` skips it: the model runs on its explicit config plus the engine's own defaults, and the engine still gets the deploy's [memory budget](#the-memory-budget). Nothing then checks that the model fits, which is the operator's to get right ([Preflight off](#preflight-off)). Loaders without a preflight (`diffusers`, `whispercpp`, `sherpa_onnx`) ignore it. Required to be `false` with `llama_server_config.spec`, or with `llama_server_config.lazy_mode` `on` or `off` |
 | `vllm_engine_kwargs` | object | vLLM engine options (see [vLLM Loader](#vllm-loader)) |
 | `diffusers_config` | object | Diffusers pipeline options (see [Diffusers Loader](#diffusers-loader)) |
 | `llama_server_config` | object | llama-server loader options (see [llama_server Loader](#llama_server-loader)) |
@@ -635,6 +635,7 @@ Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/lla
 | `cache_ram_mib` | int | `0` | Cap in MiB on llama-server's host-RAM cache of saved conversations (`--cache-ram`). `0` disables it, `-1` removes the cap |
 | `ubatch_size` | int | `512` | Physical max batch size (`-ub`) — the largest single memory lever after context itself |
 | `flash_attn` | `on`/`off`/`auto` | `auto` | Flash Attention use (`-fa`) |
+| `lazy_mode` | `on`/`off`/`auto` | `auto` | Where the engram table is read from (`--lazy-mode`) — see [Engram models](#engram-models). `on` and `off` need `preflight: false` |
 | `cache_type_k` / `cache_type_v` | string | `f16` | KV cache quantization (`-ctk`/`-ctv`); also `f32`, `bf16`, `f8_e4m3` (not on a `vulkan` node: llama.cpp aborts), `q8_0`, `q4_0`, `q4_1`, `iq4_nl`, `q5_0`, `q5_1` |
 | `tensor_split` | list[float] | `None` | Proportional offload split across GPUs (`-ts`). Preflight recommends an uneven split on heterogeneous cards |
 | `override_tensor` | list[string] | `None` | Where to keep matching weights (`-ot`), as `pattern=buffer` entries such as `exps=CPU`; used only with a GPU. When a MoE model doesn't fit on its GPU, preflight moves some layers' experts to the CPU with it. It shrinks the context to llama.cpp's floor of 4096 per slot (or the model's training context, if smaller) before it moves any, so set `n_ctx` to keep more context at the cost of more experts on the CPU |
@@ -720,6 +721,33 @@ Every field of `spec` but `type` is optional. An unset one passes no flag, so ll
 
 - `spec` needs `preflight: false`: `llama fit-params` can't size a drafter. See [Preflight off](#preflight-off).
 - Leave room for the drafter: llama.cpp's own fit may not count it.
+
+### Engram models
+
+Some models carry a large per-layer embedding table, which Qwen calls the engram (`per_layer_token_embd`; Qwen4, Gemma 4 and others). llama.cpp can read it from disk on demand instead of holding it in memory, and `lazy_mode` is its `--lazy-mode`:
+
+- `auto` (default) — llama.cpp decides. It reads a table over 4 GiB from disk, except on an integrated GPU (for example Strix Halo or DGX Spark), where under the default load mode it keeps the table in memory.
+- `on` — always read the table from disk. Use it to get the memory back on an integrated GPU; reading from disk can cost speed.
+- `off` — always keep the table in memory.
+
+```yaml
+models:
+  - name: qwen4
+    model: "unsloth/Qwen4-35B-A3B-GGUF:*UD-Q4_K_M*.gguf"
+    usecase: generate
+    loader: llama_server
+    num_gpus: 1
+    preflight: false
+    llama_server_config:
+      lazy_mode: on
+      n_ctx: 32768
+```
+
+- `on` and `off` need `preflight: false`: preflight doesn't account for where the table is kept. See [Preflight off](#preflight-off).
+- Under `auto` with preflight on, preflight counts the table as memory even where llama.cpp reads it from disk, so it can ask for more RAM than the model uses.
+- On a CPU deploy, set `n_ctx`: unset, llama-server's own fit counts the table as memory and picks a smaller context.
+- A model with no such table is unaffected.
+- Keep the model on a local SSD when the table is read from disk.
 
 ### Embeddings (GGUF)
 

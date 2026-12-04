@@ -176,6 +176,9 @@ class LlamaServerConfig(_StrictModel):
     cache_ram_mib: int = Field(default=0, ge=-1)
     ubatch_size: int = Field(default=512, ge=1)
     flash_attn: Literal["on", "off", "auto"] = "auto"
+    # llama.cpp's `--lazy-mode`: reading the engram table (per-layer embeddings) from disk on demand. Under `auto`
+    # llama.cpp decides, by the table's size and the GPU.
+    lazy_mode: Literal["on", "off", "auto"] = "auto"
     cache_type_k: LlamaKvCacheType = "f16"
     cache_type_v: LlamaKvCacheType = "f16"
     # Proportional split across GPUs for offloading (`-ts`); None splits evenly.
@@ -190,7 +193,7 @@ class LlamaServerConfig(_StrictModel):
     media_allow_private_urls: bool = False
     spec: LlamaServerSpecConfig | None = None
 
-    @field_validator("flash_attn", "reasoning", mode="before")
+    @field_validator("flash_attn", "reasoning", "lazy_mode", mode="before")
     @classmethod
     def words_for_yaml_booleans(cls, value):
         if isinstance(value, bool):
@@ -344,6 +347,16 @@ class ModelshipModelConfig(_StrictModel):
         if self.preflight and server is not None and server.spec is not None:
             raise ValueError(
                 "llama_server_config.spec needs preflight: false: preflight can't size a speculative-decoding drafter"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def check_lazy_mode_has_preflight_off(self):
+        server = self.llama_server_config
+        if self.preflight and server is not None and server.lazy_mode != "auto":
+            raise ValueError(
+                f"llama_server_config.lazy_mode: {server.lazy_mode} needs preflight: false: preflight doesn't "
+                "account for where llama.cpp keeps the engram table"
             )
         return self
 

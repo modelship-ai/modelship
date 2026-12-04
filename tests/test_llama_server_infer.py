@@ -193,6 +193,13 @@ class TestSpecArgs:
         assert args[args.index("--spec-draft-n-max") + 1] == "2"
 
 
+class TestLazyMode:
+    @pytest.mark.parametrize("lazy_mode", ["auto", "on", "off"])
+    def test_the_configured_mode_is_always_passed(self, lazy_mode):
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(lazy_mode=lazy_mode), None)
+        assert args[args.index("-lzm") + 1] == lazy_mode
+
+
 class TestContext:
     """A set n_ctx launches `-c n_ctx * parallel`; unset, llama-server fits the context itself."""
 
