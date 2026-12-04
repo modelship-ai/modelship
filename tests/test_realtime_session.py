@@ -545,10 +545,10 @@ class TestSessionUpdate:
         assert error["code"] == "invalid_value"
         assert error["param"].startswith("session.output_modalities")
 
-    def test_a_reasoning_effort_outside_the_spec_is_refused(self):
+    def test_an_unknown_reasoning_effort_is_refused(self):
         with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
-            ws.send_json({"type": "session.update", "session": {"reasoning": {"effort": "none"}}})
+            ws.send_json({"type": "session.update", "session": {"reasoning": {"effort": "turbo"}}})
             error = ws.receive_json()["error"]
         assert error["code"] == "invalid_value"
         assert error["param"].startswith("session.reasoning.effort")

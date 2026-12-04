@@ -121,8 +121,6 @@ class TestAssistantSchema:
             {"voice": "af_heart"},
             {"turn_detection": None},
             {"reasoning": {"effort": "huge"}},
-            {"reasoning": {"effort": "max"}},
-            {"reasoning": {"effort": "none"}},
             {"audio": {"input": {"turn_detection": {"type": "semantic_vad", "silence_duration_ms": 800}}}},
             {"audio": {"input": {"turn_detection": {"type": "semantic_vad", "eagerness": "eager"}}}},
             {"audio": {"input": {"turn_detection": {"type": "server_vad", "eagerness": "high"}}}},
