@@ -80,10 +80,10 @@ class TestChunker:
             "the kitchen lights are on now.",
         ]
 
-    @pytest.mark.parametrize("markup", ["```python\n", "![](https://example.com/a.png)\n"])
+    @pytest.mark.parametrize("markup", ["```python\n", "![](https://example.com/a.png)\n", "---\n" * 60])
     def test_markdown_with_nothing_to_say_is_not_the_first_piece(self, markup):
         pieces = _pieces(f"{markup}Sure, here is what you asked for.", step=1)
-        assert [speakable(piece) for piece in pieces] == ["Sure,", "here is what you asked for."]
+        assert [said for said in map(speakable, pieces) if said] == ["Sure,", "here is what you asked for."]
 
     def test_a_first_sentence_without_a_clause_mark_is_spoken_whole(self):
         first = "I do not have access to your current location so I cannot tell you the exact time."
@@ -241,6 +241,14 @@ class TestSpeech:
         speech.write("---\n")
         await speech.finish()
         assert speaker.texts == ["Sure,", "the kitchen lights are on."]
+
+    @pytest.mark.asyncio
+    async def test_markdown_before_the_answer_leaves_the_first_call_alone(self):
+        speaker = _Speaker()
+        speech, _ = _speech(speaker)
+        speech.write("---\n" * 60 + "Sure, the kitchen lights are on now. The oven is preheating.")
+        await speech.finish()
+        assert speaker.texts == ["Sure,", "the kitchen lights are on now. The oven is preheating."]
 
     @pytest.mark.asyncio
     async def test_a_failed_piece_stops_the_speech(self):

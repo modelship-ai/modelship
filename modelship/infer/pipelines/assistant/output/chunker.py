@@ -89,7 +89,8 @@ class Chunker:
             piece, self._text = self._text[:cut].strip(), self._text[cut:]
             if piece:
                 pieces.append(piece)
-                self._first = False
+                # the first piece is the first with something to say: a long run of Markdown is cut before it
+                self._first = self._first and not speakable(piece)
         return pieces
 
     def _boundaries(self, final: bool) -> list[tuple[int, bool]]:

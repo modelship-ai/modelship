@@ -136,7 +136,8 @@ class Speech:
                     await self._wake.wait()
                 piece, end = self._take(first)
                 text = speakable(piece)
-                first = False
+                # the first call goes alone: a piece with nothing to say is not it
+                first = first and not text
                 self.spoken.said(end)
                 if text and not await self._say(text):
                     return
