@@ -32,6 +32,7 @@ _SERVE_FLAGS = [
     "-b",
     "-ub",
     "-fa",
+    "-lzm",
     "-ctk",
     "-ctv",
     "--parallel",

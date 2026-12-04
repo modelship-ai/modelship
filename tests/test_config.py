@@ -36,6 +36,7 @@ class TestLlamaServerConfig:
         assert config.cache_ram_mib == 0
         assert config.ubatch_size == 512
         assert config.flash_attn == "auto"
+        assert config.lazy_mode == "auto"
         assert config.cache_type_k == "f16"
         assert config.cache_type_v == "f16"
         assert config.tensor_split is None
@@ -58,6 +59,7 @@ class TestLlamaServerConfig:
             cache_ram_mib=4096,
             ubatch_size=256,
             flash_attn="off",
+            lazy_mode="on",
             cache_type_k="f8_e4m3",
             cache_type_v="q8_0",
             tensor_split=[3.0, 1.0],
@@ -78,6 +80,7 @@ class TestLlamaServerConfig:
         assert config.cache_ram_mib == 4096
         assert config.ubatch_size == 256
         assert config.flash_attn == "off"
+        assert config.lazy_mode == "on"
         assert config.cache_type_k == "f8_e4m3"
         assert config.cache_type_v == "q8_0"
         assert config.tensor_split == [3.0, 1.0]
@@ -92,7 +95,7 @@ class TestLlamaServerConfig:
         with pytest.raises(ValidationError):
             LlamaServerConfig(**kwargs)
 
-    @pytest.mark.parametrize("field", ["flash_attn", "reasoning"])
+    @pytest.mark.parametrize("field", ["flash_attn", "reasoning", "lazy_mode"])
     @pytest.mark.parametrize(("value", "expected"), [(True, "on"), (False, "off")])
     def test_yaml_booleans_read_as_on_off(self, field, value, expected):
         assert getattr(LlamaServerConfig(**{field: value}), field) == expected
@@ -976,6 +979,33 @@ class TestResolveMaxModelLen:
         from modelship.utils.config_schema import VllmEngineConfig
 
         assert resolve_max_model_len(VllmEngineConfig()) == _AUTO_FIT_MAX_MODEL_LEN
+
+
+class TestLlamaServerLazyMode:
+    """`llama_server_config.lazy_mode`: `on` and `off` are refused with preflight on."""
+
+    def _cfg(self, lazy_mode: str, preflight: bool) -> ModelshipModelConfig:
+        return ModelshipModelConfig.model_validate(
+            {
+                "name": "m",
+                "model": "org/repo:model.gguf",
+                "usecase": "generate",
+                "loader": "llama_server",
+                "preflight": preflight,
+                "llama_server_config": {"lazy_mode": lazy_mode},
+            }
+        )
+
+    @pytest.mark.parametrize("lazy_mode", ["on", "off"])
+    def test_refused_with_preflight_on(self, lazy_mode):
+        message = f"llama_server_config.lazy_mode: {lazy_mode} needs preflight: false"
+        with pytest.raises(ValidationError, match=message):
+            self._cfg(lazy_mode, preflight=True)
+
+    @pytest.mark.parametrize(("lazy_mode", "preflight"), [("auto", True), ("on", False), ("off", False)])
+    def test_accepted(self, lazy_mode, preflight):
+        server = self._cfg(lazy_mode, preflight).llama_server_config
+        assert server is not None and server.lazy_mode == lazy_mode
 
 
 class TestLlamaServerSpec:

@@ -103,6 +103,8 @@ def serve_args(
         str(config.ubatch_size),
         "-fa",
         config.flash_attn,
+        "-lzm",
+        config.lazy_mode,
         "-ctk",
         config.cache_type_k,
         "-ctv",
