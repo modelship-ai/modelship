@@ -340,7 +340,7 @@ def test_an_mcp_server_failure_reaches_the_client_without_its_text(gateway, capl
     tool = {"type": "mcp", "server_label": "s", "server_url": "https://mcp.example.com/mcp"}
     with (
         patch("modelship.openai.mcp.loop.validate_server_url"),
-        patch("modelship.openai.mcp.client.McpConnections._run", side_effect=RuntimeError(MARKER)),
+        patch("modelship.openai.mcp.client._connect", side_effect=RuntimeError(MARKER)),
     ):
         resp = gateway.client.post("/v1/responses", json={"model": "m", "input": "hi", "tools": [tool]})
 

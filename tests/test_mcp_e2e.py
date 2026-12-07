@@ -13,16 +13,26 @@ import threading
 
 import pytest
 import uvicorn
+from mcp.server.lowlevel import Server
 from mcp.server.mcpserver import MCPServer
+from mcp_types import CallToolResult, ListToolsResult, TextContent, Tool
 
 from modelship.openai.mcp import client as mcp_client
 from modelship.openai.mcp import loop as mcp_loop
+from modelship.openai.mcp.servers import ClientTarget
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 
 _PORT = 8933
 
 
-def _recording(app, seen: list[str], expire_first_session_call: bool, stall_first_call: bool):
+async def _method_not_found(send, request_id) -> None:
+    """Answer as a server on the older protocol answers ``server/discover``."""
+    error = {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}}
+    await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+    await send({"type": "http.response.body", "body": json.dumps(error).encode()})
+
+
+def _recording(app, seen: list[str], stall_first_call: bool, older_protocol: bool):
     async def wrapped(scope, receive, send):
         if scope["type"] != "http":
             await app(scope, receive, send)
@@ -31,19 +41,14 @@ def _recording(app, seen: list[str], expire_first_session_call: bool, stall_firs
         while messages[-1].get("more_body"):
             messages.append(await receive())
         body = b"".join(message.get("body", b"") for message in messages)
-        method = json.loads(body).get("method") if body else scope["method"]
+        message = json.loads(body) if body else {"method": scope["method"]}
+        method = message.get("method")
         seen.append(method)
+        if older_protocol and method == "server/discover":
+            await _method_not_found(send, message["id"])
+            return
         if stall_first_call and method == "tools/call" and seen.count("tools/call") == 1:
             await asyncio.sleep(2)
-        has_session = b"mcp-session-id" in dict(scope["headers"])
-        if expire_first_session_call and (
-            method == "server/discover" or (method == "tools/call" and has_session and "expired" not in seen)
-        ):
-            if method == "tools/call":
-                seen.append("expired")
-            await send({"type": "http.response.start", "status": 404, "headers": []})
-            await send({"type": "http.response.body", "body": b""})
-            return
 
         async def replay():
             return messages.pop(0) if messages else await receive()
@@ -54,15 +59,15 @@ def _recording(app, seen: list[str], expire_first_session_call: bool, stall_firs
 
 
 @contextlib.contextmanager
-def serve_dice(port: int, seen: list[str], *, expire_first_session_call: bool = False, stall_first_call: bool = False):
-    server = MCPServer("dice")
-
-    @server.tool()
-    def roll(num_dice: int) -> str:
-        """Roll num_dice six-sided dice."""
-        return f"total: {num_dice * 3}"
-
-    app = _recording(server.streamable_http_app(), seen, expire_first_session_call, stall_first_call)
+def _serve(
+    server: MCPServer | Server,
+    port: int,
+    seen: list[str],
+    *,
+    stall_first_call: bool = False,
+    older_protocol: bool = False,
+):
+    app = _recording(server.streamable_http_app(), seen, stall_first_call, older_protocol)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     uv_server = uvicorn.Server(config)
 
@@ -81,6 +86,70 @@ def serve_dice(port: int, seen: list[str], *, expire_first_session_call: bool = 
     finally:
         uv_server.should_exit = True
         thread.join(timeout=5)
+
+
+def serve_dice(port: int, seen: list[str], *, stall_first_call: bool = False, older_protocol: bool = False):
+    """Tool ``roll``. With *older_protocol* the server refuses ``server/discover``,
+    so a client falls back to ``initialize``."""
+    server = MCPServer("dice")
+
+    @server.tool()
+    def roll(num_dice: int) -> str:
+        """Roll num_dice six-sided dice."""
+        return f"total: {num_dice * 3}"
+
+    return _serve(server, port, seen, stall_first_call=stall_first_call, older_protocol=older_protocol)
+
+
+def _schema(**properties: str) -> dict:
+    return {
+        "type": "object",
+        "properties": {name: {"type": kind} for name, kind in properties.items()},
+        "required": list(properties),
+    }
+
+
+_PAGED_TOOLS = [
+    Tool(name="meet", description="Wait for a second caller.", input_schema=_schema()),
+    Tool(name="wait", description="Sleep.", input_schema=_schema(seconds="number")),
+    Tool(name="echo", description="Echo text.", input_schema=_schema(text="string")),
+]
+
+
+def serve_paged(port: int, seen: list[str]):
+    """Tools ``meet`` (answers once two calls are in it at once), ``wait`` (sleeps
+    *seconds*) and ``echo``, listed one per page."""
+    inside = 0
+    both = asyncio.Event()
+
+    async def meet() -> str:
+        nonlocal inside
+        inside += 1
+        if inside == 2:
+            both.set()
+        try:
+            await asyncio.wait_for(both.wait(), timeout=5)
+        except TimeoutError:
+            return "alone"
+        return "met"
+
+    async def list_tools(_ctx, params) -> ListToolsResult:
+        start = int(params.cursor) if params is not None and params.cursor else 0
+        more = start + 1 < len(_PAGED_TOOLS)
+        return ListToolsResult(tools=_PAGED_TOOLS[start : start + 1], next_cursor=str(start + 1) if more else None)
+
+    async def call_tool(_ctx, params) -> CallToolResult:
+        arguments = params.arguments or {}
+        if params.name == "meet":
+            text = await meet()
+        elif params.name == "wait":
+            await asyncio.sleep(arguments["seconds"])
+            text = "woke"
+        else:
+            text = arguments["text"]
+        return CallToolResult(content=[TextContent(text=text)])
+
+    return _serve(Server("paged", on_list_tools=list_tools, on_call_tool=call_tool), port, seen)
 
 
 @pytest.fixture(scope="module")
@@ -102,9 +171,16 @@ def dice_requests(_dice):
 
 
 @pytest.fixture
-def expiring_dice():
+def paged():
     seen: list[str] = []
-    with serve_dice(8935, seen, expire_first_session_call=True) as url:
+    with serve_paged(8935, seen) as url:
+        yield ClientTarget(url), seen
+
+
+@pytest.fixture
+def older_dice():
+    seen: list[str] = []
+    with serve_dice(8937, seen, older_protocol=True) as url:
         yield url, seen
 
 
@@ -319,13 +395,25 @@ async def _output(handle: FakeHandle, request: ResponsesRequest, **kwargs) -> li
 
 class TestConnectionsAndStoredListings:
     @pytest.mark.asyncio
-    async def test_one_connection_serves_discovery_and_every_call(self, dice_server, dice_requests):
+    async def test_a_response_discovers_and_lists_once_then_only_calls(self, dice_server, dice_requests):
         handle = FakeHandle([_roll_call_turn(), _roll_call_turn(), _final_answer_turn()])
 
         output = await _output(handle, _request(dice_server))
 
         assert [o["type"] for o in output] == ["mcp_list_tools", "mcp_call", "mcp_call", "message"]
         assert dice_requests == ["server/discover", "tools/list", "tools/call", "tools/call"]
+
+    @pytest.mark.asyncio
+    async def test_a_server_on_the_older_protocol_gets_a_handshake_per_connection(self, older_dice):
+        server_url, seen = older_dice
+        handle = FakeHandle([_roll_call_turn(), _roll_call_turn(), _final_answer_turn()])
+
+        output = await _output(handle, _request(server_url))
+
+        assert [o.get("output") for o in output[1:3]] == ["total: 6", "total: 6"]
+        assert seen.count("server/discover") == 1
+        assert seen.count("initialize") == 3
+        assert [m for m in seen if m.startswith("tools/")] == ["tools/list", "tools/call", "tools/call"]
 
     @pytest.mark.asyncio
     async def test_a_stored_listing_is_reused_without_contacting_the_server(self, dice_server, dice_requests):
@@ -345,7 +433,7 @@ class TestConnectionsAndStoredListings:
 
         assert [o["type"] for o in output] == ["mcp_call", "message"]
         assert output[0]["output"] == "total: 6"
-        assert sorted(dice_requests) == ["server/discover", "tools/call", "tools/list"]
+        assert sorted(dice_requests) == ["server/discover", "tools/call"]
 
     @pytest.mark.parametrize("changed", [{"server_url": "http://127.0.0.1:1/mcp"}, {"allowed_tools": ["roll"]}])
     @pytest.mark.asyncio
@@ -358,20 +446,8 @@ class TestConnectionsAndStoredListings:
         assert dice_requests == ["server/discover", "tools/list"]
 
     @pytest.mark.asyncio
-    async def test_an_expired_session_is_retried_on_a_new_connection(self, expiring_dice):
-        server_url, seen = expiring_dice
-        handle = FakeHandle([_roll_call_turn(), _final_answer_turn()])
-
-        output = await _output(handle, _request(server_url))
-
-        assert output[1]["status"] == "completed"
-        assert output[1]["output"] == "total: 6"
-        assert seen.count("expired") == 1
-        assert seen.count("initialize") == 2
-
-    @pytest.mark.asyncio
-    async def test_a_timed_out_call_leaves_the_next_call_a_new_connection(self, stalling_dice, monkeypatch):
-        server_url, seen = stalling_dice
+    async def test_a_timed_out_call_leaves_the_next_call_working(self, stalling_dice, monkeypatch):
+        server_url, _seen = stalling_dice
         monkeypatch.setattr(mcp_client, "CALL_TOOL_TIMEOUT_S", 0.5)
         handle = FakeHandle([_roll_call_turn(), _roll_call_turn(), _final_answer_turn()])
 
@@ -380,4 +456,49 @@ class TestConnectionsAndStoredListings:
         assert [o["status"] for o in output[1:3]] == ["failed", "completed"]
         assert "timed out" in output[1]["error"]
         assert output[2]["output"] == "total: 6"
-        assert seen.count("server/discover") == 2
+
+
+class TestClient:
+    @pytest.mark.asyncio
+    async def test_a_listing_follows_next_cursor_to_the_last_page(self, paged):
+        target, seen = paged
+
+        listing = await mcp_client.list_tools("paged", target)
+
+        assert listing.error is None
+        assert sorted(tool.name for tool in listing.tools) == ["echo", "meet", "wait"]
+        assert seen.count("tools/list") == 3
+
+    @pytest.mark.asyncio
+    async def test_a_call_given_the_listings_handshake_sends_only_the_call(self, paged):
+        target, seen = paged
+        listing = await mcp_client.list_tools("paged", target)
+        seen.clear()
+
+        outcome = await mcp_client.call_tool("paged", target, "echo", '{"text": "hi"}', listing.handshake)
+
+        assert (outcome.output, outcome.handshake) == ("hi", listing.handshake)
+        assert seen == ["tools/call"]
+
+    @pytest.mark.asyncio
+    async def test_two_calls_to_one_server_run_at_once(self, paged):
+        target, _seen = paged
+
+        outcomes = await asyncio.gather(
+            mcp_client.call_tool("paged", target, "meet", "{}"), mcp_client.call_tool("paged", target, "meet", "{}")
+        )
+
+        assert [o.output for o in outcomes] == ["met", "met"]
+
+    @pytest.mark.asyncio
+    async def test_a_call_timing_out_leaves_another_to_the_same_server_alone(self, paged, monkeypatch):
+        target, _seen = paged
+        monkeypatch.setattr(mcp_client, "CALL_TOOL_TIMEOUT_S", 0.5)
+
+        slow, quick = await asyncio.gather(
+            mcp_client.call_tool("paged", target, "wait", '{"seconds": 2}'),
+            mcp_client.call_tool("paged", target, "echo", '{"text": "hi"}'),
+        )
+
+        assert slow.error == "tool 'wait' on server 'paged' timed out after 0.5s."
+        assert (quick.output, quick.error) == ("hi", None)

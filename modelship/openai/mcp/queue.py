@@ -12,14 +12,15 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from modelship.openai.mcp.client import McpCallError, McpConnections
+from modelship.openai.mcp.client import CallOutcome
+from modelship.openai.mcp.executor import McpExecutor
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
-from modelship.openai.mcp.spec import McpToolSpec, requires_approval
+from modelship.openai.mcp.servers import McpServer
 from modelship.openai.mcp.stitch import ModelCall
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpApprovalRequestItem, McpCallItem, McpListToolsTool
 
-ToolIndex = dict[str, tuple[McpToolSpec, McpListToolsTool]]
+ToolIndex = dict[str, tuple[McpServer, McpListToolsTool]]
 
 
 @dataclass
@@ -49,7 +50,7 @@ class CallQueue:
     the response."""
 
     tools: ToolIndex
-    connections: McpConnections
+    executor: McpExecutor
     stamper: EventStamper
     output: ResponseOutput
     outcome: QueueOutcome = field(default_factory=QueueOutcome)
@@ -63,8 +64,8 @@ class CallQueue:
     async def run_approved(self, call: ApprovedCall) -> AsyncGenerator[dict[str, Any], None]:
         """Run *call*, or fail it when its tool is no longer offered on its server."""
         entry = self.tools.get(call.name)
-        if entry is not None and entry[0].server_label == call.server_label:
-            invoke = partial(self.connections.call_tool, entry[0], call.name, call.arguments)
+        if entry is not None and entry[0].label == call.server_label:
+            invoke = partial(self.executor.call_tool, entry[0], call.name, call.arguments)
         else:
             invoke = partial(_not_offered, call)
         async for event in self._run(call.server_label, call.name, call.arguments, call.approval_request_id, invoke):
@@ -80,16 +81,16 @@ class CallQueue:
                 yield event
             self.outcome.client_call = True
             return
-        spec, tool = entry
+        server, tool = entry
         if call.cut_off:
-            for event in self._cut_off(spec, call):
+            for event in self._cut_off(server, call):
                 yield event
-        elif requires_approval(spec, tool):
-            for event in self._ask(spec, call):
+        elif server.policy.requires_approval(tool):
+            for event in self._ask(server, call):
                 yield event
         else:
-            invoke = partial(self.connections.call_tool, spec, call.name, call.arguments)
-            async for event in self._run(spec.server_label, call.name, call.arguments, None, invoke):
+            invoke = partial(self.executor.call_tool, server, call.name, call.arguments)
+            async for event in self._run(server.label, call.name, call.arguments, None, invoke):
                 yield event
 
     async def _run(
@@ -98,7 +99,7 @@ class CallQueue:
         name: str,
         arguments: str,
         approval_request_id: str | None,
-        invoke: Callable[[], Awaitable[str]],
+        invoke: Callable[[], Awaitable[CallOutcome]],
     ) -> AsyncGenerator[dict[str, Any], None]:
         """One ``mcp_call``, in OpenAI's event order: added, in progress, the
         whole arguments in one delta, *invoke* runs the call, arguments done,
@@ -115,12 +116,12 @@ class CallQueue:
         yield stamp("response.output_item.added", oi, item=item.model_dump(mode="json"))
         yield stamp("response.mcp_call.in_progress", oi, item_id=item.id)
         yield stamp("response.mcp_call_arguments.delta", oi, item_id=item.id, delta=arguments)
-        try:
-            result = await invoke()
-            item = item.model_copy(update={"arguments": arguments, "output": result, "status": "completed"})
+        result = await invoke()
+        if result.error is None:
+            item = item.model_copy(update={"arguments": arguments, "output": result.output, "status": "completed"})
             ended = "response.mcp_call.completed"
-        except McpCallError as exc:
-            item = item.model_copy(update={"arguments": arguments, "error": str(exc), "status": "failed"})
+        else:
+            item = item.model_copy(update={"arguments": arguments, "error": result.error, "status": "failed"})
             ended = "response.mcp_call.failed"
         self.outcome.ran += 1
         done = item.model_dump(mode="json")
@@ -129,11 +130,9 @@ class CallQueue:
         yield stamp(ended, oi, item_id=item.id)
         yield stamp("response.output_item.done", oi, item=done)
 
-    def _cut_off(self, spec: McpToolSpec, call: ModelCall) -> list[dict[str, Any]]:
+    def _cut_off(self, server: McpServer, call: ModelCall) -> list[dict[str, Any]]:
         """A call the model didn't finish: an incomplete ``mcp_call``, never run."""
-        item = McpCallItem(
-            name=call.name, arguments=call.arguments, server_label=spec.server_label, status="incomplete"
-        )
+        item = McpCallItem(name=call.name, arguments=call.arguments, server_label=server.label, status="incomplete")
         oi = self.output.add(item.model_dump(mode="json"))
         added = item.model_copy(update={"status": "in_progress"})
         return [
@@ -141,10 +140,10 @@ class CallQueue:
             self.stamper.stamp("response.output_item.done", oi, item=item.model_dump(mode="json")),
         ]
 
-    def _ask(self, spec: McpToolSpec, call: ModelCall) -> list[dict[str, Any]]:
-        item = McpApprovalRequestItem(
-            name=call.name, arguments=call.arguments, server_label=spec.server_label
-        ).model_dump(mode="json")
+    def _ask(self, server: McpServer, call: ModelCall) -> list[dict[str, Any]]:
+        item = McpApprovalRequestItem(name=call.name, arguments=call.arguments, server_label=server.label).model_dump(
+            mode="json"
+        )
         oi = self.output.add(item)
         self.outcome.asked = item
         return [
@@ -158,6 +157,6 @@ class CallQueue:
         return [self.stamper.renumber(event, oi) for event in call.events]
 
 
-async def _not_offered(call: ApprovedCall) -> str:
+async def _not_offered(call: ApprovedCall) -> CallOutcome:
     """The call of an approved tool its server no longer offers: it fails."""
-    raise McpCallError(f"tool {call.name!r} is not available on mcp server {call.server_label!r}.")
+    return CallOutcome(error=f"tool {call.name!r} is not available on mcp server {call.server_label!r}.")

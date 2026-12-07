@@ -17,6 +17,7 @@ from ray.exceptions import RayTaskError
 from starlette.websockets import WebSocketState
 
 from modelship.openai.api import ModelshipAPI
+from modelship.openai.mcp.client import CallOutcome, ListOutcome
 from modelship.openai.protocol import create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.state import MemoryStoreActor
@@ -383,12 +384,16 @@ class TestPreviousResponseIdResolution:
         ws = _FakeWebSocket()
         conn_cache: dict = {}
 
-        async def fake_list(_self, _spec):
-            return [McpListToolsTool(name="roll", input_schema={"type": "object"}, description="Roll dice.")]
+        async def fake_list(_self, _server):
+            return ListOutcome(
+                tools=[McpListToolsTool(name="roll", input_schema={"type": "object"}, description="Roll dice.")]
+            )
 
         with (
-            patch("modelship.openai.mcp.loop.McpConnections.list_tools", fake_list),
-            patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9") as call_tool,
+            patch("modelship.openai.mcp.executor.LocalExecutor.list_tools", fake_list),
+            patch(
+                "modelship.openai.mcp.executor.LocalExecutor.call_tool", return_value=CallOutcome(output="9")
+            ) as call_tool,
         ):
             await api._run_ws_turn(
                 ws, "unscoped", {}, _frame(store=False, tools=[tool]), conn_cache, MagicMock(), "req-1"

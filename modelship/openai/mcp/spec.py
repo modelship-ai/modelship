@@ -1,6 +1,6 @@
-"""Parsing and policy for the Responses ``mcp`` tool type: no I/O here, just turning
-request-side ``tools[]`` dicts into typed :class:`McpToolSpec` objects and resolving
-``allowed_tools`` / ``require_approval`` against a server's discovered tool list.
+"""Parsing the Responses ``mcp`` tool type: no I/O here, just turning a request's
+``tools[]`` dicts into :class:`~modelship.openai.mcp.servers.McpServer` objects,
+refusing a malformed one with a 400, and checking the tool names they expose.
 """
 
 from __future__ import annotations
@@ -10,13 +10,17 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from modelship.openai.mcp.policy import ToolPolicy
+from modelship.openai.mcp.servers import ClientTarget, McpServer
 from modelship.openai.protocol import create_error_response
 from modelship.openai.protocol.base import OpenAIBaseModel
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.openai.utils.responses import ResponsesApiError
 
 
-class McpToolSpec(OpenAIBaseModel):
+class _RequestTool(OpenAIBaseModel):
+    """An ``mcp`` tool's fields as a request sends them, typed."""
+
     server_label: str
     server_url: str
     headers: dict[str, str] | None = None
@@ -33,12 +37,19 @@ def _mcp_error(message: str) -> ResponsesApiError:
     )
 
 
-def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpToolSpec], list[dict[str, Any]]]:
+def _headers(tool: _RequestTool) -> dict[str, str]:
+    headers = dict(tool.headers or {})
+    if tool.authorization and not any(k.lower() == "authorization" for k in headers):
+        headers["Authorization"] = f"Bearer {tool.authorization}"
+    return headers
+
+
+def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer], list[dict[str, Any]]]:
     """Partition ``type: "mcp"`` tool dicts from the rest. Client ``function`` (and any
     other) tools pass through untouched in the second element."""
     if not tools:
         return [], []
-    specs: list[McpToolSpec] = []
+    servers: list[McpServer] = []
     other: list[dict[str, Any]] = []
     seen_labels: set[str] = set()
     for tool in tools:
@@ -57,7 +68,7 @@ def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpToolSpe
             raise _mcp_error(f"duplicate mcp server_label {server_label!r}.")
         seen_labels.add(server_label)
         try:
-            spec = McpToolSpec(
+            parsed = _RequestTool(
                 server_label=server_label,
                 server_url=server_url,
                 headers=tool.get("headers"),
@@ -67,133 +78,31 @@ def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpToolSpe
             )
         except ValidationError as exc:
             raise _mcp_error(f"invalid mcp tool {server_label!r}: {exc}") from exc
-        _validate_policy_shapes(spec)
-        specs.append(spec)
-    return specs, other
-
-
-def _read_only(tool: McpListToolsTool) -> bool:
-    annotations = tool.annotations or {}
-    return bool(annotations.get("readOnlyHint") or annotations.get("read_only_hint"))
-
-
-def _tool_names(value: Any, *, spec: McpToolSpec, field: str) -> list[str]:
-    """Validate a ``tool_names`` value as a list of strings. A bare string is itself an
-    iterable of characters, so without this a client-sent string would silently turn
-    ``tool.name in tool_names`` into substring/character membership instead of a 400."""
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise _mcp_error(f"'{field}' must be a list of strings for server {spec.server_label!r}.")
-    return value
-
-
-def _require_bool(value: Any, *, spec: McpToolSpec, field: str) -> None:
-    """``isinstance(1, bool)`` is False, so ints are rejected here too."""
-    if not isinstance(value, bool):
-        raise _mcp_error(f"'{field}' must be a boolean for server {spec.server_label!r}.")
-
-
-def filter_tools(spec: McpToolSpec, tools: list[McpListToolsTool]) -> list[McpListToolsTool]:
-    """Apply ``allowed_tools``: a plain name list, ``{"tool_names": [...]}``, or
-    ``{"read_only": true}`` (keep only tools whose annotations mark them read-only)."""
-    allowed = spec.allowed_tools
-    if allowed is None:
-        return tools
-
-    if isinstance(allowed, list):
-        names = set(_tool_names(allowed, spec=spec, field="allowed_tools"))
-        return [t for t in tools if t.name in names]
-
-    if isinstance(allowed, dict):
-        names = allowed.get("tool_names")
-        read_only = allowed.get("read_only")
-        out = tools
-        if names is not None:
-            name_set = set(_tool_names(names, spec=spec, field="allowed_tools.tool_names"))
-            out = [t for t in out if t.name in name_set]
-        if read_only:
-            out = [t for t in out if _read_only(t)]
-        return out
-
-    raise _mcp_error(f"unsupported 'allowed_tools' shape for server {spec.server_label!r}.")
-
-
-def requires_approval(spec: McpToolSpec, tool: McpListToolsTool) -> bool:
-    """Resolve whether *tool* needs approval. Unset ``require_approval`` defaults to
-    ``"always"`` (OpenAI's default)."""
-    setting = spec.require_approval
-    if setting is None or setting == "always":
-        return True
-    if setting == "never":
-        return False
-    if isinstance(setting, dict):
-        never = setting.get("never") or {}
-        always = setting.get("always") or {}
-        if not isinstance(never, dict) or not isinstance(always, dict):
-            raise _mcp_error(f"unsupported 'require_approval' shape for server {spec.server_label!r}.")
-        never_names = never.get("tool_names")
-        if never_names is not None and tool.name in _tool_names(
-            never_names, spec=spec, field="require_approval.never.tool_names"
-        ):
-            return False
-        always_names = always.get("tool_names")
-        if always_names is not None and tool.name in _tool_names(
-            always_names, spec=spec, field="require_approval.always.tool_names"
-        ):
-            return True
-        if never.get("read_only") and _read_only(tool):
-            return False
-        if always.get("read_only") and _read_only(tool):
-            return True
-        return True
-    raise _mcp_error(f"unsupported 'require_approval' shape for server {spec.server_label!r}.")
-
-
-def _validate_policy_shapes(spec: McpToolSpec) -> None:
-    """Force the shape checks inside filter_tools/requires_approval to run here, at parse
-    time — they otherwise first run mid-stream, where a raise can't become a 400."""
-    # Both resolvers read these through truthiness, so a malformed value silently reads
-    # as absent (`{"never": []}`) or inverted (`read_only: "false"`) instead of raising.
-    allowed = spec.allowed_tools
-    if isinstance(allowed, dict) and "read_only" in allowed:
-        _require_bool(allowed["read_only"], spec=spec, field="allowed_tools.read_only")
-    approval = spec.require_approval
-    if isinstance(approval, dict):
-        for key in ("never", "always"):
-            if key not in approval:
-                continue
-            bucket = approval[key]
-            if not isinstance(bucket, dict):
-                raise _mcp_error(f"'require_approval.{key}' must be an object for server {spec.server_label!r}.")
-            if "read_only" in bucket:
-                _require_bool(bucket["read_only"], spec=spec, field=f"require_approval.{key}.read_only")
-
-    filter_tools(spec, [])
-    requires_approval(spec, McpListToolsTool(name="", input_schema={}))
+        try:
+            policy = ToolPolicy.parse(parsed.allowed_tools, parsed.require_approval)
+        except ValueError as exc:
+            raise _mcp_error(f"{exc} for server {server_label!r}.") from exc
+        servers.append(
+            McpServer(label=server_label, target=ClientTarget(parsed.server_url, _headers(parsed)), policy=policy)
+        )
+    return servers, other
 
 
 def check_collisions(
-    specs: list[McpToolSpec], discovered: dict[str, list[McpListToolsTool]], client_tools: list[dict[str, Any]]
+    servers: list[McpServer], discovered: dict[str, list[McpListToolsTool]], client_tools: list[dict[str, Any]]
 ) -> None:
     """A tool name reachable from two servers, or clashing with a client ``function``
     tool name, can't be disambiguated in the model's flat tool namespace."""
     client_names = {t.get("name") for t in client_tools if t.get("type") == "function" and t.get("name")}
     seen: dict[str, str] = {}
-    for spec in specs:
-        for tool in discovered.get(spec.server_label, []):
+    for server in servers:
+        for tool in discovered.get(server.label, []):
             if tool.name in client_names:
-                raise _mcp_error(
-                    f"tool name {tool.name!r} from server {spec.server_label!r} collides with a client tool."
-                )
+                raise _mcp_error(f"tool name {tool.name!r} from server {server.label!r} collides with a client tool.")
             owner = seen.get(tool.name)
-            if owner is not None and owner != spec.server_label:
-                raise _mcp_error(f"tool name {tool.name!r} is exposed by both {owner!r} and {spec.server_label!r}.")
-            seen[tool.name] = spec.server_label
+            if owner is not None and owner != server.label:
+                raise _mcp_error(f"tool name {tool.name!r} is exposed by both {owner!r} and {server.label!r}.")
+            seen[tool.name] = server.label
 
 
-__all__ = [
-    "McpToolSpec",
-    "check_collisions",
-    "filter_tools",
-    "requires_approval",
-    "split_mcp_tools",
-]
+__all__ = ["check_collisions", "split_mcp_tools"]
