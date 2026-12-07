@@ -9,6 +9,7 @@ import asyncio
 
 import pytest
 
+from modelship.openai.mcp.approvals import McpState
 from modelship.openai.state import responses as responses_state
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
 from modelship.state.redis import RedisStateStore
@@ -45,7 +46,7 @@ def _without_ids(items: list[dict]) -> list[dict]:
     return [{k: v for k, v in item.items() if k != "id"} for item in items]
 
 
-async def _write(store, identity="u1", response_id="resp_1", *, response=None, parent=None, input_items=()):
+async def _write(store, identity="u1", response_id="resp_1", *, response=None, parent=None, input_items=(), mcp=None):
     await responses_state.write_async(
         store,
         identity,
@@ -53,6 +54,7 @@ async def _write(store, identity="u1", response_id="resp_1", *, response=None, p
         response=response or _response(response_id),
         parent=parent,
         input_items=list(input_items),
+        mcp=mcp or McpState(),
     )
 
 
@@ -107,9 +109,9 @@ class TestHistory:
             input_items=[{"type": "message", "role": "user", "content": "hi"}],
         )
         record = await responses_state.read_async(store, "u1", "resp_1", with_output=False)
-        history, parent, _ = await responses_state.history_async(store, "u1", record)
-        assert [(item["role"], item["content"]) for item in history] == [("user", "hi"), ("assistant", "yo")]
-        assert parent == {"log": "resp_1", "depth": 1}
+        history = await responses_state.history_async(store, "u1", record)
+        assert [(item["role"], item["content"]) for item in history.items] == [("user", "hi"), ("assistant", "yo")]
+        assert history.position == {"log": "resp_1", "depth": 1}
 
     @pytest.mark.asyncio
     async def test_accumulates_across_turns(self, store):
@@ -122,8 +124,74 @@ class TestHistory:
             input_items=[{"i": 2}],
         )
         record = await responses_state.read_async(store, "u1", "resp_2", with_output=False)
-        history, _, _ = await responses_state.history_async(store, "u1", record)
-        assert _without_ids(history) == [{"i": 1}, {"o": 1}, {"i": 2}, {"o": 2}]
+        history = await responses_state.history_async(store, "u1", record)
+        assert _without_ids(history.items) == [{"i": 1}, {"o": 1}, {"i": 2}, {"o": 2}]
+
+
+_ASKED = {
+    "type": "mcp_approval_request",
+    "id": "mcpr_1",
+    "name": "roll",
+    "arguments": '{"n":2}',
+    "server_label": "dice",
+}
+
+
+class TestApprovalState:
+    """Each response's approval state is stored in its record, beside the turn,
+    and read back with its history; never part of the response a client reads."""
+
+    @pytest.mark.asyncio
+    async def test_the_state_a_turn_stores_comes_back_with_its_history(self, store):
+        state = McpState(pending=dict(_ASKED), answered=["mcpr_0"])
+        await _write(store, response=_response("resp_1", output=[dict(_ASKED)]), mcp=state)
+
+        history = await _resolve(store, "resp_1")
+
+        assert history.mcp == state
+        record = await responses_state.read_async(store, "u1", "resp_1")
+        assert record is not None
+        assert "mcp" not in record["response"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_without_a_state_reads_as_empty(self, store):
+        record = {"response": _response("resp_1", output=[]), "log": "resp_1", "depth": 1}
+        await store.append_and_set_async(
+            "responses-log/u1/resp_1",
+            1,
+            {"response_id": "resp_1", "input": [], "output": []},
+            "responses/u1/resp_1",
+            record,
+        )
+
+        assert (await _resolve(store, "resp_1")).mcp == McpState()
+
+    @pytest.mark.asyncio
+    async def test_a_background_run_finished_without_the_loop_stores_the_placeholders_state(self, store):
+        state = McpState(answered=["mcpr_1"])
+        queued = {**_response("resp_1", output=[]), "status": "queued"}
+        await responses_state.write_background(
+            store, "u1", "resp_1", response=queued, parent=None, input_items=[], mcp=state
+        )
+        failed = {**_response("resp_1", output=[]), "status": "failed"}
+
+        await responses_state.write_terminal_if_not_terminal(store, "u1", "resp_1", response=failed)
+
+        assert (await _resolve(store, "resp_1")).mcp == state
+
+    @pytest.mark.asyncio
+    async def test_a_background_run_stores_the_state_it_finished_with(self, store):
+        queued = {**_response("resp_1", output=[]), "status": "queued"}
+        await responses_state.write_background(
+            store, "u1", "resp_1", response=queued, parent=None, input_items=[], mcp=McpState()
+        )
+        asked = McpState(pending=dict(_ASKED))
+
+        await responses_state.write_terminal_if_not_terminal(
+            store, "u1", "resp_1", response=_response("resp_1", output=[dict(_ASKED)]), mcp=asked
+        )
+
+        assert (await _resolve(store, "resp_1")).mcp == asked
 
 
 _LISTING = {"type": "mcp_list_tools", "server_label": "dice", "tools": [{"name": "roll", "input_schema": {}}]}
@@ -143,9 +211,9 @@ class TestMcpListings:
         )
         await _write(store, response_id="resp_3", parent={"log": "resp_1", "depth": 2})
 
-        _, _, listings = await _resolve(store, "resp_3")
+        history = await _resolve(store, "resp_3")
 
-        assert listings == {
+        assert history.mcp_listings == {
             "dice": {"server_url": "http://dice/mcp", "allowed_tools": ["roll"], "tools": _LISTING["tools"]}
         }
 
@@ -157,17 +225,17 @@ class TestMcpListings:
             store, response_id="resp_2", response=_mcp_turn("resp_2", [failed]), parent={"log": "resp_1", "depth": 1}
         )
 
-        _, _, listings = await _resolve(store, "resp_2")
+        history = await _resolve(store, "resp_2")
 
-        assert listings == {}
+        assert history.mcp_listings == {}
 
     @pytest.mark.asyncio
     async def test_a_listing_sent_in_the_input_is_ignored(self, store):
         await _write(store, response=_mcp_turn("resp_1", []), input_items=[_LISTING])
 
-        _, _, listings = await _resolve(store, "resp_1")
+        history = await _resolve(store, "resp_1")
 
-        assert listings == {}
+        assert history.mcp_listings == {}
 
 
 class TestTerminalRace:
@@ -177,7 +245,13 @@ class TestTerminalRace:
         if parent is not None:
             await _write(store, response_id="resp_0")
         await responses_state.write_background(
-            store, "u1", "resp_1", response={**_response(output=[]), "status": "queued"}, parent=parent, input_items=[]
+            store,
+            "u1",
+            "resp_1",
+            response={**_response(output=[]), "status": "queued"},
+            parent=parent,
+            input_items=[],
+            mcp=McpState(),
         )
         both_read = asyncio.Barrier(2)
         get_async = store.get_async
@@ -206,7 +280,13 @@ class TestTerminalRace:
         if parent is not None:
             await _write(store, response_id="resp_0")
         await responses_state.write_background(
-            store, "u1", "resp_1", response={**_response(output=[]), "status": "queued"}, parent=parent, input_items=[]
+            store,
+            "u1",
+            "resp_1",
+            response={**_response(output=[]), "status": "queued"},
+            parent=parent,
+            input_items=[],
+            mcp=McpState(),
         )
         read, deleted = asyncio.Event(), asyncio.Event()
         get_async = store.get_async
@@ -365,8 +445,8 @@ class TestRetention:
     async def test_the_parent_log_survives_the_childs_generation(self, store, clock):
         await _write(store, response_id="resp_a")
         clock["t"] = 19 * 3600.0
-        _, parent, _ = await _resolve(store, "resp_a")
+        history = await _resolve(store, "resp_a")
         clock["t"] = 26 * 3600.0
-        await _write(store, response_id="resp_b", parent=parent)
+        await _write(store, response_id="resp_b", parent=history.position)
         clock["t"] = 29 * 3600.0
         assert await _resolve(store, "resp_b") is not None

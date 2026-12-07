@@ -94,12 +94,15 @@ def _raw_request():
     return raw
 
 
-def _stored(api, response_id="resp_1", identity="unscoped", status="completed", output=None, background=False):
+def _stored(
+    api, response_id="resp_1", identity="unscoped", status="completed", output=None, background=False, mcp=None
+):
     response = {"id": response_id, "object": "response", "status": status, "output": [], "background": background}
     api._state_store.append(
         f"responses-log/{identity}/{response_id}", 1, {"response_id": response_id, "input": [], "output": output or []}
     )
-    api._state_store.set(f"responses/{identity}/{response_id}", {"response": response, "log": response_id, "depth": 1})
+    record = {"response": response, "log": response_id, "depth": 1}
+    api._state_store.set(f"responses/{identity}/{response_id}", {**record, **({"mcp": mcp} if mcp else {})})
 
 
 async def _stored_background(
@@ -326,6 +329,52 @@ class TestMcpBackgroundWiring:
         assert body["status"] == "completed"
         assert body["output"][0]["type"] == "mcp_approval_request"
         assert body["output"][0]["name"] == "roll"
+
+    @pytest.mark.asyncio
+    async def test_the_loop_context_comes_from_the_stored_chain(self, api):
+        handle = MagicMock()
+        api.models = {"m": {"m-a1b2c": handle}}
+        asked = {
+            "type": "mcp_approval_request",
+            "id": "mcpr_1",
+            "name": "roll",
+            "arguments": '{"n":2}',
+            "server_label": "dice",
+        }
+        _stored(api, "resp_1", output=[asked], mcp={"pending": asked, "answered": []})
+        answer = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
+        request = ResponsesRequest(
+            model="m",
+            input=[answer],
+            previous_response_id="resp_1",
+            background=True,
+            tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
+        )
+        captured = {}
+
+        async def fake_mcp_gen(*args, **kwargs):
+            captured["context"] = kwargs.get("context")
+            response_id = kwargs.get("response_id")
+            yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
+            yield {
+                "type": "response.completed",
+                "sequence_number": 1,
+                "response": {
+                    "id": response_id,
+                    "object": "response",
+                    "status": "completed",
+                    "background": True,
+                    "output": [],
+                },
+            }
+
+        with patch("modelship.openai.mcp.loop.run_mcp_response", side_effect=fake_mcp_gen):
+            await api.create_response(request, _raw_request())
+            await _drain_background_tasks(api)
+
+        context = captured["context"]
+        assert [(a.request["id"], a.approve) for a in context.approvals] == [("mcpr_1", True)]
+        assert context.next_state().answered == ["mcpr_1"]
 
 
 class TestGuards:

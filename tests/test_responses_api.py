@@ -56,8 +56,11 @@ def _raw_request():
     return raw
 
 
-def _stored(api, response_id: str = "resp_1", identity: str = "unscoped", output=None, input_items=None):
-    """Seed a stored response the way a completed turn would have left it."""
+def _stored(
+    api, response_id: str = "resp_1", identity: str = "unscoped", output=None, input_items=None, mcp: dict | None = None
+):
+    """Seed a stored response the way a completed turn would have left it, with
+    the approval state *mcp* when given."""
     api._state_store.append(
         f"responses-log/{identity}/{response_id}",
         1,
@@ -69,6 +72,7 @@ def _stored(api, response_id: str = "resp_1", identity: str = "unscoped", output
             "response": {"id": response_id, "object": "response", "status": "completed", "output": []},
             "log": response_id,
             "depth": 1,
+            **({"mcp": mcp} if mcp is not None else {}),
         },
     )
 
@@ -220,6 +224,42 @@ class TestMcpRouting:
 
         run_mcp.assert_not_called()
         handle.respond.options.return_value.remote.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_the_loop_context_comes_from_the_stored_chain(self, api):
+        handle = MagicMock()
+        api.models = {"m": {"m-a1b2c": handle}}
+        asked = {
+            "type": "mcp_approval_request",
+            "id": "mcpr_1",
+            "name": "roll",
+            "arguments": '{"n":2}',
+            "server_label": "dice",
+        }
+        _stored(api, "resp_1", output=[asked], mcp={"pending": asked, "answered": []})
+        answer = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
+        request = ResponsesRequest(
+            model="m",
+            input=[answer],
+            previous_response_id="resp_1",
+            tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
+        )
+        captured = {}
+
+        def capture(*args, context, **kwargs):
+            captured["context"] = context
+
+            async def gen():
+                yield ResponseObject(model="m", output=[])
+
+            return gen()
+
+        with patch("modelship.openai.api.mcp_loop.run_mcp_response", side_effect=capture):
+            await api.create_response(request, _raw_request())
+
+        context = captured["context"]
+        assert [(a.request["id"], a.approve) for a in context.approvals] == [("mcpr_1", True)]
+        assert context.next_state().answered == ["mcpr_1"]
 
 
 def _response_gen(response_id="resp_new", text="hello!"):

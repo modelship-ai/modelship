@@ -7,8 +7,9 @@ import asyncio
 import contextlib
 import re
 import time
+from collections.abc import Callable, Collection
 from http import HTTPStatus
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -19,6 +20,7 @@ from modelship.infer.infer_config import get_disconnect_registry
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
 from modelship.openai import compaction_crypto
+from modelship.openai.mcp.approvals import Approval, ApprovalRejectionError, McpState, resolve_approvals
 from modelship.openai.protocol import (
     ChatCompletionRequest,
     ErrorResponse,
@@ -50,6 +52,10 @@ from modelship.openai.protocol.responses.streaming import TERMINAL_EVENT_TYPES, 
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils.chat import ParsedChatOutput
 from modelship.state import StateStore, StateStoreUnavailableError
+
+if TYPE_CHECKING:
+    # Runtime import stays local to run_background: mcp.loop imports this module.
+    from modelship.openai.mcp.loop import McpLoopContext
 
 logger = get_logger("openai.utils.responses")
 
@@ -232,10 +238,9 @@ def as_input_items(input_: str | list[Any]) -> list[Any]:
     return list(input_)
 
 
-async def resolve_previous(
-    store: StateStore, identity: str, previous_response_id: str
-) -> tuple[list[Any], dict, dict[str, dict]]:
-    """History stored up to *previous_response_id*, and its log position. 404 if unknown, 503 if the store is down."""
+async def resolve_previous(store: StateStore, identity: str, previous_response_id: str) -> responses_state.History:
+    """The conversation stored up to *previous_response_id* as a ``History``;
+    404 if unknown, 503 if the store is down."""
     if not RESPONSE_ID_RE.match(previous_response_id):
         raise _not_found_error(previous_response_id, previous=True)
     try:
@@ -254,6 +259,16 @@ async def resolve_previous(
     return resolved
 
 
+def resume_from(state: McpState, turn_input: list[Any], mcp_labels: Collection[str]) -> list[Approval]:
+    """The approvals a continued request answers, resolved against its parent's
+    approval *state* before anything runs; a 400 ``ResponsesApiError`` when they
+    don't hold."""
+    try:
+        return resolve_approvals(state, turn_input, mcp_labels)
+    except ApprovalRejectionError as exc:
+        raise ResponsesApiError(exc.err) from None
+
+
 async def persist_response(
     gen,
     store: StateStore,
@@ -262,16 +277,18 @@ async def persist_response(
     parent: dict | None = None,
     input_items: list[Any] | None = None,
     conditional: bool = False,
+    mcp_state: Callable[[], McpState],
 ):
     """Tee `respond`'s output, storing the turn as it passes. `conditional=True`
     (background mode) routes the terminal write through `write_terminal_if_not_terminal`
-    so a concurrent cancel/delete always wins over a genuine completion."""
+    so a concurrent cancel/delete always wins over a genuine completion. *mcp_state*,
+    read once the terminal arrives, gives the response's approval state to store."""
     async for item in gen:
         if isinstance(item, ResponseObject):
             try:
                 if conditional:
                     await responses_state.write_terminal_if_not_terminal(
-                        store, identity, item.id, response=item.model_dump(mode="json")
+                        store, identity, item.id, response=item.model_dump(mode="json"), mcp=mcp_state()
                     )
                 else:
                     await responses_state.write_async(
@@ -281,6 +298,7 @@ async def persist_response(
                         response=item.model_dump(mode="json"),
                         parent=parent,
                         input_items=input_items or [],
+                        mcp=mcp_state(),
                     )
             except StateStoreUnavailableError:
                 logger.exception("State store unavailable persisting response %s", item.id)
@@ -306,10 +324,18 @@ async def persist_response(
 
         try:
             if conditional:
-                await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=response)
+                await responses_state.write_terminal_if_not_terminal(
+                    store, identity, response_id, response=response, mcp=mcp_state()
+                )
             else:
                 await responses_state.write_async(
-                    store, identity, response_id, response=response, parent=parent, input_items=input_items or []
+                    store,
+                    identity,
+                    response_id,
+                    response=response,
+                    parent=parent,
+                    input_items=input_items or [],
+                    mcp=mcp_state(),
                 )
         except StateStoreUnavailableError:
             logger.exception("State store unavailable persisting streamed response %s", response.get("id"))
@@ -497,9 +523,11 @@ async def start_background(
     req_id: str,
     parent: dict | None,
     input_items: list[Any],
+    mcp_state: McpState,
 ) -> dict:
-    """Mint a response id, persist the initial `queued` placeholder, and return
-    the serialized `ResponseObject` to send back to the client immediately."""
+    """Mint a response id, persist the initial `queued` placeholder with the
+    approval state *mcp_state*, and return the serialized `ResponseObject` to send
+    back to the client immediately."""
     response_id = f"resp_{random_uuid()}"
     response = build_response_object(
         request,
@@ -514,7 +542,7 @@ async def start_background(
     response_dict = response.model_dump(mode="json")
     try:
         await responses_state.write_background(
-            store, identity, response_id, response=response_dict, parent=parent, input_items=input_items
+            store, identity, response_id, response=response_dict, parent=parent, input_items=input_items, mcp=mcp_state
         )
     except StateStoreUnavailableError:
         logger.exception("State store unavailable creating background response %s", response_id)
@@ -538,7 +566,7 @@ async def run_background(
     response_id: str,
     tracker: RequestTracker,
     stream_buffer: bool = False,
-    mcp_listings: dict[str, dict] | None = None,
+    context: McpLoopContext,
 ) -> None:
     """Detached-task body for `background:true`: drives the streaming Responses
     generator to completion, persisting every terminal transition. `stream_buffer=True`
@@ -562,7 +590,7 @@ async def run_background(
                     req_id,
                     identity,
                     response_id=response_id,
-                    mcp_listings=mcp_listings,
+                    context=context,
                 )
             else:
                 response_gen = cast(
@@ -576,7 +604,7 @@ async def run_background(
             tracker.finish("error", "unhandled")
             await _write_failed(store, identity, response_id, server_error())
             return
-        piped = persist_response(response_gen, store, identity=identity, conditional=True)
+        piped = persist_response(response_gen, store, identity=identity, conditional=True, mcp_state=context.next_state)
         if buffer is not None:
             piped = buffer_stream_events(piped, buffer)
 

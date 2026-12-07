@@ -1,15 +1,18 @@
-"""Tests for modelship.openai.mcp.loop: the MCP orchestrator + stream stitcher.
+"""Tests for modelship.openai.mcp.loop: the MCP orchestrator, with its stitcher,
+call queue and output.
 
 Inner loader turns are scripted as plain async generators of event dicts (the same
 shape ResponsesStreamTranslator produces), fed through a fake Ray handle — no real
 Ray cluster, no real MCP network calls.
 """
 
+import asyncio
 from unittest.mock import patch
 
 import pytest
 
 from modelship.openai.mcp import loop as mcp_loop
+from modelship.openai.mcp.approvals import Approval
 from modelship.openai.mcp.client import McpCallError
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool, ResponseObject, ResponsesRequest
@@ -184,6 +187,48 @@ async def _run(handle, request, **kwargs) -> list:
     return [e async for e in mcp_loop.run_mcp_response(handle, request, {}, None, "req_1", "unscoped", **kwargs)]
 
 
+def _ask(request_id: str, *, name: str = "roll", server_label: str = "dice", arguments: str = "{}") -> dict:
+    """An mcp_approval_request item as a stored turn emitted it."""
+    return {
+        "type": "mcp_approval_request",
+        "id": request_id,
+        "name": name,
+        "arguments": arguments,
+        "server_label": server_label,
+    }
+
+
+def _answer(request_id: str, approve: bool, *, reason: str | None = None) -> dict:
+    answer = {"type": "mcp_approval_response", "approval_request_id": request_id, "approve": approve}
+    return {**answer, "reason": reason} if reason else answer
+
+
+def _approved(request: dict) -> Approval:
+    return Approval(request=request, approve=True, reason=None)
+
+
+def _denied(request: dict, reason: str | None = None) -> Approval:
+    return Approval(request=request, approve=False, reason=reason)
+
+
+def _resume(*approvals: Approval) -> mcp_loop.McpLoopContext:
+    """McpLoopContext for a request whose approvals the gateway already resolved."""
+    return mcp_loop.McpLoopContext(approvals=list(approvals))
+
+
+def _answer_turn(text: str) -> list:
+    msg_events, msg_item, seq = _message_events(oi=0, text=text, start_seq=2)
+    return [_created("i1"), _in_progress("i1"), *msg_events, _terminal("i1", [msg_item], seq=seq)]
+
+
+def _output(result: list) -> list[dict]:
+    return next(e for e in result if e["type"] in ("response.completed", "response.incomplete"))["response"]["output"]
+
+
+def _terminal_status(result: list) -> str:
+    return next(e for e in result if e["type"] in ("response.completed", "response.incomplete"))["response"]["status"]
+
+
 @pytest.fixture(autouse=True)
 def _mcp_tools():
     async def fake_list(_self, _spec):
@@ -240,12 +285,12 @@ class TestMcpCallExecutesAndContinues:
         assert output[1]["status"] == "completed"
         assert terminals[0]["response"]["usage"]["total_tokens"] == 4
 
-        # mcp_call streaming shape: added -> arguments.delta -> arguments.done -> in_progress -> completed -> output_item.done
+        # OpenAI's mcp_call shape: added, in_progress, one delta, the call runs, arguments.done, completed, done.
         mcp_related = [e["type"] for e in result if "mcp_call" in e["type"]]
         assert mcp_related == [
+            "response.mcp_call.in_progress",
             "response.mcp_call_arguments.delta",
             "response.mcp_call_arguments.done",
-            "response.mcp_call.in_progress",
             "response.mcp_call.completed",
         ]
 
@@ -372,40 +417,23 @@ class TestApprovalRequired:
     @pytest.mark.asyncio
     async def test_approval_resume_approved_executes_call(self):
         # Turn after resume: model just answers, no more tool calls.
-        msg_events, msg_item, seq = _message_events(oi=0, text="You rolled a 9.", start_seq=2)
-        turn1 = [_created("i1"), _in_progress("i1"), *msg_events, _terminal("i1", [msg_item], seq=seq)]
-        handle = FakeHandle([turn1])
-
-        request = _req(
-            previous_response_id="resp_prior",
-            input=[
-                {
-                    "type": "mcp_approval_request",
-                    "id": "mcpr_1",
-                    "name": "roll",
-                    "arguments": '{"n":2}',
-                    "server_label": "dice",
-                },
-                {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True},
-            ],
-        )
+        handle = FakeHandle([_answer_turn("You rolled a 9.")])
+        request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)])
         with patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9"):
-            result = await _run(handle, request)
+            result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1", arguments='{"n":2}'))))
 
-        terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
-        output = terminals[0]["response"]["output"]
+        output = _output(result)
         assert [o["type"] for o in output] == ["mcp_list_tools", "mcp_call", "message"]
         assert output[1]["output"] == "9"
         assert output[1]["approval_request_id"] == "mcpr_1"
         assert output[1]["arguments"] == '{"n":2}'
 
-        # The resumed call's event shape matches a normal mcp_call even though the
-        # arguments are already known (from mcp_approval_request, not a live stream).
+        # The resumed call's event shape matches a model's mcp_call.
         mcp_related = [e["type"] for e in result if "mcp_call" in e["type"]]
         assert mcp_related == [
+            "response.mcp_call.in_progress",
             "response.mcp_call_arguments.delta",
             "response.mcp_call_arguments.done",
-            "response.mcp_call.in_progress",
             "response.mcp_call.completed",
         ]
         delta_event = next(e for e in result if e["type"] == "response.mcp_call_arguments.delta")
@@ -414,85 +442,46 @@ class TestApprovalRequired:
         assert done_event["arguments"] == '{"n":2}'
 
     @pytest.mark.asyncio
-    async def test_approval_resume_rejected_records_failed_call_without_executing(self):
-        msg_events, msg_item, seq = _message_events(oi=0, text="okay, skipping.", start_seq=2)
-        turn1 = [_created("i1"), _in_progress("i1"), *msg_events, _terminal("i1", [msg_item], seq=seq)]
-        handle = FakeHandle([turn1])
-
-        request = _req(
-            previous_response_id="resp_prior",
-            input=[
-                {
-                    "type": "mcp_approval_request",
-                    "id": "mcpr_1",
-                    "name": "roll",
-                    "arguments": "{}",
-                    "server_label": "dice",
-                },
-                {
-                    "type": "mcp_approval_response",
-                    "approval_request_id": "mcpr_1",
-                    "approve": False,
-                    "reason": "no thanks",
-                },
-            ],
-        )
+    async def test_a_denied_call_emits_no_item_and_the_model_still_runs(self):
+        handle = FakeHandle([_answer_turn("okay, skipping.")])
+        answer = _answer("mcpr_1", False, reason="no thanks")
+        request = _req(previous_response_id="resp_prior", input=[_ask("mcpr_1"), answer])
         with patch("modelship.openai.mcp.loop.McpConnections.call_tool") as mock_call:
-            result = await _run(handle, request)
+            result = await _run(handle, request, context=_resume(_denied(_ask("mcpr_1"), "no thanks")))
 
         mock_call.assert_not_called()
-        terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
-        output = terminals[0]["response"]["output"]
-        rejected = next(o for o in output if o["type"] == "mcp_call")
-        assert rejected["status"] == "failed"
-        assert "rejected" in rejected["error"]
-        assert "no thanks" in rejected["error"]
-        # A rejected approval-resume call emits the same in_progress/failed streaming
-        # pair as _execute_mcp_call, not just a terminal output item.
-        assert [e["type"] for e in result if e["type"].startswith("response.mcp_call.")] == [
-            "response.mcp_call.in_progress",
-            "response.mcp_call.failed",
-        ]
+        assert [o["type"] for o in _output(result)] == ["mcp_list_tools", "message"]
+        assert not any(e["type"].startswith("response.mcp_call") for e in result)
+        # The model gets the request and its answer, which the adapter renders as a rejected call.
+        inner_input = handle.remote_calls[0][0][0].input
+        assert answer in inner_input
 
     @pytest.mark.asyncio
-    async def test_approval_resume_rejects_forged_tool_name_not_in_discovery(self):
-        # mcp_approval_request is client-echoed input, not server-verified — a
-        # forged tool name must not execute.
-        msg_events, msg_item, seq = _message_events(oi=0, text="okay.", start_seq=2)
-        turn1 = [_created("i1"), _in_progress("i1"), *msg_events, _terminal("i1", [msg_item], seq=seq)]
-        handle = FakeHandle([turn1])
-
-        request = _req(
-            previous_response_id="resp_prior",
-            input=[
-                {
-                    "type": "mcp_approval_request",
-                    "id": "mcpr_1",
-                    "name": "delete_everything",
-                    "arguments": "{}",
-                    "server_label": "dice",
-                },
-                {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True},
-            ],
-        )
+    async def test_approval_resume_rejects_stored_request_for_tool_not_in_discovery(self):
+        handle = FakeHandle([_answer_turn("okay.")])
+        request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)])
         with patch("modelship.openai.mcp.loop.McpConnections.call_tool") as mock_call:
-            result = await _run(handle, request)
+            result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1", name="delete_everything"))))
 
         mock_call.assert_not_called()
-        terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
-        output = terminals[0]["response"]["output"]
-        rejected = next(o for o in output if o["type"] == "mcp_call")
+        rejected = next(o for o in _output(result) if o["type"] == "mcp_call")
         assert rejected["status"] == "failed"
         assert "not available" in rejected["error"]
+        # The same event shape as any mcp_call.
+        assert [e["type"] for e in result if e.get("output_index") == 1] == [
+            "response.output_item.added",
+            "response.mcp_call.in_progress",
+            "response.mcp_call_arguments.delta",
+            "response.mcp_call_arguments.done",
+            "response.mcp_call.failed",
+            "response.output_item.done",
+        ]
 
     @pytest.mark.asyncio
     async def test_approval_resume_rejects_tool_filtered_out_by_allowed_tools(self):
         # A tool filtered out by this turn's allowed_tools policy must not execute
         # via approval-resume, even if it exists on the server.
-        msg_events, msg_item, seq = _message_events(oi=0, text="okay.", start_seq=2)
-        turn1 = [_created("i1"), _in_progress("i1"), *msg_events, _terminal("i1", [msg_item], seq=seq)]
-        handle = FakeHandle([turn1])
-
+        handle = FakeHandle([_answer_turn("okay.")])
         request = _req(
             previous_response_id="resp_prior",
             tools=[
@@ -504,16 +493,7 @@ class TestApprovalRequired:
                     "allowed_tools": ["roll"],
                 }
             ],
-            input=[
-                {
-                    "type": "mcp_approval_request",
-                    "id": "mcpr_1",
-                    "name": "peek_secrets",
-                    "arguments": "{}",
-                    "server_label": "dice",
-                },
-                {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True},
-            ],
+            input=[_answer("mcpr_1", True)],
         )
 
         async def fake_list_two_tools(_self, _spec):
@@ -526,28 +506,14 @@ class TestApprovalRequired:
             patch("modelship.openai.mcp.loop.McpConnections.list_tools", fake_list_two_tools),
             patch("modelship.openai.mcp.loop.McpConnections.call_tool") as mock_call,
         ):
-            result = await _run(handle, request)
+            result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1", name="peek_secrets"))))
 
         mock_call.assert_not_called()
-        terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
-        output = terminals[0]["response"]["output"]
+        output = _output(result)
         assert "peek_secrets" not in [t["name"] for t in output[0]["tools"]]
         rejected = next(o for o in output if o["type"] == "mcp_call")
         assert rejected["status"] == "failed"
         assert "not available" in rejected["error"]
-
-    @pytest.mark.asyncio
-    async def test_approval_resume_unknown_request_id_yields_error(self):
-        handle = FakeHandle([[]])
-        request = _req(
-            previous_response_id="resp_prior",
-            input=[{"type": "mcp_approval_response", "approval_request_id": "nope", "approve": True}],
-        )
-
-        result = await _run(handle, request)
-
-        assert isinstance(result[-1], ErrorResponse)
-        assert handle._calls == 0
 
     @pytest.mark.asyncio
     async def test_approval_response_without_previous_response_id_rejected(self):
@@ -555,19 +521,7 @@ class TestApprovalRequired:
         # without previous_response_id there's no genuine one to resume from, so a
         # client can't self-supply both items to bypass approval.
         handle = FakeHandle([[]])
-        request = _req(
-            previous_response_id=None,
-            input=[
-                {
-                    "type": "mcp_approval_request",
-                    "id": "mcpr_1",
-                    "name": "roll",
-                    "arguments": "{}",
-                    "server_label": "dice",
-                },
-                {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True},
-            ],
-        )
+        request = _req(previous_response_id=None, input=[_ask("mcpr_1"), _answer("mcpr_1", True)])
 
         with patch("modelship.openai.mcp.loop.McpConnections.call_tool") as mock_call:
             result = await _run(handle, request)
@@ -577,6 +531,126 @@ class TestApprovalRequired:
         assert isinstance(result[0], ErrorResponse)
         assert "previous_response_id" in result[0].error.message
         assert handle._calls == 0
+
+    @pytest.mark.asyncio
+    async def test_two_branches_from_the_asking_response_each_run_the_call(self):
+        def branch_request():
+            return _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)])
+
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9") as mock_call:
+            first = await _run(
+                FakeHandle([_answer_turn("9")]), branch_request(), context=_resume(_approved(_ask("mcpr_1")))
+            )
+            second = await _run(
+                FakeHandle([_answer_turn("9")]), branch_request(), context=_resume(_approved(_ask("mcpr_1")))
+            )
+        assert mock_call.call_count == 2
+        for result in (first, second):
+            assert "mcp_call" in [o["type"] for o in _output(result)]
+
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9") as mock_call:
+            results = await asyncio.gather(
+                _run(FakeHandle([_answer_turn("9")]), branch_request(), context=_resume(_approved(_ask("mcpr_1")))),
+                _run(FakeHandle([_answer_turn("9")]), branch_request(), context=_resume(_approved(_ask("mcpr_1")))),
+            )
+        assert mock_call.call_count == 2
+        for result in results:
+            assert not isinstance(result[-1], ErrorResponse)
+
+
+_TWO_SERVERS = [
+    {"type": "mcp", "server_label": "ask", "server_url": "http://fake/ask", "require_approval": "always"},
+    {"type": "mcp", "server_label": "auto", "server_url": "http://fake/auto", "require_approval": "never"},
+]
+
+
+@pytest.fixture
+def _two_servers():
+    """Server ``ask`` offers ``gated`` and ``gated_too`` (approval always); server
+    ``auto`` offers ``free`` (never)."""
+
+    async def fake_list(_self, spec):
+        names = ["gated", "gated_too"] if spec.server_label == "ask" else ["free"]
+        return [McpListToolsTool(name=n, input_schema={"type": "object"}, description=n) for n in names]
+
+    with patch("modelship.openai.mcp.loop.McpConnections.list_tools", fake_list):
+        yield
+
+
+def _calls_turn(*names: str, nameless_first: bool = False):
+    """One inner turn calling *names* in order. With *nameless_first* the first
+    call's name arrives only with its output_item.done, as some loaders send it."""
+    events, items, seq = [], [], 2
+    for i, name in enumerate(names):
+        tc_events, tc_item, seq = _tool_call_events(
+            call_id=f"call_{i}", fc_id=f"fc_{i}", name=name, arguments=f'{{"i":{i}}}', oi=i, start_seq=seq
+        )
+        if nameless_first and i == 0:
+            tc_events[0] = {**tc_events[0], "item": {**tc_events[0]["item"], "name": ""}}
+        events.extend(tc_events)
+        items.append(tc_item)
+    if nameless_first:
+        # The first call's done arrives after the second call has started.
+        first_done = events.pop(3)
+        events.append(first_done)
+    return [_created("i1"), _in_progress("i1"), *events, _terminal("i1", items, seq=seq)]
+
+
+class TestTurnEndsAtTheClient:
+    """D15/D19: a model turn ends at its first call that needs the client; the
+    free calls before it run, nothing after it is kept, and the turn is cancelled
+    (OpenAI, 2026-12-07)."""
+
+    @pytest.mark.asyncio
+    async def test_calls_after_an_approval_are_dropped_and_the_turn_cancelled(self, _two_servers):
+        handle = FakeHandle([_calls_turn("gated", "free", "gated_too")])
+        context = mcp_loop.McpLoopContext()
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool") as mock_call:
+            result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
+
+        mock_call.assert_not_called()
+        output = _output(result)
+        assert [o["type"] for o in output] == ["mcp_list_tools", "mcp_list_tools", "mcp_approval_request"]
+        assert output[2]["name"] == "gated"
+        assert context.next_state().pending == output[2]
+        assert handle.generators[0].cancelled
+        assert not any(e["type"].startswith("response.mcp_call") for e in result)
+        assert [
+            e["output_index"] for e in result if "output_index" in e and e["type"].startswith("response.output_item")
+        ] == [0, 0, 1, 1, 2, 2]
+
+    @pytest.mark.asyncio
+    async def test_a_free_call_before_the_approval_runs_first(self, _two_servers):
+        handle = FakeHandle([_calls_turn("free", "gated")])
+        context = mcp_loop.McpLoopContext()
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="ok") as mock_call:
+            result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
+
+        assert mock_call.call_count == 1
+        output = _output(result)
+        assert [o["type"] for o in output[2:]] == ["mcp_call", "mcp_approval_request"]
+        assert output[2]["name"] == "free"
+        assert context.next_state().pending == output[3]
+
+    @pytest.mark.asyncio
+    async def test_a_call_whose_name_comes_late_still_ends_the_turn_there(self, _two_servers):
+        handle = FakeHandle([_calls_turn("gated", "free", nameless_first=True)])
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool") as mock_call:
+            result = await _run(handle, _req(tools=_TWO_SERVERS))
+
+        mock_call.assert_not_called()
+        assert [o["type"] for o in _output(result)][2:] == ["mcp_approval_request"]
+        assert not any(e["type"].startswith("response.mcp_call") for e in result)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_ends_without_asking_leaves_nothing_pending(self, _two_servers):
+        handle = FakeHandle([_answer_turn("hello")])
+        context = mcp_loop.McpLoopContext()
+
+        await _run(handle, _req(tools=_TWO_SERVERS), context=context)
+
+        assert context.next_state().pending is None
+        assert not handle.generators[0].cancelled
 
 
 class TestClientFunctionCallMixedWithMcp:
@@ -644,6 +718,31 @@ class TestCaps:
         assert terminals[0]["response"]["incomplete_details"]["reason"] == "max_tool_calls"
         assert terminals[0]["response"]["completed_at"] is None
         assert handle._calls == 1
+
+    @pytest.mark.asyncio
+    async def test_an_approved_call_counts_toward_max_tool_calls(self):
+        handle = FakeHandle([_answer_turn("never asked")])
+        request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)], max_tool_calls=1)
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9"):
+            result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1"))))
+
+        assert [o["type"] for o in _output(result)] == ["mcp_list_tools", "mcp_call"]
+        terminal = next(e for e in result if e["type"] == "response.incomplete")
+        assert terminal["response"]["incomplete_details"]["reason"] == "max_tool_calls"
+        assert handle._calls == 0
+
+    @pytest.mark.asyncio
+    async def test_an_approved_call_does_not_run_past_max_tool_calls(self):
+        handle = FakeHandle([_answer_turn("never asked")])
+        request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)], max_tool_calls=0)
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9") as mock_call:
+            result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1"))))
+
+        mock_call.assert_not_called()
+        assert [o["type"] for o in _output(result)] == ["mcp_list_tools"]
+        terminal = next(e for e in result if e["type"] == "response.incomplete")
+        assert terminal["response"]["incomplete_details"]["reason"] == "max_tool_calls"
+        assert handle._calls == 0
 
 
 def _cut_off_terminal(inner_id: str, output: list, *, seq: int, reason: str = "max_output_tokens"):

@@ -292,7 +292,7 @@ class TestRealMcpServer:
         url = "http://127.0.0.1:1/mcp"
         handle = FakeHandle([_roll_call_turn(), _final_answer_turn()])
 
-        output = await _output(handle, _request(url), mcp_listings=_stored(url))
+        output = await _output(handle, _request(url), context=_context(url))
 
         assert output[0]["error"] == "tool 'roll' on server 'dice' failed."
 
@@ -305,6 +305,11 @@ def _request(server_url: str) -> ResponsesRequest:
 def _stored(server_url: str, overrides: dict | None = None) -> dict[str, dict]:
     tools = [{"name": "roll", "input_schema": {"type": "object"}, "description": "Roll num_dice six-sided dice."}]
     return {"dice": {"server_url": server_url, "allowed_tools": None, "tools": tools, **(overrides or {})}}
+
+
+def _context(server_url: str, overrides: dict | None = None) -> mcp_loop.McpLoopContext:
+    """A McpLoopContext whose stored MCP tool listings are what *server_url*'s turn produced."""
+    return mcp_loop.McpLoopContext(mcp_listings=_stored(server_url, overrides))
 
 
 async def _output(handle: FakeHandle, request: ResponsesRequest, **kwargs) -> list[dict]:
@@ -326,7 +331,7 @@ class TestConnectionsAndStoredListings:
     async def test_a_stored_listing_is_reused_without_contacting_the_server(self, dice_server, dice_requests):
         handle = FakeHandle([_final_answer_turn()])
 
-        output = await _output(handle, _request(dice_server), mcp_listings=_stored(dice_server))
+        output = await _output(handle, _request(dice_server), context=_context(dice_server))
 
         assert [o["type"] for o in output] == ["message"]
         assert [tool["name"] for tool in handle.requests[0].tools] == ["roll"]
@@ -336,7 +341,7 @@ class TestConnectionsAndStoredListings:
     async def test_a_reused_listing_still_executes_calls(self, dice_server, dice_requests):
         handle = FakeHandle([_roll_call_turn(), _final_answer_turn()])
 
-        output = await _output(handle, _request(dice_server), mcp_listings=_stored(dice_server))
+        output = await _output(handle, _request(dice_server), context=_context(dice_server))
 
         assert [o["type"] for o in output] == ["mcp_call", "message"]
         assert output[0]["output"] == "total: 6"
@@ -347,7 +352,7 @@ class TestConnectionsAndStoredListings:
     async def test_a_listing_stored_under_other_settings_is_fetched_again(self, dice_server, dice_requests, changed):
         handle = FakeHandle([_final_answer_turn()])
 
-        output = await _output(handle, _request(dice_server), mcp_listings=_stored(dice_server, changed))
+        output = await _output(handle, _request(dice_server), context=_context(dice_server, changed))
 
         assert [o["type"] for o in output] == ["mcp_list_tools", "message"]
         assert dice_requests == ["server/discover", "tools/list"]

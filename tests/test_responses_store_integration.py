@@ -13,7 +13,7 @@ import redis
 import yaml
 
 from modelship.deploy.serve_utils import local_ray_clusters
-from openai import NotFoundError, OpenAI
+from openai import BadRequestError, NotFoundError, OpenAI
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT, wait_for_no_ray_node
 from tests.test_cluster_join import _poll, _terminate_process_group
 from tests.test_mcp_e2e import serve_dice
@@ -326,6 +326,137 @@ def test_an_mcp_tool_list_is_fetched_once_per_conversation(head, dice):
     assert ["mcp_list_tools" in types for types in turns] == [True, False, False, False, True], turns
     assert ["mcp_call" in types for types in turns] == [True, True, False, True, True], turns
     assert seen.count("server/discover") == seen.count("tools/list") == 4, seen
+
+
+def test_an_approved_call_is_not_replayed_on_a_later_turn(head, dice):
+    server_url, seen = dice
+    seen.clear()
+    tool = {"type": "mcp", "server_label": "dice", "server_url": server_url, "require_approval": "always"}
+    headers = {_IDENTITY_HEADER: "alice"}
+
+    def respond(text, previous_response_id=None, **kwargs):
+        return head.client.responses.create(
+            model=_MODEL["name"],
+            input=text,
+            previous_response_id=previous_response_id,
+            tools=[tool],
+            max_output_tokens=128,
+            max_tool_calls=1,
+            temperature=0,
+            extra_headers=headers,
+            **kwargs,
+        )
+
+    first = respond("Roll 2 dice.", tool_choice="required")
+    [approval] = [item for item in first.output if item.type == "mcp_approval_request"]
+    assert seen.count("tools/call") == 0, seen
+
+    approval_response = {"type": "mcp_approval_response", "approval_request_id": approval.id, "approve": True}
+    second = respond([approval_response], first.id)
+    assert "mcp_call" in [item.type for item in second.output], second.output
+    calls_after_approval = seen.count("tools/call")
+    assert calls_after_approval == 1, seen
+
+    third = respond("Thanks, that's all I need.", second.id, tool_choice="none")
+    assert "mcp_call" not in [item.type for item in third.output], third.output
+    assert seen.count("tools/call") == calls_after_approval, seen
+
+
+def _dice_approvals(head, dice):
+    """A ``respond`` that asks the dice server's ``roll`` behind approval, and
+    the response that asked for it."""
+    server_url, seen = dice
+    seen.clear()
+    tool = {"type": "mcp", "server_label": "dice", "server_url": server_url, "require_approval": "always"}
+    headers = {_IDENTITY_HEADER: "alice"}
+
+    def respond(text, previous_response_id=None, tools=(tool,), **kwargs):
+        return head.client.responses.create(
+            model=_MODEL["name"],
+            input=text,
+            previous_response_id=previous_response_id,
+            tools=list(tools),
+            max_output_tokens=128,
+            max_tool_calls=1,
+            temperature=0,
+            extra_headers=headers,
+            **kwargs,
+        )
+
+    asked = respond("Roll 2 dice.", tool_choice="required")
+    [approval] = [item for item in asked.output if item.type == "mcp_approval_request"]
+    return respond, asked, approval
+
+
+def _answer(approval, approve: bool = True) -> dict:
+    return {"type": "mcp_approval_response", "approval_request_id": approval.id, "approve": approve}
+
+
+def test_a_denied_call_runs_nothing_and_the_model_replies(head, dice):
+    respond, asked, approval = _dice_approvals(head, dice)
+
+    denied = respond([_answer(approval, False)], asked.id)
+
+    assert [item.type for item in denied.output] == ["message"], denied.output
+    assert dice[1].count("tools/call") == 0, dice[1]
+
+
+@pytest.mark.parametrize("with_tools", [True, False], ids=["mcp_tools", "no_tools"])
+def test_a_continuation_that_leaves_the_approval_unanswered_is_refused(head, dice, with_tools):
+    respond, asked, approval = _dice_approvals(head, dice)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        respond("Still there?", asked.id, **({} if with_tools else {"tools": ()}))
+
+    assert (
+        exc_info.value.body["message"] == f"The following MCP approval requests do not have an approval: {approval.id}"
+    )
+    assert dice[1].count("tools/call") == 0, dice[1]
+
+
+def test_an_answer_for_a_server_the_request_does_not_enable_is_refused(head, dice):
+    respond, asked, approval = _dice_approvals(head, dice)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        respond([_answer(approval)], asked.id, tools=())
+
+    assert exc_info.value.body["message"] == (
+        f"Approval request {approval.id} is for an MCP server that is not enabled (server_label=dice)"
+    )
+    assert dice[1].count("tools/call") == 0, dice[1]
+
+
+def test_an_answer_repeated_later_in_the_chain_is_refused(head, dice):
+    respond, asked, approval = _dice_approvals(head, dice)
+    approved = respond([_answer(approval)], asked.id)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        respond([_answer(approval)], approved.id)
+
+    assert exc_info.value.body["message"] == f"Duplicate MCP approval response for request ID {approval.id}."
+    assert dice[1].count("tools/call") == 1, dice[1]
+
+
+def test_answering_again_from_the_asking_response_runs_the_call_again(head, dice):
+    respond, asked, approval = _dice_approvals(head, dice)
+
+    for _ in range(2):
+        branch = respond([_answer(approval)], asked.id)
+        assert "mcp_call" in [item.type for item in branch.output], branch.output
+
+    assert dice[1].count("tools/call") == 2, dice[1]
+
+
+def test_a_resent_approval_request_item_is_refused(head, dice):
+    respond, asked, approval = _dice_approvals(head, dice)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        respond([approval.to_dict(), _answer(approval)], asked.id)
+
+    assert exc_info.value.body["message"] == (
+        f"Duplicate item found with id {approval.id}. Remove duplicate items from your input and try again."
+    )
+    assert dice[1].count("tools/call") == 0, dice[1]
 
 
 def test_a_restarted_head_keeps_conversations_only_on_redis(head):
