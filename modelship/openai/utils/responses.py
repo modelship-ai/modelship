@@ -8,7 +8,7 @@ import contextlib
 import re
 import time
 from http import HTTPStatus
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -50,6 +50,10 @@ from modelship.openai.protocol.responses.streaming import TERMINAL_EVENT_TYPES, 
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils.chat import ParsedChatOutput
 from modelship.state import StateStore, StateStoreUnavailableError
+
+if TYPE_CHECKING:
+    # Runtime import stays local to run_background: mcp.loop imports this module.
+    from modelship.openai.mcp.loop import McpLoopContext
 
 logger = get_logger("openai.utils.responses")
 
@@ -232,10 +236,9 @@ def as_input_items(input_: str | list[Any]) -> list[Any]:
     return list(input_)
 
 
-async def resolve_previous(
-    store: StateStore, identity: str, previous_response_id: str
-) -> tuple[list[Any], dict, dict[str, dict]]:
-    """History stored up to *previous_response_id*, and its log position. 404 if unknown, 503 if the store is down."""
+async def resolve_previous(store: StateStore, identity: str, previous_response_id: str) -> responses_state.History:
+    """The conversation stored up to *previous_response_id* as a ``History``;
+    404 if unknown, 503 if the store is down."""
     if not RESPONSE_ID_RE.match(previous_response_id):
         raise _not_found_error(previous_response_id, previous=True)
     try:
@@ -538,7 +541,7 @@ async def run_background(
     response_id: str,
     tracker: RequestTracker,
     stream_buffer: bool = False,
-    mcp_listings: dict[str, dict] | None = None,
+    context: McpLoopContext | None = None,
 ) -> None:
     """Detached-task body for `background:true`: drives the streaming Responses
     generator to completion, persisting every terminal transition. `stream_buffer=True`
@@ -562,7 +565,7 @@ async def run_background(
                     req_id,
                     identity,
                     response_id=response_id,
-                    mcp_listings=mcp_listings,
+                    context=context,
                 )
             else:
                 response_gen = cast(

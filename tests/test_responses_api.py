@@ -221,6 +221,48 @@ class TestMcpRouting:
         run_mcp.assert_not_called()
         handle.respond.options.return_value.remote.assert_called_once()
 
+    @pytest.mark.asyncio
+    async def test_the_loop_context_comes_from_the_stored_chain(self, api):
+        handle = MagicMock()
+        api.models = {"m": {"m-a1b2c": handle}}
+        _stored(
+            api,
+            "resp_1",
+            output=[
+                {
+                    "type": "mcp_approval_request",
+                    "id": "mcpr_1",
+                    "name": "roll",
+                    "arguments": '{"n":2}',
+                    "server_label": "dice",
+                }
+            ],
+        )
+        answer = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
+        request = ResponsesRequest(
+            model="m",
+            input=[answer],
+            previous_response_id="resp_1",
+            tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
+        )
+        captured = {}
+
+        def capture(*args, context, **kwargs):
+            captured["context"] = context
+
+            async def gen():
+                yield ResponseObject(model="m", output=[])
+
+            return gen()
+
+        with patch("modelship.openai.api.mcp_loop.run_mcp_response", side_effect=capture):
+            await api.create_response(request, _raw_request())
+
+        context = captured["context"]
+        assert context.turn_input == [answer]
+        assert set(context.approvals.requests) == {"mcpr_1"}
+        assert context.approvals.answered == set()
+
 
 def _response_gen(response_id="resp_new", text="hello!"):
     async def gen():

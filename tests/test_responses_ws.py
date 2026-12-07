@@ -18,8 +18,11 @@ from starlette.websockets import WebSocketState
 
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.protocol import create_error_response
+from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.state import MemoryStoreActor
 from tests.conftest import build_gateway
+from tests.test_mcp_loop import _created, _in_progress, _message_events, _tool_call_events
+from tests.test_mcp_loop import _terminal as _inner_terminal
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -353,8 +356,8 @@ class TestPreviousResponseIdResolution:
         listing = {"type": "mcp_list_tools", "server_label": "dice", "tools": [{"name": "roll", "input_schema": {}}]}
         received = []
 
-        def run_mcp_response(*args, mcp_listings, **kwargs):
-            received.append(mcp_listings)
+        def run_mcp_response(*args, context, **kwargs):
+            received.append(context.mcp_listings)
             output = [listing] if len(received) == 1 else []
             return _events(_terminal(f"resp_{len(received)}", output=output, tools=[tool]))
 
@@ -368,6 +371,55 @@ class TestPreviousResponseIdResolution:
 
         stored = {"dice": {"server_url": "http://dice/mcp", "allowed_tools": None, "tools": listing["tools"]}}
         assert received == [{}, stored, stored]
+
+    @pytest.mark.asyncio
+    async def test_two_branches_from_one_cached_parent_each_run_the_approved_call(self, api):
+        tool = {"type": "mcp", "server_label": "dice", "server_url": "http://dice/mcp"}
+        tc_events, tc_item, tc_seq = _tool_call_events(
+            call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":2}', oi=0, start_seq=2
+        )
+        asking_turn = [_created("i1"), _in_progress("i1"), *tc_events, _inner_terminal("i1", [tc_item], seq=tc_seq)]
+        _wire(api, "m", _events(*asking_turn))
+        ws = _FakeWebSocket()
+        conn_cache: dict = {}
+
+        async def fake_list(_self, _spec):
+            return [McpListToolsTool(name="roll", input_schema={"type": "object"}, description="Roll dice.")]
+
+        with (
+            patch("modelship.openai.mcp.loop.McpConnections.list_tools", fake_list),
+            patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9") as call_tool,
+        ):
+            await api._run_ws_turn(
+                ws, "unscoped", {}, _frame(store=False, tools=[tool]), conn_cache, MagicMock(), "req-1"
+            )
+            asked = ws.events[-1]["response"]
+            approval = next(o for o in asked["output"] if o["type"] == "mcp_approval_request")
+            call_tool.assert_not_called()
+            cached = conn_cache[asked["id"]]
+            assert approval["id"] in cached.approvals.requests
+            assert cached.approvals.answered == set()
+
+            for n, req_id in enumerate(("req-2", "req-3"), start=1):
+                msg_events, msg_item, msg_seq = _message_events(oi=0, text="You rolled a 9.", start_seq=2)
+                answer_turn = [
+                    _created("i2"),
+                    _in_progress("i2"),
+                    *msg_events,
+                    _inner_terminal("i2", [msg_item], seq=msg_seq),
+                ]
+                _wire(api, "m", _events(*answer_turn))
+                answer = {"type": "mcp_approval_response", "approval_request_id": approval["id"], "approve": True}
+                frame = _frame(input=[answer], previous_response_id=asked["id"], store=False, tools=[tool])
+                await api._run_ws_turn(ws, "unscoped", {}, frame, conn_cache, MagicMock(), req_id)
+
+                branch = ws.events[-1]["response"]
+                assert branch["status"] == "completed"
+                assert "mcp_call" in [o["type"] for o in branch["output"]]
+                assert call_tool.call_count == n
+                # The asking response's cached entry is never replaced or mutated.
+                assert conn_cache[asked["id"]] is cached
+                assert cached.approvals.answered == set()
 
 
 class TestMidStreamFailures:

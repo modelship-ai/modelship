@@ -328,6 +328,40 @@ def test_an_mcp_tool_list_is_fetched_once_per_conversation(head, dice):
     assert seen.count("server/discover") == seen.count("tools/list") == 4, seen
 
 
+def test_an_approved_call_is_not_replayed_on_a_later_turn(head, dice):
+    server_url, seen = dice
+    seen.clear()
+    tool = {"type": "mcp", "server_label": "dice", "server_url": server_url, "require_approval": "always"}
+    headers = {_IDENTITY_HEADER: "alice"}
+
+    def respond(text, previous_response_id=None, **kwargs):
+        return head.client.responses.create(
+            model=_MODEL["name"],
+            input=text,
+            previous_response_id=previous_response_id,
+            tools=[tool],
+            max_output_tokens=128,
+            max_tool_calls=1,
+            temperature=0,
+            extra_headers=headers,
+            **kwargs,
+        )
+
+    first = respond("Roll 2 dice.", tool_choice="required")
+    [approval] = [item for item in first.output if item.type == "mcp_approval_request"]
+    assert seen.count("tools/call") == 0, seen
+
+    approval_response = {"type": "mcp_approval_response", "approval_request_id": approval.id, "approve": True}
+    second = respond([approval_response], first.id)
+    assert "mcp_call" in [item.type for item in second.output], second.output
+    calls_after_approval = seen.count("tools/call")
+    assert calls_after_approval == 1, seen
+
+    third = respond("Thanks, that's all I need.", second.id, tool_choice="none")
+    assert "mcp_call" not in [item.type for item in third.output], third.output
+    assert seen.count("tools/call") == calls_after_approval, seen
+
+
 def test_a_restarted_head_keeps_conversations_only_on_redis(head):
     first = _create(head, "My name is Alex.")
     second = _create(head, "I live in Berlin.", first.id)

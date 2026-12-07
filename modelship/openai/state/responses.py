@@ -4,7 +4,7 @@ Each response has a record (``responses/<identity>/<response_id>``): the respons
 ``GET`` returns it, minus its ``output``. A turn's items, its new input and its output,
 are stored once, as the entry at the turn's depth in an append-only log
 (``responses-log/<identity>/<log>``) that the record names with ``log`` and ``depth``.
-A continuation appends after its parent's entry; when another turn already holds that
+A continued turn appends after its parent's entry; when another turn already holds that
 position, it starts a log of its own whose first entry names the parent as ``base``.
 
 Keys are scoped by caller identity (``responses/<identity>/<response_id>``), never
@@ -23,11 +23,13 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import cast
 
 import ray
 
 from modelship.logging import get_logger
+from modelship.openai.mcp.approvals import ApprovalIndex
 from modelship.openai.protocol.base import random_uuid
 from modelship.state import StateStore
 from modelship.utils import head_node_options
@@ -303,15 +305,33 @@ async def _mcp_listings(store: StateStore, identity: str, record: dict, entries:
     return {label: listing for label, listing in found.items() if listing is not None}
 
 
-async def history_async(
-    store: StateStore, identity: str, record: dict
-) -> tuple[list[dict], dict, dict[str, dict]] | None:
+@dataclass
+class History:
+    """A stored conversation up to one point, as a continuing request needs it.
+    :func:`history_async` builds one per log entry; the gateway's /v1/responses
+    paths read it through ``resolve_previous``."""
+
+    items: list[dict]
+    position: dict
+    mcp_listings: dict[str, dict]
+    approvals: ApprovalIndex
+
+
+async def history_async(store: StateStore, identity: str, record: dict) -> History | None:
     await _refresh(store, identity, record["log"])
     entries = await _entries(store, identity, record["log"], record["depth"])
     if entries is None:
         return None
     position = {"log": record["log"], "depth": record["depth"]}
-    return _items(entries), position, await _mcp_listings(store, identity, record, entries)
+    approvals = ApprovalIndex()
+    for entry in entries:
+        approvals.record(entry["input"], entry["output"])
+    return History(
+        items=_items(entries),
+        position=position,
+        mcp_listings=await _mcp_listings(store, identity, record, entries),
+        approvals=approvals,
+    )
 
 
 async def input_items_async(store: StateStore, identity: str, record: dict) -> list[dict] | None:

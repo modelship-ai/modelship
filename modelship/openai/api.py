@@ -4,6 +4,7 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Annotated, Any, cast
 
@@ -34,6 +35,7 @@ from modelship.metrics import (
 )
 from modelship.openai.auth import resolve_identity
 from modelship.openai.mcp import loop as mcp_loop
+from modelship.openai.mcp.approvals import ApprovalIndex
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
@@ -81,8 +83,20 @@ logger = get_logger("api")
 _DEFAULT_MAX_BODY_BYTES = 50 * 1024 * 1024  # 50 MB
 # Backoff before retrying the gateway watch loop after a transient coordinator error.
 _WATCH_RETRY_S = 5.0
-# Cap on a WS connection's local store:false continuation cache; oldest entry evicted first.
+# Cap on a WS connection's local store:false turn cache; oldest entry evicted first.
 _WS_CONN_CACHE_MAX = 16
+
+
+@dataclass
+class _WsCachedTurn:
+    """One entry of a WebSocket connection's store:false turn cache: the items,
+    MCP tool listings and approval index a cached turn carries into its next turn.
+    The global state store never sees a store:false turn; this cache is its only
+    record."""
+
+    items: list[Any]
+    mcp_listings: dict[str, dict]
+    approvals: ApprovalIndex
 
 
 class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
@@ -685,12 +699,18 @@ class ModelshipAPI:
             # work starts. Costs nothing when previous_response_id is unset.
             input_items_for_turn = responses_utils.as_input_items(request.input)
             parent = None
-            mcp_listings: dict[str, dict] = {}
+            context = mcp_loop.McpLoopContext()
             if request.previous_response_id is not None:
-                history, parent, mcp_listings = await responses_utils.resolve_previous(
+                history = await responses_utils.resolve_previous(
                     self._state_store, identity, request.previous_response_id
                 )
-                request.input = [*history, *input_items_for_turn]
+                request.input = [*history.items, *input_items_for_turn]
+                parent = history.position
+                context = mcp_loop.McpLoopContext(
+                    turn_input=input_items_for_turn,
+                    mcp_listings=history.mcp_listings,
+                    approvals=history.approvals,
+                )
 
             logger.info(
                 "responses model=%s input_items=%s max_output_tokens=%s stream=%s store=%s previous_response_id=%s"
@@ -721,7 +741,7 @@ class ModelshipAPI:
                         response_id=response_dict["id"],
                         tracker=tracker,
                         stream_buffer=wants_stream,
-                        mcp_listings=mcp_listings,
+                        context=context,
                     )
                 )
                 self._background_tasks.add(task)
@@ -737,7 +757,7 @@ class ModelshipAPI:
 
             if mcp_loop.wants_mcp(request):
                 response_gen = mcp_loop.run_mcp_response(
-                    handle, request, headers, None, req_id, identity, mcp_listings=mcp_listings
+                    handle, request, headers, None, req_id, identity, context=context
                 )
             else:
                 # Under stream=True the remote() result is an async-iterable
@@ -770,7 +790,7 @@ class ModelshipAPI:
         await websocket.accept()
         identity = self._set_identity(websocket)
         headers = dict(websocket.headers)
-        conn_cache: dict[str, tuple[list, dict[str, dict]]] = {}
+        conn_cache: dict[str, _WsCachedTurn] = {}
         registry = get_disconnect_registry()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         current_req_id: str | None = None
@@ -813,7 +833,7 @@ class ModelshipAPI:
         identity: str,
         headers: dict[str, str],
         raw: str,
-        conn_cache: dict[str, tuple[list, dict[str, dict]]],
+        conn_cache: dict[str, _WsCachedTurn],
         registry: Any,
         req_id: str,
     ) -> None:
@@ -875,20 +895,27 @@ class ModelshipAPI:
             return
 
         prev_id = request.previous_response_id
-        input_items_for_turn = responses_utils.as_input_items(request.input) if request.input is not None else []
+        new_input_items = responses_utils.as_input_items(request.input) if request.input is not None else []
         parent = None
         mcp_listings: dict[str, dict] = {}
+        approvals = ApprovalIndex()
+        # A cached store:false parent isn't in the global store; a turn continuing
+        # from it stores the whole conversation.
+        stored_input_items = new_input_items
         try:
             if prev_id is not None and prev_id in conn_cache:
-                # A continuation this socket itself produced with store:false.
-                cached_items, mcp_listings = conn_cache[prev_id]
-                request.input = [*cached_items, *input_items_for_turn]
-                input_items_for_turn = request.input
+                # A turn this socket itself produced with store:false.
+                cached = conn_cache[prev_id]
+                request.input = [*cached.items, *new_input_items]
+                mcp_listings = cached.mcp_listings
+                approvals = cached.approvals
+                stored_input_items = request.input
             elif prev_id is not None:
-                history, parent, mcp_listings = await responses_utils.resolve_previous(
-                    self._state_store, identity, prev_id
-                )
-                request.input = [*history, *input_items_for_turn]
+                history = await responses_utils.resolve_previous(self._state_store, identity, prev_id)
+                request.input = [*history.items, *new_input_items]
+                parent = history.position
+                mcp_listings = history.mcp_listings
+                approvals = history.approvals
         except responses_utils.ResponsesApiError as exc:
             tracker.finish("error", f"http_{exc.status_code}")
             await websocket.send_text(error_ws_frame(exc.err))
@@ -900,7 +927,15 @@ class ModelshipAPI:
         try:
             if mcp_loop.wants_mcp(request):
                 response_gen = mcp_loop.run_mcp_response(
-                    handle, request, headers, registry, req_id, identity, mcp_listings=mcp_listings
+                    handle,
+                    request,
+                    headers,
+                    registry,
+                    req_id,
+                    identity,
+                    context=mcp_loop.McpLoopContext(
+                        turn_input=new_input_items, mcp_listings=mcp_listings, approvals=approvals
+                    ),
                 )
             else:
                 response_gen = cast(
@@ -913,7 +948,7 @@ class ModelshipAPI:
                 # Same helper HTTP uses — persists before yielding, so a store
                 # failure can still flip the terminal event to response.failed.
                 response_gen = responses_utils.persist_response(
-                    response_gen, self._state_store, identity=identity, parent=parent, input_items=input_items_for_turn
+                    response_gen, self._state_store, identity=identity, parent=parent, input_items=stored_input_items
                 )
             async for item in response_gen:
                 STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
@@ -967,13 +1002,16 @@ class ModelshipAPI:
         if request.store is False and terminal_response is not None:
             response_id = terminal_response.get("id")
             if response_id:
-                conn_cache[response_id] = (
-                    [*responses_utils.as_input_items(request.input), *(terminal_response.get("output") or [])],
-                    {
+                index = approvals.copy()
+                index.record(stored_input_items, terminal_response.get("output") or [])
+                conn_cache[response_id] = _WsCachedTurn(
+                    items=[*responses_utils.as_input_items(request.input), *(terminal_response.get("output") or [])],
+                    mcp_listings={
                         label: listing
                         for label, listing in {**mcp_listings, **mcp_listings_in(terminal_response)}.items()
                         if listing is not None
                     },
+                    approvals=index,
                 )
                 while len(conn_cache) > _WS_CONN_CACHE_MAX:
                     conn_cache.pop(next(iter(conn_cache)))
@@ -1048,10 +1086,10 @@ class ModelshipAPI:
 
             items = responses_utils.as_input_items(request.input) if request.input is not None else []
             if request.previous_response_id is not None:
-                history, _, _ = await responses_utils.resolve_previous(
+                history = await responses_utils.resolve_previous(
                     self._state_store, identity, request.previous_response_id
                 )
-                items = [*history, *items]
+                items = [*history.items, *items]
             if not items:
                 raise HTTPException(
                     status_code=HTTPStatus.BAD_REQUEST.value, detail="cannot compact an empty conversation."

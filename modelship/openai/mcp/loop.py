@@ -7,11 +7,12 @@ one ``output_index`` series, one terminal event. The loader never sees an ``mcp`
 tool — it is expanded into plain ``function`` tools before each inner Ray hop, so
 this is loader-agnostic and runs entirely at the gateway.
 
-Public surface: :func:`wants_mcp` (gate) and :func:`run_mcp_response`, a drop-in
-generator source for ``handle.respond.options(stream=True).remote(...)`` at every
-gateway call site (HTTP, background, WebSocket) — it yields exactly what that call
-yields today: event dicts when ``request.stream`` is truthy, a single
-``ResponseObject`` when falsy, ``ErrorResponse`` passthrough on failure.
+Public surface: :func:`wants_mcp` (gate), :class:`McpLoopContext` (what a
+continued request brings from its conversation) and :func:`run_mcp_response`, a
+drop-in generator source for ``handle.respond.options(stream=True).remote(...)``
+at every gateway call site (HTTP, background, WebSocket) — it yields exactly
+what that call yields today: event dicts when ``request.stream`` is truthy, a
+single ``ResponseObject`` when falsy, ``ErrorResponse`` passthrough on failure.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from typing import Any, cast
 from pydantic import ValidationError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
+from modelship.openai.mcp.approvals import ApprovalIndex, ApprovalRejectionError, resolve_approvals
 from modelship.openai.mcp.client import McpCallError, McpConnections
 from modelship.openai.mcp.egress import validate_server_url
 from modelship.openai.mcp.spec import (
@@ -371,6 +373,19 @@ async def _execute_mcp_call(
     return events, item
 
 
+@dataclass
+class McpLoopContext:
+    """The conversation context a ``/v1/responses`` request carries into the MCP
+    loop: its own new input items, the stored tool listings it may reuse and the
+    chain's approval index. The gateway builds one from ``resolve_previous``'s
+    ``History`` or the WebSocket connection cache and passes it to
+    :func:`run_mcp_response`."""
+
+    turn_input: list[Any] = field(default_factory=list)
+    mcp_listings: dict[str, dict] = field(default_factory=dict)
+    approvals: ApprovalIndex = field(default_factory=ApprovalIndex)
+
+
 async def run_mcp_response(
     handle: DeploymentHandle,
     request: ResponsesRequest,
@@ -380,11 +395,21 @@ async def run_mcp_response(
     identity: str,
     *,
     response_id: str | None = None,
-    mcp_listings: dict[str, dict] | None = None,
+    context: McpLoopContext | None = None,
 ) -> AsyncGenerator[Any, None]:
     is_stream = bool(request.stream)
     connections = McpConnections()
-    gen = _events(handle, request, headers, registry, req_id, identity, response_id, connections, mcp_listings or {})
+    gen = _events(
+        handle,
+        request,
+        headers,
+        registry,
+        req_id,
+        identity,
+        response_id,
+        connections,
+        context if context is not None else McpLoopContext(),
+    )
     try:
         if is_stream:
             async for event in gen:
@@ -431,7 +456,7 @@ async def _events(
     identity: str,
     response_id: str | None,
     connections: McpConnections,
-    mcp_listings: dict[str, dict],
+    context: McpLoopContext,
 ) -> AsyncGenerator[dict[str, Any] | ErrorResponse, None]:
     response_id = response_id or f"resp_{random_uuid()}"
     created_at = int(time.time())
@@ -461,7 +486,8 @@ async def _events(
                     param="input",
                 )
             )
-    except ResponsesApiError as exc:
+        approvals = resolve_approvals(context.approvals, context.turn_input)
+    except (ResponsesApiError, ApprovalRejectionError) as exc:
         yield exc.err
         return
 
@@ -498,14 +524,9 @@ async def _events(
     specs_by_label = {s.server_label: s for s in specs}
 
     # --- Discovery -------------------------------------------------------------
-    # Runs before approval resume below: the resumed approval's tool name must be
-    # checked against this turn's actual discovered+filtered tool list, not trusted
-    # from the client-echoed mcp_approval_request item — otherwise a client could
-    # forge/edit that item's name to execute a tool that allowed_tools would have
-    # filtered out, or that doesn't exist on the server at all.
     discovered: dict[str, list[McpListToolsTool]] = {}
     for spec in specs:
-        tools = _stored_tools(spec, mcp_listings.get(spec.server_label))
+        tools = _stored_tools(spec, context.mcp_listings.get(spec.server_label))
         if tools is None:
             oi = stitcher.claim_slot()
             list_item_id = f"mcpl_{random_uuid()}"
@@ -540,35 +561,20 @@ async def _events(
         return
 
     # --- Approval resume ---------------------------------------------------
-    approval_requests_by_id = {
-        item.get("id"): item
-        for item in original_input_items
-        if isinstance(item, dict) and item.get("type") == "mcp_approval_request"
-    }
-    for item in original_input_items:
-        if not isinstance(item, dict) or item.get("type") != "mcp_approval_response":
-            continue
-        approval_request_id = item.get("approval_request_id")
-        req_item = approval_requests_by_id.get(approval_request_id)
-        if req_item is None:
-            yield create_error_response(
-                f"mcp_approval_response references unknown approval_request_id {approval_request_id!r}.",
-                err_type="invalid_request_error",
-            )
-            return
-
+    for approval in approvals:
+        req_item = approval.request
+        approval_request_id = req_item.get("id")
         name = req_item.get("name", "")
         server_label = req_item.get("server_label", "")
         arguments = req_item.get("arguments", "")
         spec = specs_by_label.get(server_label)
-        # The approval-request item is client-echoed input, not server-verified
-        # state — re-check the name against this turn's real discovery/filter
-        # result rather than trusting it, or a forged/edited name would execute.
+        # The tool may have disappeared or been filtered out since the request was
+        # stored; re-check the name against discovery.
         tool_known = spec is not None and any(t.name == name for t in discovered.get(server_label, []))
         outer_id = f"mcp_{random_uuid()}"
         oi = stitcher.claim_slot()
 
-        if item.get("approve") and tool_known:
+        if approval.approve and tool_known:
             assert spec is not None
             placeholder = McpCallItem(
                 id=outer_id,
@@ -605,9 +611,8 @@ async def _events(
                 message = f"tool {name!r} is not available on mcp server {server_label!r}."
             else:
                 message = "Tool call was rejected."
-                reason = item.get("reason")
-                if reason:
-                    message = f"{message} {reason}"
+                if approval.reason:
+                    message = f"{message} {approval.reason}"
             call_item = McpCallItem(
                 id=outer_id,
                 name=name,
@@ -761,4 +766,4 @@ async def _events(
     yield stitcher.stamped(terminal_type, response=response.model_dump(mode="json"))
 
 
-__all__ = ["DEFAULT_TURN_CAP", "Stitcher", "run_mcp_response", "wants_mcp"]
+__all__ = ["DEFAULT_TURN_CAP", "McpLoopContext", "Stitcher", "run_mcp_response", "wants_mcp"]

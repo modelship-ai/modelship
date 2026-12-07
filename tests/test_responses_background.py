@@ -327,6 +327,58 @@ class TestMcpBackgroundWiring:
         assert body["output"][0]["type"] == "mcp_approval_request"
         assert body["output"][0]["name"] == "roll"
 
+    @pytest.mark.asyncio
+    async def test_the_loop_context_comes_from_the_stored_chain(self, api):
+        handle = MagicMock()
+        api.models = {"m": {"m-a1b2c": handle}}
+        _stored(
+            api,
+            "resp_1",
+            output=[
+                {
+                    "type": "mcp_approval_request",
+                    "id": "mcpr_1",
+                    "name": "roll",
+                    "arguments": '{"n":2}',
+                    "server_label": "dice",
+                }
+            ],
+        )
+        answer = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
+        request = ResponsesRequest(
+            model="m",
+            input=[answer],
+            previous_response_id="resp_1",
+            background=True,
+            tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
+        )
+        captured = {}
+
+        async def fake_mcp_gen(*args, **kwargs):
+            captured["context"] = kwargs.get("context")
+            response_id = kwargs.get("response_id")
+            yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
+            yield {
+                "type": "response.completed",
+                "sequence_number": 1,
+                "response": {
+                    "id": response_id,
+                    "object": "response",
+                    "status": "completed",
+                    "background": True,
+                    "output": [],
+                },
+            }
+
+        with patch("modelship.openai.mcp.loop.run_mcp_response", side_effect=fake_mcp_gen):
+            await api.create_response(request, _raw_request())
+            await _drain_background_tasks(api)
+
+        context = captured["context"]
+        assert context.turn_input == [answer]
+        assert set(context.approvals.requests) == {"mcpr_1"}
+        assert context.approvals.answered == set()
+
 
 class TestGuards:
     @pytest.mark.asyncio

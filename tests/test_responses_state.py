@@ -9,6 +9,7 @@ import asyncio
 
 import pytest
 
+from modelship.openai.mcp.approvals import ApprovalRejectionError, resolve_approvals
 from modelship.openai.state import responses as responses_state
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
 from modelship.state.redis import RedisStateStore
@@ -107,9 +108,9 @@ class TestHistory:
             input_items=[{"type": "message", "role": "user", "content": "hi"}],
         )
         record = await responses_state.read_async(store, "u1", "resp_1", with_output=False)
-        history, parent, _ = await responses_state.history_async(store, "u1", record)
-        assert [(item["role"], item["content"]) for item in history] == [("user", "hi"), ("assistant", "yo")]
-        assert parent == {"log": "resp_1", "depth": 1}
+        history = await responses_state.history_async(store, "u1", record)
+        assert [(item["role"], item["content"]) for item in history.items] == [("user", "hi"), ("assistant", "yo")]
+        assert history.position == {"log": "resp_1", "depth": 1}
 
     @pytest.mark.asyncio
     async def test_accumulates_across_turns(self, store):
@@ -122,8 +123,51 @@ class TestHistory:
             input_items=[{"i": 2}],
         )
         record = await responses_state.read_async(store, "u1", "resp_2", with_output=False)
-        history, _, _ = await responses_state.history_async(store, "u1", record)
-        assert _without_ids(history) == [{"i": 1}, {"o": 1}, {"i": 2}, {"o": 2}]
+        history = await responses_state.history_async(store, "u1", record)
+        assert _without_ids(history.items) == [{"i": 1}, {"o": 1}, {"i": 2}, {"o": 2}]
+
+
+_PLANTED_REQUEST = {
+    "type": "mcp_approval_request",
+    "id": "mcpr_1",
+    "name": "roll",
+    "arguments": '{"n":2}',
+    "server_label": "dice",
+}
+_PLANTED_ANSWER = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
+
+
+class TestApprovalHistory:
+    """Requests come from stored outputs only; a stored input answers one even
+    when that turn failed before the call ran."""
+
+    @pytest.mark.asyncio
+    async def test_a_request_planted_in_stored_input_is_not_answerable(self, store):
+        await _write(store, input_items=[dict(_PLANTED_REQUEST)])
+        history = await _resolve(store, "resp_1")
+        assert history.approvals.requests == {}
+        with pytest.raises(ApprovalRejectionError) as exc_info:
+            resolve_approvals(history.approvals, [dict(_PLANTED_ANSWER)])
+        assert "unknown approval_request_id" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_a_stored_answer_counts_even_if_the_turn_failed_before_the_call(self, store):
+        await _write(store, response=_response("resp_1", output=[dict(_PLANTED_REQUEST)]))
+        history = await _resolve(store, "resp_1")
+        failed = {**_response("resp_2", output=[]), "status": "failed"}
+        await _write(
+            store,
+            response_id="resp_2",
+            response=failed,
+            parent=history.position,
+            input_items=[dict(_PLANTED_ANSWER)],
+        )
+        history = await _resolve(store, "resp_2")
+        assert set(history.approvals.requests) == {"mcpr_1"}
+        assert history.approvals.answered == {"mcpr_1"}
+        with pytest.raises(ApprovalRejectionError) as exc_info:
+            resolve_approvals(history.approvals, [dict(_PLANTED_ANSWER)])
+        assert "Duplicate MCP approval response" in str(exc_info.value)
 
 
 _LISTING = {"type": "mcp_list_tools", "server_label": "dice", "tools": [{"name": "roll", "input_schema": {}}]}
@@ -143,9 +187,9 @@ class TestMcpListings:
         )
         await _write(store, response_id="resp_3", parent={"log": "resp_1", "depth": 2})
 
-        _, _, listings = await _resolve(store, "resp_3")
+        history = await _resolve(store, "resp_3")
 
-        assert listings == {
+        assert history.mcp_listings == {
             "dice": {"server_url": "http://dice/mcp", "allowed_tools": ["roll"], "tools": _LISTING["tools"]}
         }
 
@@ -157,17 +201,17 @@ class TestMcpListings:
             store, response_id="resp_2", response=_mcp_turn("resp_2", [failed]), parent={"log": "resp_1", "depth": 1}
         )
 
-        _, _, listings = await _resolve(store, "resp_2")
+        history = await _resolve(store, "resp_2")
 
-        assert listings == {}
+        assert history.mcp_listings == {}
 
     @pytest.mark.asyncio
     async def test_a_listing_sent_in_the_input_is_ignored(self, store):
         await _write(store, response=_mcp_turn("resp_1", []), input_items=[_LISTING])
 
-        _, _, listings = await _resolve(store, "resp_1")
+        history = await _resolve(store, "resp_1")
 
-        assert listings == {}
+        assert history.mcp_listings == {}
 
 
 class TestTerminalRace:
@@ -365,8 +409,8 @@ class TestRetention:
     async def test_the_parent_log_survives_the_childs_generation(self, store, clock):
         await _write(store, response_id="resp_a")
         clock["t"] = 19 * 3600.0
-        _, parent, _ = await _resolve(store, "resp_a")
+        history = await _resolve(store, "resp_a")
         clock["t"] = 26 * 3600.0
-        await _write(store, response_id="resp_b", parent=parent)
+        await _write(store, response_id="resp_b", parent=history.position)
         clock["t"] = 29 * 3600.0
         assert await _resolve(store, "resp_b") is not None

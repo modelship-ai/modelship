@@ -58,8 +58,8 @@ class TestResponsesKey:
             parent=None,
             input_items=responses_utils.as_input_items(first.input),
         )
-        history, _, _ = await responses_utils.resolve_previous(store, "alice", "resp_1")
-        second = ResponsesRequest(input=[*history, _user("Where do I live?")], instructions="Be brief.")
+        history = await responses_utils.resolve_previous(store, "alice", "resp_1")
+        second = ResponsesRequest(input=[*history.items, _user("Where do I live?")], instructions="Be brief.")
 
         assert affinity.responses_key(first, "alice") == affinity.responses_key(second, "alice")
 
