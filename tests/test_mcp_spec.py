@@ -1,15 +1,12 @@
-"""Tests for modelship.openai.mcp.spec: parsing and policy for the Responses
-``mcp`` tool type. No I/O — everything here is pure request-shape logic."""
+"""Tests for modelship.openai.mcp.spec: parsing the Responses ``mcp`` tool type
+into servers, and the 400s a malformed one gets. No I/O. The policy itself is in
+test_mcp_policy.py."""
 
 import pytest
 
-from modelship.openai.mcp.spec import (
-    McpToolSpec,
-    check_collisions,
-    filter_tools,
-    requires_approval,
-    split_mcp_tools,
-)
+from modelship.openai.mcp.policy import ToolPolicy
+from modelship.openai.mcp.servers import ClientTarget, McpServer
+from modelship.openai.mcp.spec import check_collisions, split_mcp_tools
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.openai.utils.responses import ResponsesApiError
 
@@ -17,6 +14,10 @@ from modelship.openai.utils.responses import ResponsesApiError
 def _tool(name: str, *, read_only: bool = False) -> McpListToolsTool:
     annotations = {"readOnlyHint": True} if read_only else None
     return McpListToolsTool(name=name, input_schema={"type": "object"}, annotations=annotations)
+
+
+def _server(label: str) -> McpServer:
+    return McpServer(label=label, target=ClientTarget(f"http://{label}"))
 
 
 class TestSplitMcpTools:
@@ -30,13 +31,38 @@ class TestSplitMcpTools:
         assert specs == []
         assert other == [fn]
 
-    def test_mcp_tool_parsed_into_spec(self):
-        specs, other = split_mcp_tools(
-            [{"type": "mcp", "server_label": "s", "server_url": "http://x", "headers": {"a": "b"}}]
+    def test_mcp_tool_parsed_into_a_server(self):
+        servers, other = split_mcp_tools(
+            [
+                {
+                    "type": "mcp",
+                    "server_label": "s",
+                    "server_url": "http://x",
+                    "headers": {"a": "b"},
+                    "allowed_tools": ["roll"],
+                    "require_approval": "never",
+                }
+            ]
         )
         assert other == []
-        assert len(specs) == 1
-        assert specs[0] == McpToolSpec(server_label="s", server_url="http://x", headers={"a": "b"})
+        assert servers == [
+            McpServer(
+                label="s",
+                target=ClientTarget("http://x", {"a": "b"}),
+                policy=ToolPolicy(allowed_tools=["roll"], require_approval="never"),
+            )
+        ]
+
+    def test_authorization_becomes_a_bearer_header(self):
+        [server], _ = split_mcp_tools(
+            [{"type": "mcp", "server_label": "s", "server_url": "http://x", "authorization": "tok"}]
+        )
+        assert server.target.headers == {"Authorization": "Bearer tok"}
+
+    def test_an_authorization_header_wins_over_authorization(self):
+        tool = {"server_label": "s", "server_url": "http://x", "headers": {"authorization": "Basic x"}}
+        [server], _ = split_mcp_tools([{"type": "mcp", **tool, "authorization": "tok"}])
+        assert server.target.headers == {"authorization": "Basic x"}
 
     def test_missing_server_url_rejected(self):
         with pytest.raises(ResponsesApiError, match="server_url"):
@@ -70,8 +96,13 @@ class TestSplitMcpTools:
 
 
 class TestPolicyShapesRejectedAtParseTime:
-    """Rejected by split_mcp_tools, not by filter_tools/requires_approval — those first
-    run mid-stream, where a raise can't become a 400."""
+    """Refused by split_mcp_tools, before anything streams, where a refusal can still be a 400."""
+
+    def test_the_message_names_the_server(self):
+        with pytest.raises(ResponsesApiError) as exc_info:
+            self._split(allowed_tools=[1])
+        assert exc_info.value.err.error.message == "'allowed_tools' must be a list of strings for server 's'."
+        assert exc_info.value.err.error.param == "tools"
 
     @staticmethod
     def _split(**extra):
@@ -133,110 +164,17 @@ class TestPolicyShapesRejectedAtParseTime:
         assert len(specs) == 1
 
 
-class TestFilterTools:
-    def test_no_allowed_tools_returns_all(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x")
-        tools = [_tool("a"), _tool("b")]
-        assert filter_tools(spec, tools) == tools
-
-    def test_list_form_filters_by_name(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", allowed_tools=["a"])
-        tools = [_tool("a"), _tool("b")]
-        assert [t.name for t in filter_tools(spec, tools)] == ["a"]
-
-    def test_dict_tool_names_form(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", allowed_tools={"tool_names": ["b"]})
-        tools = [_tool("a"), _tool("b")]
-        assert [t.name for t in filter_tools(spec, tools)] == ["b"]
-
-    def test_dict_read_only_form(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", allowed_tools={"read_only": True})
-        tools = [_tool("a", read_only=True), _tool("b", read_only=False)]
-        assert [t.name for t in filter_tools(spec, tools)] == ["a"]
-
-    def test_unsupported_shape_rejected(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", allowed_tools="bogus")
-        with pytest.raises(ResponsesApiError):
-            filter_tools(spec, [_tool("a")])
-
-    def test_list_form_with_non_string_elements_rejected(self):
-        # A list of non-strings would otherwise silently produce a set no tool.name
-        # (always a str) can ever match, filtering everything out without a clear 400.
-        spec = McpToolSpec(server_label="s", server_url="http://x", allowed_tools=[1, 2])
-        with pytest.raises(ResponsesApiError, match="allowed_tools"):
-            filter_tools(spec, [_tool("a")])
-
-    def test_string_tool_names_rejected_not_treated_as_char_iterable(self):
-        # A bare string is itself iterable, so set("roll") would silently become
-        # {"r", "o", "l"} and change matching semantics instead of erroring.
-        spec = McpToolSpec(server_label="s", server_url="http://x", allowed_tools={"tool_names": "roll"})
-        with pytest.raises(ResponsesApiError, match="tool_names"):
-            filter_tools(spec, [_tool("r"), _tool("roll")])
-
-
-class TestRequiresApproval:
-    def test_unset_defaults_to_always(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x")
-        assert requires_approval(spec, _tool("a")) is True
-
-    def test_explicit_always(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval="always")
-        assert requires_approval(spec, _tool("a")) is True
-
-    def test_explicit_never(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval="never")
-        assert requires_approval(spec, _tool("a")) is False
-
-    def test_dict_never_tool_names(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval={"never": {"tool_names": ["a"]}})
-        assert requires_approval(spec, _tool("a")) is False
-        assert requires_approval(spec, _tool("b")) is True
-
-    def test_dict_always_tool_names_overrides_default_never_bucket(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval={"always": {"tool_names": ["a"]}})
-        assert requires_approval(spec, _tool("a")) is True
-        # Tools not named in either bucket still default to requiring approval.
-        assert requires_approval(spec, _tool("b")) is True
-
-    def test_dict_never_read_only(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval={"never": {"read_only": True}})
-        assert requires_approval(spec, _tool("a", read_only=True)) is False
-        assert requires_approval(spec, _tool("b", read_only=False)) is True
-
-    def test_unsupported_shape_rejected(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval=123)
-        with pytest.raises(ResponsesApiError):
-            requires_approval(spec, _tool("a"))
-
-    def test_non_dict_bucket_rejected(self):
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval={"never": "bogus"})
-        with pytest.raises(ResponsesApiError):
-            requires_approval(spec, _tool("a"))
-
-    def test_string_tool_names_rejected_not_treated_as_substring_membership(self):
-        # A bare string "roll" is itself iterable, so `"o" in "roll"` is True even
-        # though "o" was never listed as a tool name — this must 400, not bypass approval.
-        spec = McpToolSpec(server_label="s", server_url="http://x", require_approval={"never": {"tool_names": "roll"}})
-        with pytest.raises(ResponsesApiError, match="tool_names"):
-            requires_approval(spec, _tool("o"))
-
-
 class TestCheckCollisions:
     def test_no_collision_is_fine(self):
-        spec_a = McpToolSpec(server_label="a", server_url="http://a")
-        spec_b = McpToolSpec(server_label="b", server_url="http://b")
         discovered = {"a": [_tool("x")], "b": [_tool("y")]}
-        check_collisions([spec_a, spec_b], discovered, [])
+        check_collisions([_server("a"), _server("b")], discovered, [])
 
     def test_two_servers_exposing_same_name_collide(self):
-        spec_a = McpToolSpec(server_label="a", server_url="http://a")
-        spec_b = McpToolSpec(server_label="b", server_url="http://b")
         discovered = {"a": [_tool("x")], "b": [_tool("x")]}
         with pytest.raises(ResponsesApiError, match="both"):
-            check_collisions([spec_a, spec_b], discovered, [])
+            check_collisions([_server("a"), _server("b")], discovered, [])
 
     def test_collision_with_client_tool(self):
-        spec_a = McpToolSpec(server_label="a", server_url="http://a")
         discovered = {"a": [_tool("x")]}
         with pytest.raises(ResponsesApiError, match="client tool"):
-            check_collisions([spec_a], discovered, [{"type": "function", "name": "x"}])
+            check_collisions([_server("a")], discovered, [{"type": "function", "name": "x"}])

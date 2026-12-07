@@ -33,11 +33,12 @@ from pydantic import ValidationError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.openai.mcp.approvals import Approval, McpState
-from modelship.openai.mcp.client import McpCallError, McpConnections
 from modelship.openai.mcp.egress import validate_server_url
+from modelship.openai.mcp.executor import LocalExecutor, McpExecutor
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.queue import ApprovedCall, CallQueue, ToolIndex
-from modelship.openai.mcp.spec import McpToolSpec, check_collisions, filter_tools, split_mcp_tools
+from modelship.openai.mcp.servers import McpServer
+from modelship.openai.mcp.spec import check_collisions, split_mcp_tools
 from modelship.openai.mcp.stitch import Stitcher, TurnResult
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.base import random_uuid
@@ -81,18 +82,19 @@ def _mcp_error(message: str) -> ResponsesApiError:
 def _tools_as_functions(tools: ToolIndex) -> list[dict[str, Any]]:
     return [
         {"type": "function", "name": name, "description": tool.description, "parameters": tool.input_schema}
-        for name, (_spec, tool) in tools.items()
+        for name, (_server, tool) in tools.items()
     ]
 
 
-def _stored_tools(spec: McpToolSpec, listing: dict | None) -> list[McpListToolsTool] | None:
-    if listing is None or (listing["server_url"], listing["allowed_tools"]) != (spec.server_url, spec.allowed_tools):
+def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsTool] | None:
+    stored_under = (server.target.url, server.policy.allowed_tools)
+    if listing is None or (listing["server_url"], listing["allowed_tools"]) != stored_under:
         return None
     try:
         tools = [McpListToolsTool.model_validate(tool) for tool in listing["tools"]]
     except ValidationError:
         return None
-    return filter_tools(spec, tools)
+    return server.policy.filter(tools)
 
 
 @dataclass
@@ -140,7 +142,7 @@ class McpResponse:
         call_args: tuple[Any, ...],
         identity: str,
         response_id: str,
-        connections: McpConnections,
+        executor: McpExecutor,
         context: McpLoopContext,
     ) -> None:
         self._handle = handle
@@ -153,9 +155,10 @@ class McpResponse:
         self._stamper = EventStamper()
         self._output = ResponseOutput(request, response_id)
         self._tools: ToolIndex = {}
-        self._queue = CallQueue(self._tools, connections, self._stamper, self._output)
+        self._executor = executor
+        self._queue = CallQueue(self._tools, executor, self._stamper, self._output)
         self._stitcher = Stitcher(self._stamper, self._output)
-        self._specs: list[McpToolSpec] = []
+        self._servers: list[McpServer] = []
         self._other_tools: list[Any] = []
         self._failure: dict[str, Any] | ErrorResponse | None = None
         self._incomplete_reason: str | None = None
@@ -185,9 +188,9 @@ class McpResponse:
     def check(self) -> ErrorResponse | None:
         """Refuse a request the loop can't run, before ``response.created``."""
         try:
-            self._specs, self._other_tools = split_mcp_tools(self._request.tools)
-            for spec in self._specs:
-                validate_server_url(spec.server_url)
+            self._servers, self._other_tools = split_mcp_tools(self._request.tools)
+            for server in self._servers:
+                validate_server_url(server.target.url)
             tool_choice = self._request.tool_choice
             if isinstance(tool_choice, dict) and tool_choice.get("type") == "mcp":
                 raise _mcp_error("tool_choice forcing a specific mcp tool is not supported.")
@@ -216,31 +219,31 @@ class McpResponse:
         """List each server's tools, or reuse the listing the conversation holds."""
         discovered: dict[str, list[McpListToolsTool]] = {}
         stamp = self._stamper.stamp
-        for spec in self._specs:
-            tools = _stored_tools(spec, self._context.mcp_listings.get(spec.server_label))
+        for server in self._servers:
+            tools = _stored_tools(server, self._context.mcp_listings.get(server.label))
             if tools is None:
                 oi = self._output.claim()
-                item = McpListToolsItem(id=f"mcpl_{random_uuid()}", server_label=spec.server_label, tools=[])
+                item = McpListToolsItem(id=f"mcpl_{random_uuid()}", server_label=server.label, tools=[])
                 yield stamp("response.output_item.added", oi, item=item.model_dump(mode="json"))
                 yield stamp("response.mcp_list_tools.in_progress", oi, item_id=item.id)
-                try:
-                    tools = filter_tools(spec, await self._queue.connections.list_tools(spec))
-                except McpCallError as exc:
-                    item = item.model_copy(update={"error": str(exc)})
+                listing = await self._executor.list_tools(server)
+                if listing.error is not None:
+                    item = item.model_copy(update={"error": listing.error})
                     self._output.put(oi, item.model_dump(mode="json"))
                     yield stamp("response.mcp_list_tools.failed", oi, item_id=item.id)
                     yield stamp("response.output_item.done", oi, item=item.model_dump(mode="json"))
-                    self._fail(f"mcp server {spec.server_label!r} discovery failed: {exc}", "server_error")
+                    self._fail(f"mcp server {server.label!r} discovery failed: {listing.error}", "server_error")
                     return
+                tools = server.policy.filter(listing.tools)
                 item = item.model_copy(update={"tools": tools})
                 self._output.put(oi, item.model_dump(mode="json"))
                 yield stamp("response.mcp_list_tools.completed", oi, item_id=item.id)
                 yield stamp("response.output_item.done", oi, item=item.model_dump(mode="json"))
-            discovered[spec.server_label] = tools
+            discovered[server.label] = tools
             for tool in tools:
-                self._tools[tool.name] = (spec, tool)
+                self._tools[tool.name] = (server, tool)
         try:
-            check_collisions(self._specs, discovered, self._other_tools)
+            check_collisions(self._servers, discovered, self._other_tools)
         except ResponsesApiError as exc:
             self._fail(exc.err.error.message, "invalid_prompt")
 
@@ -366,15 +369,15 @@ async def run_mcp_response(
     *,
     response_id: str | None = None,
     context: McpLoopContext | None = None,
+    executor: McpExecutor | None = None,
 ) -> AsyncGenerator[Any, None]:
-    connections = McpConnections()
     gen = McpResponse(
         handle,
         request,
         (headers, registry, req_id),
         identity,
         response_id or f"resp_{random_uuid()}",
-        connections,
+        executor if executor is not None else LocalExecutor(),
         context if context is not None else McpLoopContext(),
     ).run()
     try:
@@ -397,7 +400,6 @@ async def run_mcp_response(
         # (which cancels the in-flight inner Ray generator) runs deterministically.
         with contextlib.suppress(Exception):
             await gen.aclose()
-        connections.close()
 
 
 __all__ = ["DEFAULT_TURN_CAP", "McpLoopContext", "McpResponse", "run_mcp_response", "wants_mcp"]
