@@ -57,44 +57,80 @@ class TestRequiresApproval:
         assert policy.requires_approval(_tool("b")) is True
 
 
-class TestValidate:
-    @pytest.mark.parametrize(
-        "policy",
-        [
-            ToolPolicy(),
-            ToolPolicy(allowed_tools=["roll"], require_approval="never"),
-            ToolPolicy(
-                allowed_tools={"tool_names": ["roll"], "read_only": True},
-                require_approval={"never": {"tool_names": ["roll"]}, "always": {"read_only": False}},
-            ),
-            ToolPolicy(allowed_tools={"read_only": False}, require_approval={"never": {}}),
-        ],
-    )
-    def test_valid_shapes_pass(self, policy):
-        policy.validate()
+class TestParse:
+    """What OpenAI accepts and refuses, probed 2026-12-07 (``.claude/plans/mcp/responses-probes``)."""
 
     @pytest.mark.parametrize(
-        ("policy", "message"),
+        ("allowed_tools", "require_approval"),
         [
-            (ToolPolicy(allowed_tools="bogus"), "unsupported 'allowed_tools' shape"),
-            # A list of non-strings would match no tool and filter everything out.
-            (ToolPolicy(allowed_tools=[1, 2]), "'allowed_tools' must be a list of strings"),
-            # A bare string would turn name matching into substring matching.
-            (ToolPolicy(allowed_tools={"tool_names": "roll"}), "'allowed_tools.tool_names' must be a list of strings"),
-            (ToolPolicy(allowed_tools={"read_only": "false"}), "'allowed_tools.read_only' must be a boolean"),
-            (ToolPolicy(require_approval=123), "unsupported 'require_approval' shape"),
-            (ToolPolicy(require_approval={"never": "bogus"}), "'require_approval.never' must be an object"),
+            (None, None),
+            (["roll"], "never"),
             (
-                ToolPolicy(require_approval={"never": {"tool_names": "roll"}}),
-                "'require_approval.never.tool_names' must be a list of strings",
+                {"tool_names": ["roll"], "read_only": True},
+                {"never": {"tool_names": ["roll"]}, "always": {"read_only": False}},
             ),
-            (
-                ToolPolicy(require_approval={"always": {"read_only": 1}}),
-                "'require_approval.always.read_only' must be a boolean",
-            ),
+            ({"read_only": False}, {"never": {}}),
+            ({}, {}),
+            ({"tool_names": None}, {"never": None}),
+            ({"read_only": None}, {"always": {"read_only": None, "tool_names": None}}),
         ],
     )
-    def test_malformed_shapes_are_refused(self, policy, message):
+    def test_valid_shapes_pass(self, allowed_tools, require_approval):
+        ToolPolicy.parse(allowed_tools, require_approval)
+
+    def test_null_is_the_same_as_unset(self):
+        policy = ToolPolicy.parse({"tool_names": None}, {"never": None})
+        assert policy.filter([_tool("a")]) == [_tool("a")]
+        assert policy.requires_approval(_tool("a")) is True
+
+    @pytest.mark.parametrize(
+        ("allowed_tools", "require_approval", "message"),
+        [
+            ("bogus", None, "unsupported 'allowed_tools' shape"),
+            (7, None, "unsupported 'allowed_tools' shape"),
+            # A list of non-strings would match no tool and filter everything out.
+            ([1, 2], None, "'allowed_tools' must be a list of strings"),
+            # A bare string would turn name matching into substring matching.
+            ({"tool_names": "roll"}, None, "'allowed_tools.tool_names' must be a list of strings"),
+            ({"tool_names": ["ok", 7]}, None, "'allowed_tools.tool_names' must be a list of strings"),
+            ({"read_only": "false"}, None, "'allowed_tools.read_only' must be a boolean"),
+            ({"read_only": 1}, None, "'allowed_tools.read_only' must be a boolean"),
+            ({"tool_names": ["roll"], "foo": 1}, None, "unknown parameter 'allowed_tools.foo'"),
+            (None, 123, "unsupported 'require_approval' shape"),
+            (None, "sometimes", "unsupported 'require_approval' shape"),
+            (None, ["roll"], "unsupported 'require_approval' shape"),
+            (None, {"never": "bogus"}, "'require_approval.never' must be an object"),
+            (None, {"never": {"tool_names": "roll"}}, "'require_approval.never.tool_names' must be a list of strings"),
+            (None, {"always": {"read_only": 1}}, "'require_approval.always.read_only' must be a boolean"),
+            (None, {"never": {}, "sometimes": {}}, "unknown parameter 'require_approval.sometimes'"),
+            (None, {"never": {"tool_names": ["roll"], "foo": 1}}, "unknown parameter 'require_approval.never.foo'"),
+            # OpenAI refuses the malformed bucket even when the other one names nothing.
+            (
+                None,
+                {"never": {"tool_names": [""]}, "always": {"tool_names": "b"}},
+                "'require_approval.always.tool_names' must be a list of strings",
+            ),
+            # allowed_tools is named first, as OpenAI does.
+            ([1], {"never": "x"}, "'allowed_tools' must be a list of strings"),
+        ],
+    )
+    def test_malformed_shapes_are_refused(self, allowed_tools, require_approval, message):
         with pytest.raises(ValueError) as exc_info:
-            policy.validate()
+            ToolPolicy.parse(allowed_tools, require_approval)
         assert str(exc_info.value) == message
+
+
+class TestSameAllowedTools:
+    @pytest.mark.parametrize(
+        ("current", "stored", "same"),
+        [
+            (None, None, True),
+            (["a"], ["a"], True),
+            (["a"], ["b"], False),
+            ({"tool_names": ["a"]}, {"tool_names": ["a"], "read_only": None}, True),
+            ({"tool_names": ["a"]}, ["a"], False),
+            (None, {"read_only": "bogus"}, False),
+        ],
+    )
+    def test_compares_by_meaning(self, current, stored, same):
+        assert ToolPolicy.parse(current).same_allowed_tools(stored) is same

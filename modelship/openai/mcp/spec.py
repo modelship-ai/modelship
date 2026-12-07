@@ -78,9 +78,8 @@ def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer]
             )
         except ValidationError as exc:
             raise _mcp_error(f"invalid mcp tool {server_label!r}: {exc}") from exc
-        policy = ToolPolicy(allowed_tools=parsed.allowed_tools, require_approval=parsed.require_approval)
         try:
-            policy.validate()
+            policy = ToolPolicy.parse(parsed.allowed_tools, parsed.require_approval)
         except ValueError as exc:
             raise _mcp_error(f"{exc} for server {server_label!r}.") from exc
         servers.append(

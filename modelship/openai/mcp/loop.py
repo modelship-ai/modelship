@@ -87,8 +87,9 @@ def _tools_as_functions(tools: ToolIndex) -> list[dict[str, Any]]:
 
 
 def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsTool] | None:
-    stored_under = (server.target.url, server.policy.allowed_tools)
-    if listing is None or (listing["server_url"], listing["allowed_tools"]) != stored_under:
+    if listing is None or listing["server_url"] != server.target.url:
+        return None
+    if not server.policy.same_allowed_tools(listing["allowed_tools"]):
         return None
     try:
         tools = [McpListToolsTool.model_validate(tool) for tool in listing["tools"]]

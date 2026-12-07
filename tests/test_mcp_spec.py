@@ -134,15 +134,14 @@ class TestPolicyShapesRejectedAtParseTime:
         with pytest.raises(ResponsesApiError, match=r"require_approval\.never\.tool_names"):
             self._split(require_approval={"never": {"tool_names": "roll"}})
 
-    @pytest.mark.parametrize("read_only", ["false", "x", 1, 0, None])
+    @pytest.mark.parametrize("read_only", ["false", "x", 1, 0])
     def test_non_bool_allowed_tools_read_only(self, read_only):
         with pytest.raises(ResponsesApiError, match=r"allowed_tools\.read_only"):
             self._split(allowed_tools={"read_only": read_only})
 
     @pytest.mark.parametrize("bucket", [[], 0, "", "roll", 5])
     def test_non_dict_require_approval_bucket(self, bucket):
-        """Falsy non-dicts too: requires_approval coerces them with `or {}`, which would
-        read a malformed bucket as absent rather than raising."""
+        """Falsy non-dicts too: only null reads as an absent bucket."""
         with pytest.raises(ResponsesApiError, match=r"require_approval\.never"):
             self._split(require_approval={"never": bucket})
 
@@ -162,6 +161,22 @@ class TestPolicyShapesRejectedAtParseTime:
         # An empty bucket is legitimately falsy — only non-dicts are rejected.
         specs, _ = self._split(allowed_tools={"read_only": False}, require_approval={"never": {}})
         assert len(specs) == 1
+        # OpenAI reads null as unset at every depth.
+        specs, _ = self._split(allowed_tools={"read_only": None}, require_approval={"never": None})
+        assert len(specs) == 1
+
+    @pytest.mark.parametrize(
+        ("extra", "param"),
+        [
+            ({"allowed_tools": {"tool_names": ["roll"], "foo": 1}}, "allowed_tools.foo"),
+            ({"require_approval": {"sometimes": {}}}, "require_approval.sometimes"),
+            ({"require_approval": {"never": {"foo": 1}}}, "require_approval.never.foo"),
+        ],
+    )
+    def test_an_unknown_key_in_a_policy_is_refused(self, extra, param):
+        with pytest.raises(ResponsesApiError) as exc_info:
+            self._split(**extra)
+        assert exc_info.value.err.error.message == f"unknown parameter '{param}' for server 's'."
 
 
 class TestCheckCollisions:
