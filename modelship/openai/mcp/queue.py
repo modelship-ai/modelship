@@ -7,8 +7,9 @@ gives it to ``mcp/stitch.py`` as the turn's :class:`~modelship.openai.mcp.stitch
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from modelship.openai.mcp.client import McpCallError, McpConnections
@@ -62,11 +63,11 @@ class CallQueue:
     async def run_approved(self, call: ApprovedCall) -> AsyncGenerator[dict[str, Any], None]:
         """Run *call*, or fail it when its tool is no longer offered on its server."""
         entry = self.tools.get(call.name)
-        if entry is None or entry[0].server_label != call.server_label:
-            for event in self._unavailable(call):
-                yield event
-            return
-        async for event in self._run(entry[0], call.name, call.arguments, call.approval_request_id):
+        if entry is not None and entry[0].server_label == call.server_label:
+            invoke = partial(self.connections.call_tool, entry[0], call.name, call.arguments)
+        else:
+            invoke = partial(_not_offered, call)
+        async for event in self._run(call.server_label, call.name, call.arguments, call.approval_request_id, invoke):
             yield event
 
     async def handle(self, call: ModelCall) -> AsyncGenerator[dict[str, Any], None]:
@@ -87,20 +88,26 @@ class CallQueue:
             for event in self._ask(spec, call):
                 yield event
         else:
-            async for event in self._run(spec, call.name, call.arguments, None):
+            invoke = partial(self.connections.call_tool, spec, call.name, call.arguments)
+            async for event in self._run(spec.server_label, call.name, call.arguments, None, invoke):
                 yield event
 
     async def _run(
-        self, spec: McpToolSpec, name: str, arguments: str, approval_request_id: str | None
+        self,
+        server_label: str,
+        name: str,
+        arguments: str,
+        approval_request_id: str | None,
+        invoke: Callable[[], Awaitable[str]],
     ) -> AsyncGenerator[dict[str, Any], None]:
         """One ``mcp_call``, in OpenAI's event order: added, in progress, the
-        whole arguments in one delta, the call runs, arguments done, completed
-        or failed, done."""
+        whole arguments in one delta, *invoke* runs the call, arguments done,
+        completed or failed, done."""
         oi = self.output.claim()
         item = McpCallItem(
             id=f"mcp_{random_uuid()}",
             name=name,
-            server_label=spec.server_label,
+            server_label=server_label,
             approval_request_id=approval_request_id,
             status="in_progress",
         )
@@ -109,7 +116,7 @@ class CallQueue:
         yield stamp("response.mcp_call.in_progress", oi, item_id=item.id)
         yield stamp("response.mcp_call_arguments.delta", oi, item_id=item.id, delta=arguments)
         try:
-            result = await self.connections.call_tool(spec, name, arguments)
+            result = await invoke()
             item = item.model_copy(update={"arguments": arguments, "output": result, "status": "completed"})
             ended = "response.mcp_call.completed"
         except McpCallError as exc:
@@ -121,25 +128,6 @@ class CallQueue:
         yield stamp("response.mcp_call_arguments.done", oi, item_id=item.id, arguments=arguments)
         yield stamp(ended, oi, item_id=item.id)
         yield stamp("response.output_item.done", oi, item=done)
-
-    def _unavailable(self, call: ApprovedCall) -> list[dict[str, Any]]:
-        item = McpCallItem(
-            id=f"mcp_{random_uuid()}",
-            name=call.name,
-            arguments=call.arguments,
-            server_label=call.server_label,
-            approval_request_id=call.approval_request_id,
-            error=f"tool {call.name!r} is not available on mcp server {call.server_label!r}.",
-            status="failed",
-        ).model_dump(mode="json")
-        oi = self.output.add(item)
-        stamp = self.stamper.stamp
-        return [
-            stamp("response.output_item.added", oi, item=item),
-            stamp("response.mcp_call.in_progress", oi, item_id=item["id"]),
-            stamp("response.mcp_call.failed", oi, item_id=item["id"]),
-            stamp("response.output_item.done", oi, item=item),
-        ]
 
     def _cut_off(self, spec: McpToolSpec, call: ModelCall) -> list[dict[str, Any]]:
         """A call the model didn't finish: an incomplete ``mcp_call``, never run."""
@@ -168,3 +156,8 @@ class CallQueue:
         """A client function call, its events as the model sent them."""
         oi = self.output.add(call.item)
         return [self.stamper.renumber(event, oi) for event in call.events]
+
+
+async def _not_offered(call: ApprovedCall) -> str:
+    """The call of an approved tool its server no longer offers: it fails."""
+    raise McpCallError(f"tool {call.name!r} is not available on mcp server {call.server_label!r}.")

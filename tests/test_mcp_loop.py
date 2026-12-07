@@ -467,6 +467,15 @@ class TestApprovalRequired:
         rejected = next(o for o in _output(result) if o["type"] == "mcp_call")
         assert rejected["status"] == "failed"
         assert "not available" in rejected["error"]
+        # The same event shape as any mcp_call.
+        assert [e["type"] for e in result if e.get("output_index") == 1] == [
+            "response.output_item.added",
+            "response.mcp_call.in_progress",
+            "response.mcp_call_arguments.delta",
+            "response.mcp_call_arguments.done",
+            "response.mcp_call.failed",
+            "response.output_item.done",
+        ]
 
     @pytest.mark.asyncio
     async def test_approval_resume_rejects_tool_filtered_out_by_allowed_tools(self):
@@ -718,6 +727,19 @@ class TestCaps:
             result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1"))))
 
         assert [o["type"] for o in _output(result)] == ["mcp_list_tools", "mcp_call"]
+        terminal = next(e for e in result if e["type"] == "response.incomplete")
+        assert terminal["response"]["incomplete_details"]["reason"] == "max_tool_calls"
+        assert handle._calls == 0
+
+    @pytest.mark.asyncio
+    async def test_an_approved_call_does_not_run_past_max_tool_calls(self):
+        handle = FakeHandle([_answer_turn("never asked")])
+        request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)], max_tool_calls=0)
+        with patch("modelship.openai.mcp.loop.McpConnections.call_tool", return_value="9") as mock_call:
+            result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1"))))
+
+        mock_call.assert_not_called()
+        assert [o["type"] for o in _output(result)] == ["mcp_list_tools"]
         terminal = next(e for e in result if e["type"] == "response.incomplete")
         assert terminal["response"]["incomplete_details"]["reason"] == "max_tool_calls"
         assert handle._calls == 0

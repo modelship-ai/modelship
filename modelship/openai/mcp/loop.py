@@ -250,6 +250,8 @@ class McpResponse:
         for approval in self._context.approvals:
             if not approval.approve:
                 continue
+            if self._cap_reached():
+                return
             request = approval.request
             call = ApprovedCall(
                 name=request.get("name", ""),
@@ -262,11 +264,8 @@ class McpResponse:
 
     async def _turns(self) -> AsyncGenerator[dict[str, Any], None]:
         """Model turns until one ends the response, within the response's limits."""
-        max_tool_calls = self._request.max_tool_calls
         for turn in range(DEFAULT_TURN_CAP):
-            # The call an approval resumed counts too, so the check comes before every turn.
-            if max_tool_calls is not None and self._queue.outcome.ran >= max_tool_calls:
-                self._incomplete_reason = "max_tool_calls"
+            if self._cap_reached():
                 return
             budget = self._output_budget()
             if budget is not None and budget <= 0:
@@ -277,6 +276,15 @@ class McpResponse:
             if self.outcome is not TurnOutcome.CONTINUE:
                 return
         self._incomplete_reason = "max_tool_calls"
+
+    def _cap_reached(self) -> bool:
+        """Whether the response ran ``max_tool_calls`` calls, approved ones
+        included; checked before each call or turn, it ends the response."""
+        max_tool_calls = self._request.max_tool_calls
+        if max_tool_calls is None or self._queue.outcome.ran < max_tool_calls:
+            return False
+        self._incomplete_reason = "max_tool_calls"
+        return True
 
     def _output_budget(self) -> int | None:
         budget = self._request.max_output_tokens
