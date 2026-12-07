@@ -9,7 +9,7 @@ import asyncio
 
 import pytest
 
-from modelship.openai.mcp.approvals import ApprovalRejectionError, resolve_approvals
+from modelship.openai.mcp.approvals import McpState
 from modelship.openai.state import responses as responses_state
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
 from modelship.state.redis import RedisStateStore
@@ -46,7 +46,7 @@ def _without_ids(items: list[dict]) -> list[dict]:
     return [{k: v for k, v in item.items() if k != "id"} for item in items]
 
 
-async def _write(store, identity="u1", response_id="resp_1", *, response=None, parent=None, input_items=()):
+async def _write(store, identity="u1", response_id="resp_1", *, response=None, parent=None, input_items=(), mcp=None):
     await responses_state.write_async(
         store,
         identity,
@@ -54,6 +54,7 @@ async def _write(store, identity="u1", response_id="resp_1", *, response=None, p
         response=response or _response(response_id),
         parent=parent,
         input_items=list(input_items),
+        mcp=mcp or McpState(),
     )
 
 
@@ -127,47 +128,70 @@ class TestHistory:
         assert _without_ids(history.items) == [{"i": 1}, {"o": 1}, {"i": 2}, {"o": 2}]
 
 
-_PLANTED_REQUEST = {
+_ASKED = {
     "type": "mcp_approval_request",
     "id": "mcpr_1",
     "name": "roll",
     "arguments": '{"n":2}',
     "server_label": "dice",
 }
-_PLANTED_ANSWER = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
 
 
-class TestApprovalHistory:
-    """Requests come from stored outputs only; a stored input answers one even
-    when that turn failed before the call ran."""
-
-    @pytest.mark.asyncio
-    async def test_a_request_planted_in_stored_input_is_not_answerable(self, store):
-        await _write(store, input_items=[dict(_PLANTED_REQUEST)])
-        history = await _resolve(store, "resp_1")
-        assert history.approvals.requests == {}
-        with pytest.raises(ApprovalRejectionError) as exc_info:
-            resolve_approvals(history.approvals, [dict(_PLANTED_ANSWER)])
-        assert "unknown approval_request_id" in str(exc_info.value)
+class TestApprovalState:
+    """Each response's approval state is stored in its record, beside the turn,
+    and read back with its history; never part of the response a client reads."""
 
     @pytest.mark.asyncio
-    async def test_a_stored_answer_counts_even_if_the_turn_failed_before_the_call(self, store):
-        await _write(store, response=_response("resp_1", output=[dict(_PLANTED_REQUEST)]))
+    async def test_the_state_a_turn_stores_comes_back_with_its_history(self, store):
+        state = McpState(pending=dict(_ASKED), answered=["mcpr_0"])
+        await _write(store, response=_response("resp_1", output=[dict(_ASKED)]), mcp=state)
+
         history = await _resolve(store, "resp_1")
-        failed = {**_response("resp_2", output=[]), "status": "failed"}
-        await _write(
-            store,
-            response_id="resp_2",
-            response=failed,
-            parent=history.position,
-            input_items=[dict(_PLANTED_ANSWER)],
+
+        assert history.mcp == state
+        record = await responses_state.read_async(store, "u1", "resp_1")
+        assert record is not None
+        assert "mcp" not in record["response"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_without_a_state_reads_as_empty(self, store):
+        record = {"response": _response("resp_1", output=[]), "log": "resp_1", "depth": 1}
+        await store.append_and_set_async(
+            "responses-log/u1/resp_1",
+            1,
+            {"response_id": "resp_1", "input": [], "output": []},
+            "responses/u1/resp_1",
+            record,
         )
-        history = await _resolve(store, "resp_2")
-        assert set(history.approvals.requests) == {"mcpr_1"}
-        assert history.approvals.answered == {"mcpr_1"}
-        with pytest.raises(ApprovalRejectionError) as exc_info:
-            resolve_approvals(history.approvals, [dict(_PLANTED_ANSWER)])
-        assert "Duplicate MCP approval response" in str(exc_info.value)
+
+        assert (await _resolve(store, "resp_1")).mcp == McpState()
+
+    @pytest.mark.asyncio
+    async def test_a_background_run_finished_without_the_loop_stores_the_placeholders_state(self, store):
+        state = McpState(answered=["mcpr_1"])
+        queued = {**_response("resp_1", output=[]), "status": "queued"}
+        await responses_state.write_background(
+            store, "u1", "resp_1", response=queued, parent=None, input_items=[], mcp=state
+        )
+        failed = {**_response("resp_1", output=[]), "status": "failed"}
+
+        await responses_state.write_terminal_if_not_terminal(store, "u1", "resp_1", response=failed)
+
+        assert (await _resolve(store, "resp_1")).mcp == state
+
+    @pytest.mark.asyncio
+    async def test_a_background_run_stores_the_state_it_finished_with(self, store):
+        queued = {**_response("resp_1", output=[]), "status": "queued"}
+        await responses_state.write_background(
+            store, "u1", "resp_1", response=queued, parent=None, input_items=[], mcp=McpState()
+        )
+        asked = McpState(pending=dict(_ASKED))
+
+        await responses_state.write_terminal_if_not_terminal(
+            store, "u1", "resp_1", response=_response("resp_1", output=[dict(_ASKED)]), mcp=asked
+        )
+
+        assert (await _resolve(store, "resp_1")).mcp == asked
 
 
 _LISTING = {"type": "mcp_list_tools", "server_label": "dice", "tools": [{"name": "roll", "input_schema": {}}]}
@@ -221,7 +245,13 @@ class TestTerminalRace:
         if parent is not None:
             await _write(store, response_id="resp_0")
         await responses_state.write_background(
-            store, "u1", "resp_1", response={**_response(output=[]), "status": "queued"}, parent=parent, input_items=[]
+            store,
+            "u1",
+            "resp_1",
+            response={**_response(output=[]), "status": "queued"},
+            parent=parent,
+            input_items=[],
+            mcp=McpState(),
         )
         both_read = asyncio.Barrier(2)
         get_async = store.get_async
@@ -250,7 +280,13 @@ class TestTerminalRace:
         if parent is not None:
             await _write(store, response_id="resp_0")
         await responses_state.write_background(
-            store, "u1", "resp_1", response={**_response(output=[]), "status": "queued"}, parent=parent, input_items=[]
+            store,
+            "u1",
+            "resp_1",
+            response={**_response(output=[]), "status": "queued"},
+            parent=parent,
+            input_items=[],
+            mcp=McpState(),
         )
         read, deleted = asyncio.Event(), asyncio.Event()
         get_async = store.get_async

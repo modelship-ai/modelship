@@ -20,6 +20,7 @@ from ray.exceptions import RayTaskError
 
 from modelship.openai import compaction_crypto
 from modelship.openai.api import ModelshipAPI
+from modelship.openai.mcp.approvals import McpState
 from modelship.openai.protocol import ChatCompletionResponse, UsageInfo, create_error_response
 from modelship.openai.protocol.chat import ChatCompletionResponseChoice, ChatMessage
 from modelship.openai.protocol.responses.schemas import CompactionItem, CompactRequest, CompactResource, ResponseUsage
@@ -320,6 +321,7 @@ class TestCompactResponseRoute:
             response={"id": "resp_1", "object": "response", "status": "completed", "output": []},
             parent=None,
             input_items=[{"type": "message", "role": "user", "content": "earlier turn"}],
+            mcp=McpState(),
         )
         request = CompactRequest(model="m", input="continue", previous_response_id="resp_1")
 

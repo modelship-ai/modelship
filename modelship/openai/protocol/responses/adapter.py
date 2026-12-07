@@ -124,6 +124,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
     # call_ids seen from a function_call earlier in this list; an unmatched
     # function_call_output is orphaned. Reset per call, not shared across recursion.
     seen_call_ids: set[str] = set()
+    approval_requests: dict[str, dict[str, Any]] = {}
     carried: dict[str, str] = {}
     for item in input_:
         itype = item.get("type")
@@ -183,9 +184,20 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             )
             content = _text_of(error) if error is not None else _text_of(output)
             messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
-        elif itype in ("mcp_list_tools", "mcp_approval_request", "mcp_approval_response"):
-            # Not prompt material: mcp_list_tools is discovery bookkeeping, and approval
-            # request/response are consumed by the MCP loop before the loader ever sees them.
+        elif itype == "mcp_approval_request":
+            # Prompt material only once answered: an approved call shows up as its own
+            # mcp_call item, a denied one through the response below.
+            if isinstance(item.get("id"), str):
+                approval_requests[item["id"]] = item
+        elif itype == "mcp_approval_response":
+            # A denied call leaves no mcp_call item, so this is the model's only record
+            # of its call: the call plus a rejected result.
+            request = approval_requests.get(item.get("approval_request_id") or "")
+            if request is None or item.get("approve") is not False:
+                continue
+            messages.extend(_denied_call_messages(request, item.get("reason"), reasoning))
+        elif itype == "mcp_list_tools":
+            # Discovery bookkeeping, not prompt material.
             continue
         elif itype == "function_call_output":
             # call_id must reference a function_call seen earlier — an orphaned tool result should 400, not silently pass through.
@@ -230,6 +242,31 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             raise UnsupportedResponsesFeatureError(f"unsupported input item type {itype!r}.")
 
     return messages
+
+
+DENIED_CALL_RESULT = "Tool call was rejected."
+
+
+def _denied_call_messages(request: dict[str, Any], reason: Any, reasoning: dict[str, str]) -> list[dict[str, Any]]:
+    """An MCP call the client denied, as the model sees it: its tool call and a
+    result saying it was rejected, with the client's reason when given."""
+    call_id = request["id"]
+    result = f"{DENIED_CALL_RESULT} {reason}" if isinstance(reason, str) and reason else DENIED_CALL_RESULT
+    return [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": request.get("name", ""), "arguments": request.get("arguments", "")},
+                }
+            ],
+            **reasoning,
+        },
+        {"role": "tool", "tool_call_id": call_id, "content": result},
+    ]
 
 
 def _text_of(content: Any) -> str | None:

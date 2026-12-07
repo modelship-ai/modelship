@@ -35,7 +35,7 @@ from modelship.metrics import (
 )
 from modelship.openai.auth import resolve_identity
 from modelship.openai.mcp import loop as mcp_loop
-from modelship.openai.mcp.approvals import ApprovalIndex
+from modelship.openai.mcp.approvals import McpState
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
@@ -90,13 +90,13 @@ _WS_CONN_CACHE_MAX = 16
 @dataclass
 class _WsCachedTurn:
     """One entry of a WebSocket connection's store:false turn cache: the items,
-    MCP tool listings and approval index a cached turn carries into its next turn.
+    MCP tool listings and approval state a cached turn carries into its next turn.
     The global state store never sees a store:false turn; this cache is its only
     record."""
 
     items: list[Any]
     mcp_listings: dict[str, dict]
-    approvals: ApprovalIndex
+    mcp: McpState
 
 
 class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
@@ -707,9 +707,11 @@ class ModelshipAPI:
                 request.input = [*history.items, *input_items_for_turn]
                 parent = history.position
                 context = mcp_loop.McpLoopContext(
-                    turn_input=input_items_for_turn,
                     mcp_listings=history.mcp_listings,
-                    approvals=history.approvals,
+                    state=history.mcp,
+                    approvals=responses_utils.resume_from(
+                        history.mcp, input_items_for_turn, mcp_loop.mcp_labels(request)
+                    ),
                 )
 
             logger.info(
@@ -728,7 +730,7 @@ class ModelshipAPI:
                 # Captured before run_background forces request.stream=True on its own copy.
                 wants_stream = bool(request.stream)
                 response_dict = await responses_utils.start_background(
-                    self._state_store, identity, request, req_id, parent, input_items_for_turn
+                    self._state_store, identity, request, req_id, parent, input_items_for_turn, context.next_state()
                 )
                 task = asyncio.ensure_future(
                     responses_utils.run_background(
@@ -776,6 +778,7 @@ class ModelshipAPI:
                     identity=identity,
                     parent=parent,
                     input_items=input_items_for_turn,
+                    mcp_state=context.next_state,
                 )
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
             response_gen = frame_sse(response_gen)
@@ -898,7 +901,7 @@ class ModelshipAPI:
         new_input_items = responses_utils.as_input_items(request.input) if request.input is not None else []
         parent = None
         mcp_listings: dict[str, dict] = {}
-        approvals = ApprovalIndex()
+        state = McpState()
         # A cached store:false parent isn't in the global store; a turn continuing
         # from it stores the whole conversation.
         stored_input_items = new_input_items
@@ -908,14 +911,19 @@ class ModelshipAPI:
                 cached = conn_cache[prev_id]
                 request.input = [*cached.items, *new_input_items]
                 mcp_listings = cached.mcp_listings
-                approvals = cached.approvals
+                state = cached.mcp
                 stored_input_items = request.input
             elif prev_id is not None:
                 history = await responses_utils.resolve_previous(self._state_store, identity, prev_id)
                 request.input = [*history.items, *new_input_items]
                 parent = history.position
                 mcp_listings = history.mcp_listings
-                approvals = history.approvals
+                state = history.mcp
+            context = mcp_loop.McpLoopContext(
+                mcp_listings=mcp_listings,
+                state=state,
+                approvals=responses_utils.resume_from(state, new_input_items, mcp_loop.mcp_labels(request)),
+            )
         except responses_utils.ResponsesApiError as exc:
             tracker.finish("error", f"http_{exc.status_code}")
             await websocket.send_text(error_ws_frame(exc.err))
@@ -933,9 +941,7 @@ class ModelshipAPI:
                     registry,
                     req_id,
                     identity,
-                    context=mcp_loop.McpLoopContext(
-                        turn_input=new_input_items, mcp_listings=mcp_listings, approvals=approvals
-                    ),
+                    context=context,
                 )
             else:
                 response_gen = cast(
@@ -948,7 +954,12 @@ class ModelshipAPI:
                 # Same helper HTTP uses — persists before yielding, so a store
                 # failure can still flip the terminal event to response.failed.
                 response_gen = responses_utils.persist_response(
-                    response_gen, self._state_store, identity=identity, parent=parent, input_items=stored_input_items
+                    response_gen,
+                    self._state_store,
+                    identity=identity,
+                    parent=parent,
+                    input_items=stored_input_items,
+                    mcp_state=context.next_state,
                 )
             async for item in response_gen:
                 STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
@@ -1002,8 +1013,6 @@ class ModelshipAPI:
         if request.store is False and terminal_response is not None:
             response_id = terminal_response.get("id")
             if response_id:
-                index = approvals.copy()
-                index.record(stored_input_items, terminal_response.get("output") or [])
                 conn_cache[response_id] = _WsCachedTurn(
                     items=[*responses_utils.as_input_items(request.input), *(terminal_response.get("output") or [])],
                     mcp_listings={
@@ -1011,7 +1020,7 @@ class ModelshipAPI:
                         for label, listing in {**mcp_listings, **mcp_listings_in(terminal_response)}.items()
                         if listing is not None
                     },
-                    approvals=index,
+                    mcp=context.next_state(),
                 )
                 while len(conn_cache) > _WS_CONN_CACHE_MAX:
                     conn_cache.pop(next(iter(conn_cache)))

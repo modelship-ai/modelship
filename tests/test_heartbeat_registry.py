@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from modelship.openai.mcp.approvals import McpState
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import HeartbeatRegistry, _HeartbeatStore
 from modelship.state import MemoryStoreActor
@@ -178,6 +179,7 @@ class TestHeartbeatNeverTouchesTheSnapshot:
             response={"id": "resp_1", "status": "in_progress", "output": []},
             parent=None,
             input_items=[],
+            mcp=McpState(),
         )
         terminal = {"id": "resp_1", "status": "cancelled", "output": []}
         await responses_state.write_terminal_if_not_terminal(store, "u1", "resp_1", response=terminal)

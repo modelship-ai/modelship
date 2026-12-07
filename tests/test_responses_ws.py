@@ -397,8 +397,8 @@ class TestPreviousResponseIdResolution:
             approval = next(o for o in asked["output"] if o["type"] == "mcp_approval_request")
             call_tool.assert_not_called()
             cached = conn_cache[asked["id"]]
-            assert approval["id"] in cached.approvals.requests
-            assert cached.approvals.answered == set()
+            assert cached.mcp.pending == approval
+            assert cached.mcp.answered == []
 
             for n, req_id in enumerate(("req-2", "req-3"), start=1):
                 msg_events, msg_item, msg_seq = _message_events(oi=0, text="You rolled a 9.", start_seq=2)
@@ -419,7 +419,7 @@ class TestPreviousResponseIdResolution:
                 assert call_tool.call_count == n
                 # The asking response's cached entry is never replaced or mutated.
                 assert conn_cache[asked["id"]] is cached
-                assert cached.approvals.answered == set()
+                assert cached.mcp.answered == []
 
 
 class TestMidStreamFailures:

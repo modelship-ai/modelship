@@ -504,6 +504,15 @@ class TestEchoedTools:
         assert echoed[0]["server_url"] == "https://example.com/mcp"
 
 
+_APPROVAL_REQUEST = {
+    "type": "mcp_approval_request",
+    "id": "mcpr_1",
+    "name": "roll",
+    "arguments": '{"n":2}',
+    "server_label": "dice",
+}
+
+
 class TestMcpInputItems:
     def test_mcp_call_becomes_tool_call_and_result_pair(self):
         chat = responses_request_to_chat(
@@ -610,23 +619,42 @@ class TestMcpInputItems:
                 )
             )
 
-    def test_mcp_list_tools_and_approval_items_are_skipped(self):
+    def test_mcp_list_tools_and_approved_or_unanswered_approval_items_are_skipped(self):
+        # An approved call shows up as its own mcp_call item; an unanswered one isn't the model's yet.
         chat = responses_request_to_chat(
             _req(
                 input=[
                     {"type": "mcp_list_tools", "id": "mcpl_1", "server_label": "dice", "tools": []},
-                    {
-                        "type": "mcp_approval_request",
-                        "id": "mcpr_1",
-                        "name": "roll",
-                        "arguments": "{}",
-                        "server_label": "dice",
-                    },
+                    _APPROVAL_REQUEST,
                     {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True},
+                    {**_APPROVAL_REQUEST, "id": "mcpr_2"},
                 ]
             )
         )
         assert chat.messages == []
+
+    @pytest.mark.parametrize(
+        ("reason", "content"), [(None, "Tool call was rejected."), ("not now", "Tool call was rejected. not now")]
+    )
+    def test_a_denied_approval_becomes_a_rejected_tool_call(self, reason, content):
+        # A denied call has no mcp_call item; this pair is the model's only record of it.
+        denial = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": False}
+        chat = responses_request_to_chat(
+            _req(
+                input=[
+                    _APPROVAL_REQUEST,
+                    {**denial, "reason": reason} if reason else denial,
+                ]
+            )
+        )
+        assert chat.messages[-2]["tool_calls"] == [
+            {"id": "mcpr_1", "type": "function", "function": {"name": "roll", "arguments": '{"n":2}'}}
+        ]
+        assert chat.messages[-1] == {"role": "tool", "tool_call_id": "mcpr_1", "content": content}
+
+    def test_a_denial_without_its_request_is_skipped(self):
+        denial = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": False}
+        assert responses_request_to_chat(_req(input=[denial])).messages == []
 
     def test_mcp_tool_type_rejected_by_tools_to_chat(self):
         with pytest.raises(UnsupportedResponsesFeatureError, match="gateway"):

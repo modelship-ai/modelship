@@ -29,7 +29,7 @@ from typing import cast
 import ray
 
 from modelship.logging import get_logger
-from modelship.openai.mcp.approvals import ApprovalIndex
+from modelship.openai.mcp.approvals import McpState
 from modelship.openai.protocol.base import random_uuid
 from modelship.state import StateStore
 from modelship.utils import head_node_options
@@ -314,7 +314,7 @@ class History:
     items: list[dict]
     position: dict
     mcp_listings: dict[str, dict]
-    approvals: ApprovalIndex
+    mcp: McpState
 
 
 async def history_async(store: StateStore, identity: str, record: dict) -> History | None:
@@ -322,15 +322,11 @@ async def history_async(store: StateStore, identity: str, record: dict) -> Histo
     entries = await _entries(store, identity, record["log"], record["depth"])
     if entries is None:
         return None
-    position = {"log": record["log"], "depth": record["depth"]}
-    approvals = ApprovalIndex()
-    for entry in entries:
-        approvals.record(entry["input"], entry["output"])
     return History(
         items=_items(entries),
-        position=position,
+        position={"log": record["log"], "depth": record["depth"]},
         mcp_listings=await _mcp_listings(store, identity, record, entries),
-        approvals=approvals,
+        mcp=McpState.from_dict(record.get("mcp")),
     )
 
 
@@ -372,13 +368,14 @@ async def _store_turn(
     response: dict,
     parent: dict | None,
     input_items: list[dict],
+    mcp: dict,
     *,
     if_exists: bool = False,
 ) -> None:
     ttl = ttl_seconds()
     key = _key(identity, response_id)
     entry = {"response_id": response_id, "input": input_items, "output": response.get("output") or []}
-    record = {"response": {**response, "output": []}}
+    record = {"response": {**response, "output": []}, "mcp": mcp}
     if parent is None:
         await store.append_and_set_async(
             _log_key(identity, response_id),
@@ -424,9 +421,11 @@ async def write_async(
     response: dict,
     parent: dict | None,
     input_items: list[dict],
+    mcp: McpState,
 ) -> None:
-    """Persist a finished turn: its items as the log entry after *parent*, then its record."""
-    await _store_turn(store, identity, response_id, response, parent, _with_ids(input_items))
+    """Persist a finished turn: its items as the log entry after *parent*, then
+    its record with its approval state *mcp*."""
+    await _store_turn(store, identity, response_id, response, parent, _with_ids(input_items), mcp.to_dict())
 
 
 async def delete_async(store: StateStore, identity: str, response_id: str) -> None:
@@ -442,25 +441,32 @@ async def write_background(
     response: dict,
     parent: dict | None,
     input_items: list[dict],
+    mcp: McpState,
 ) -> None:
-    """Persist the initial ``queued`` placeholder. Liveness (``req_id``, heartbeat)
-    lives entirely in :class:`HeartbeatRegistry`, not in this record — see
-    :func:`heartbeat`."""
+    """Persist the initial ``queued`` placeholder, with the approval state *mcp*
+    the run stores unless it asks for an approval. Liveness (``req_id``,
+    heartbeat) lives entirely in :class:`HeartbeatRegistry`, not in this record —
+    see :func:`heartbeat`."""
     await store.set_async(
         _key(identity, response_id),
-        {"response": response, "parent": parent, "input": _with_ids(input_items)},
+        {"response": response, "parent": parent, "input": _with_ids(input_items), "mcp": mcp.to_dict()},
         ttl_seconds=ttl_seconds(),
     )
 
 
-async def write_terminal_if_not_terminal(store: StateStore, identity: str, response_id: str, *, response: dict) -> None:
+async def write_terminal_if_not_terminal(
+    store: StateStore, identity: str, response_id: str, *, response: dict, mcp: McpState | None = None
+) -> None:
     """Write *response* as the record's new state, unless it's already gone or
-    already terminal. Shared by every writer that could otherwise regress a terminal
-    status (cancel, drain failure, staleness check)."""
+    already terminal. Shared by every writer that could otherwise regress a
+    terminal status (cancel, drain failure, staleness check). *mcp* is the run's
+    approval state; the writers that finish a run without it store the one the
+    placeholder holds."""
     record = await _read_record(store, identity, response_id)
     if record is None or "log" in record or record["response"].get("status") in TERMINAL_STATUSES:
         return
-    await _store_turn(store, identity, response_id, response, record["parent"], record["input"], if_exists=True)
+    state = mcp.to_dict() if mcp is not None else McpState.from_dict(record.get("mcp")).to_dict()
+    await _store_turn(store, identity, response_id, response, record["parent"], record["input"], state, if_exists=True)
 
 
 def stream_buffer_ttl_seconds() -> float:
