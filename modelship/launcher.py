@@ -245,18 +245,24 @@ def _advertises_no_capacity() -> bool:
 
 
 def _validate_config(args: argparse.Namespace) -> ModelshipConfig | None:
-    """Validate the requested models and pipelines before the driver imports ray.
+    """Validate the requested models, pipelines and `mcp:` block before the driver imports ray.
     None when the invocation asks for no models."""
     from pydantic import ValidationError
 
-    from modelship.deploy.config import resolve_input_models, resolve_input_pipelines, validate_models
+    from modelship.deploy.config import (
+        resolve_input_mcp,
+        resolve_input_models,
+        resolve_input_pipelines,
+        validate_models,
+    )
 
     try:
         raw_models = resolve_input_models(args)
         raw_pipelines = resolve_input_pipelines(args)
-        if raw_models is None and raw_pipelines is None:
+        raw_mcp = resolve_input_mcp(args)
+        if raw_models is None and raw_pipelines is None and raw_mcp is None:
             return None
-        config = validate_models(raw_models or [], raw_pipelines)
+        config = validate_models(raw_models or [], raw_pipelines, raw_mcp)
     except ValidationError as e:
         print(f"error: invalid config: {_flagged(e, args) if _from_cli(args) else e}", file=sys.stderr)
         sys.exit(1)
@@ -267,12 +273,12 @@ def _validate_config(args: argparse.Namespace) -> ModelshipConfig | None:
 
 
 def _from_cli(args: argparse.Namespace) -> bool:
-    return getattr(args, "models", None) is not None or getattr(args, "pipelines", None) is not None
+    return any(getattr(args, name, None) is not None for name in ("models", "pipelines", "mcp"))
 
 
 def _flagged(error: ValidationError, args: argparse.Namespace) -> str:
-    """Pydantic's `models.<i>.<path>` and `pipelines.<i>.<path>` locations as the
-    `--model.<path>`/`--pipeline.<path>` flags a CLI deploy passed, not a models.yaml shape."""
+    """Pydantic's `models.<i>.<path>`, `pipelines.<i>.<path>` and `mcp.<path>` locations as the
+    `--model.<path>`/`--pipeline.<path>`/`--mcp.<path>` flags a CLI deploy passed, not a models.yaml shape."""
     from modelship.utils.model_flags import flag_locations
 
     counts = {"models": len(args.models or []), "pipelines": len(args.pipelines or [])}

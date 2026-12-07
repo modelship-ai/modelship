@@ -26,6 +26,10 @@ FINGERPRINT_LEN = 10
 _DEPLOYMENT_NAME_RE = re.compile(rf"([^.]+)\.(.+)-[0-9a-f]{{{FINGERPRINT_LEN}}}")
 # `{gateway}.{pipeline}-p{fingerprint}`, a pipeline's app; the `p` means neither pattern matches the other's names.
 _PIPELINE_APP_NAME_RE = re.compile(rf"([^.]+)\.(.+)-p[0-9a-f]{{{FINGERPRINT_LEN}}}")
+# the MCP app's name in its gateway's app names
+MCP_APP_NAME = "mcp"
+# `{gateway}.mcp-m{fingerprint}`, the MCP app; the `m` keeps it apart from a model or pipeline named `mcp`.
+_MCP_APP_NAME_RE = re.compile(rf"([^.]+)\.{MCP_APP_NAME}-m[0-9a-f]{{{FINGERPRINT_LEN}}}")
 
 # Excluded from the fingerprint: `name` is already in the deployment name, and the
 # replica-count fields are applied to the app while it runs.
@@ -562,8 +566,43 @@ def parse_pipeline_app_name(app_name: str) -> tuple[str, str] | None:
     return (match[1], match[2]) if match else None
 
 
+def parse_mcp_app_name(app_name: str) -> str | None:
+    """The gateway of an app named by `McpConfig.deployment_name`, else None."""
+    match = _MCP_APP_NAME_RE.fullmatch(app_name)
+    return match[1] if match else None
+
+
+class AppKind(StrEnum):
+    """What a gateway's app serves."""
+
+    model = "model"
+    pipeline = "pipeline"
+    mcp = "mcp"
+
+    def label(self, name: str) -> str:
+        """How a deploy's results and steps name the app of *name*: a model by its name, the others by kind too."""
+        if self is AppKind.model:
+            return name
+        if self is AppKind.mcp:
+            return "mcp app"
+        return f"{self.value} {name}"
+
+
+def app_kind(app_name: str) -> AppKind | None:
+    """The kind of a gateway's app, from its name; None for any other app."""
+    if parse_pipeline_app_name(app_name) is not None:
+        return AppKind.pipeline
+    if parse_mcp_app_name(app_name) is not None:
+        return AppKind.mcp
+    if parse_deployment_name(app_name) is not None:
+        return AppKind.model
+    return None
+
+
 def parse_gateway_app_name(app_name: str) -> tuple[str, str] | None:
-    """(gateway, model or pipeline name) of a model app or a pipeline's app, else None."""
+    """(gateway, model or pipeline name, or `MCP_APP_NAME`) of a gateway's app, else None."""
+    if (gateway := parse_mcp_app_name(app_name)) is not None:
+        return gateway, MCP_APP_NAME
     return parse_deployment_name(app_name) or parse_pipeline_app_name(app_name)
 
 
@@ -778,9 +817,50 @@ def parse_pipeline(raw: Any) -> PipelineConfig:
     return _PIPELINE_ADAPTER.validate_python(raw)
 
 
+class McpConfig(_StrictModel):
+    """The `mcp:` block: the gateway's MCP app, which runs its MCP clients. Experimental; the gateway doesn't call
+    it yet."""
+
+    num_cpus: float = Field(default=0, ge=0)
+    num_replicas: int = Field(default=1, ge=1)
+    # Ray label selector of the app's replicas; it runs on every variant, so nothing is merged under it
+    node_selector: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("node_selector")
+    @classmethod
+    def sort_node_selector(cls, value: dict[str, str]) -> dict[str, str]:
+        return sorted_node_selector(value)
+
+    @property
+    def name(self) -> str:
+        return MCP_APP_NAME
+
+    def fingerprint(self) -> str:
+        payload = self.model_dump_json(exclude={"num_replicas"})
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:FINGERPRINT_LEN]
+
+    def deployment_name(self, gateway_name: str) -> str:
+        """Its app's name."""
+        return f"{gateway_name}.{MCP_APP_NAME}-m{self.fingerprint()}"
+
+    def scaling(self) -> dict:
+        return {"num_replicas": self.num_replicas}
+
+
 class ModelshipConfig(_StrictModel):
     models: list[ModelshipModelConfig]
     pipelines: list[AnyPipelineConfig] = Field(default_factory=list)
+    # None without an `mcp:` block
+    mcp: McpConfig | None = None
+
+    def mcp_app(self) -> McpConfig | None:
+        """The MCP app's config: the `mcp:` block, else the defaults while a `generate` model is served; None when
+        the gateway has no MCP app."""
+        if self.mcp is not None:
+            return self.mcp
+        if any(model.usecase == ModelUsecase.generate for model in self.models):
+            return McpConfig()
+        return None
 
     @model_validator(mode="after")
     def check_unique_pipeline_names(self):

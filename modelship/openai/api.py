@@ -259,6 +259,8 @@ class ModelshipAPI:
         self.expected_models: list[str] = []
         # pipeline name -> {"config": raw pipeline, "app": its app, "ready": whether it can serve}
         self.pipelines: dict[str, dict] = {}
+        # {"app", "ready"} of the gateway's MCP app; None when it has none
+        self.mcp: dict | None = None
         # pipeline app name -> its handle
         self._pipeline_apps: dict[str, DeploymentHandle] = {}
         self._started_at = time.time()
@@ -348,6 +350,7 @@ class ModelshipAPI:
         # before the routes, which raise when an app isn't resolvable yet
         self.expected_models = list(snapshot.get("expected", []))
         self.pipelines = dict(snapshot.get("pipelines", {}))
+        self.mcp = snapshot.get("mcp")
         self._apply_routing(snapshot.get("models", {}))
         self._gen = new_gen
         self._routing_seq = snapshot.get("routing")

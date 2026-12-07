@@ -1,4 +1,4 @@
-"""What Serve holds for the model apps and the pipelines' apps, and the submits that change it."""
+"""What Serve holds for the model apps, the pipelines' apps and the MCP app, and the submits that change it."""
 
 from typing import NamedTuple
 
@@ -6,12 +6,17 @@ from ray import serve
 from ray.serve.config import AutoscalingConfig as ServeAutoscalingConfig
 from ray.serve.schema import ApplicationStatus, LoggingConfig
 
-from modelship.deploy.actor_options import build_deployment_options, build_pipeline_deployment_options
+from modelship.deploy.actor_options import (
+    build_deployment_options,
+    build_mcp_deployment_options,
+    build_pipeline_deployment_options,
+)
 from modelship.infer.infer_config import ModelshipModelConfig
+from modelship.infer.mcp_deployment import McpDeployment
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.infer.pipeline_deployment import PipelineDeployment
 from modelship.logging import get_logger
-from modelship.utils.config_schema import AutoscalingConfig, PipelineConfig, parse_gateway_app_name
+from modelship.utils.config_schema import AutoscalingConfig, McpConfig, PipelineConfig, parse_gateway_app_name
 
 logger = get_logger("startup")
 
@@ -27,13 +32,13 @@ class ServeApp(NamedTuple):
 class LiveApp(NamedTuple):
     """What Serve holds for an app's deployment."""
 
-    config: ModelshipModelConfig | PipelineConfig
+    config: ModelshipModelConfig | PipelineConfig | McpConfig
     runtime_env: dict
     version: str
 
 
 def gateway_apps(apps, gateway_name: str) -> dict[str, str]:
-    """The gateway's model apps and pipeline apps among *apps*, each mapped to its model or pipeline name."""
+    """The gateway's apps among *apps*, each mapped to its model or pipeline name, or `MCP_APP_NAME`."""
     return {
         name: parsed[1]
         for name in apps
@@ -99,26 +104,26 @@ def live_app(app_name: str) -> LiveApp | None:
     return LiveApp(replica.init_args[0], replica.ray_actor_options["runtime_env"], info.version)
 
 
-def submit_pipeline_app(
-    pipeline: PipelineConfig,
+def submit_service_app(
+    config: PipelineConfig | McpConfig,
     gateway_name: str,
     serve_logging_config: LoggingConfig,
     env: dict[str, str] | None = None,
 ) -> None:
-    """Hand one pipeline's app to Serve and return."""
-    app_name = pipeline.deployment_name(gateway_name)
-    logger.info("Deploying pipeline: %s (deployment: %s)", pipeline.name, app_name)
-    _run_pipeline(pipeline, app_name, build_pipeline_deployment_options(pipeline, env), serve_logging_config)
+    """Hand the app of a pipeline, or the MCP app, to Serve and return."""
+    app_name = config.deployment_name(gateway_name)
+    logger.info("Deploying %s (deployment: %s)", _describe(config), app_name)
+    _run_service(config, app_name, _service_options(config, env), serve_logging_config)
 
 
 def rescale_app(app_name: str, live: LiveApp, scaling: dict, serve_logging_config: LoggingConfig) -> None:
     """Re-submits the live app with *scaling* as its replica-count fields; its running replicas stay."""
-    if isinstance(live.config, PipelineConfig):
-        pipeline = live.config.model_copy(update=scaling)
-        deploy_opts = build_pipeline_deployment_options(pipeline, {})
+    if isinstance(live.config, PipelineConfig | McpConfig):
+        service = live.config.model_copy(update=scaling)
+        deploy_opts = _service_options(service, {})
         deploy_opts["ray_actor_options"]["runtime_env"] = live.runtime_env
-        logger.info("Rescaling pipeline: %s (deployment: %s)", pipeline.name, app_name)
-        _run_pipeline(pipeline, app_name, deploy_opts, serve_logging_config, live.version)
+        logger.info("Rescaling %s (deployment: %s)", _describe(service), app_name)
+        _run_service(service, app_name, deploy_opts, serve_logging_config, live.version)
         return
     config = live.config.model_copy(update=scaling)
     deploy_opts = build_deployment_options(config, {})
@@ -157,24 +162,44 @@ def _run(
     )
 
 
-def _run_pipeline(
-    pipeline: PipelineConfig,
+def _describe(config: PipelineConfig | McpConfig) -> str:
+    return "the MCP app" if isinstance(config, McpConfig) else f"pipeline: {config.name}"
+
+
+def _service_options(config: PipelineConfig | McpConfig, env: dict[str, str] | None) -> dict:
+    if isinstance(config, McpConfig):
+        return build_mcp_deployment_options(config, env)
+    return build_pipeline_deployment_options(config, env)
+
+
+def _run_service(
+    config: PipelineConfig | McpConfig,
     app_name: str,
     deploy_opts: dict,
     serve_logging_config: LoggingConfig,
     version: str | None = None,
 ) -> None:
-    deployment = PipelineDeployment.options(
-        name=app_name,
-        max_constructor_retry_count=1,
-        logging_config=serve_logging_config,
-        request_router_config=PipelineDeployment.func_or_class.routing(pipeline).config(),
-        num_replicas=pipeline.num_replicas,
-        **deploy_opts,
-    )
+    """Submits the app of a pipeline, under its sticky router, or the MCP app, under Serve's default one."""
+    if isinstance(config, McpConfig):
+        deployment = McpDeployment.options(
+            name=app_name,
+            max_constructor_retry_count=1,
+            logging_config=serve_logging_config,
+            num_replicas=config.num_replicas,
+            **deploy_opts,
+        )
+    else:
+        deployment = PipelineDeployment.options(
+            name=app_name,
+            max_constructor_retry_count=1,
+            logging_config=serve_logging_config,
+            request_router_config=PipelineDeployment.func_or_class.routing(config).config(),
+            num_replicas=config.num_replicas,
+            **deploy_opts,
+        )
     if version is not None:
         deployment._version = version
     serve.run_many(
-        [serve.RunTarget(target=deployment.bind(pipeline), name=app_name, route_prefix=None)],
+        [serve.RunTarget(target=deployment.bind(config), name=app_name, route_prefix=None)],
         wait_for_applications_running=False,
     )

@@ -13,14 +13,14 @@ from ray.serve.schema import ApplicationStatus, LoggingConfig
 
 from modelship.deploy import deploy_coordinator, strategy
 from modelship.deploy import worker as worker_module
-from modelship.deploy.ledger import DeployRequest, Version, commit_version, read_versions
+from modelship.deploy.ledger import DeployRequest, Served, Version, commit_version, read_versions
 from modelship.deploy.replica_deaths import DEATHS_PER_REPLICA
 from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot
 from modelship.deploy.strategy import ServeApp
 from modelship.infer.infer_config import ModelshipModelConfig
 from modelship.state import MemoryStoreActor
 from modelship.state.base import StateStoreUnavailableError
-from modelship.utils.config_schema import parse_pipeline
+from modelship.utils.config_schema import McpConfig, parse_pipeline
 
 # The plain class behind @ray.remote; its methods are ordinary coroutines.
 _Coord = deploy_coordinator.DeployCoordinator.__ray_metadata__.modified_class
@@ -369,9 +369,9 @@ def _hold_commits(monkeypatch) -> threading.Event:
     """Store writes by commit wait until the returned event is set."""
     release = threading.Event()
 
-    def held(store, gateway_name, models, pipelines=None):
+    def held(store, gateway_name, served):
         release.wait(2)
-        return commit_version(store, gateway_name, models, pipelines)
+        return commit_version(store, gateway_name, served)
 
     monkeypatch.setattr(deploy_coordinator, "commit_version", held)
     return release
@@ -522,8 +522,8 @@ class TestCancel:
         coord = _ledger()
         receipt = await coord.submit(_request())
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("a")])
-        await coord.commit(receipt["id"], "g", [_raw("a")])
+        await coord.switch(receipt["id"], "g", Served([_raw("a")]))
+        await coord.commit(receipt["id"], "g", Served([_raw("a")]))
         result = await coord.cancel(receipt["id"])
         assert not result["cancelled"]
         assert "already committed" in result["message"]
@@ -582,7 +582,7 @@ class TestWorkerDeath:
         coord = _ledger()
         receipt = await coord.submit(_request())
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("a")])
+        await coord.switch(receipt["id"], "g", Served([_raw("a")]))
         workers.kill(workers.created[0])
         outcome = await receipt["outcome"]
         assert outcome["state"] == "failed"
@@ -595,8 +595,8 @@ class TestWorkerDeath:
         release = _hold_commits(monkeypatch)
         receipt = await coord.submit(_request())
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("a")])
-        commit = asyncio.ensure_future(coord.commit(receipt["id"], "g", [_raw("a")]))
+        await coord.switch(receipt["id"], "g", Served([_raw("a")]))
+        commit = asyncio.ensure_future(coord.commit(receipt["id"], "g", Served([_raw("a")])))
         await _until(lambda: coord._requests[receipt["id"]].state == "committing")
         workers.kill(workers.created[0])
         await _settle()
@@ -609,8 +609,8 @@ class TestWorkerDeath:
         release = _hold_commits(monkeypatch)
         receipt = await coord.submit(_request())
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("a")])
-        commit = asyncio.ensure_future(coord.commit(receipt["id"], "g", [_raw("a")]))
+        await coord.switch(receipt["id"], "g", Served([_raw("a")]))
+        commit = asyncio.ensure_future(coord.commit(receipt["id"], "g", Served([_raw("a")])))
         await _until(lambda: coord._requests[receipt["id"]].state == "committing")
         reset = asyncio.ensure_future(coord.reset_routing("g"))
         await _settle()
@@ -623,30 +623,30 @@ class TestWorkerDeath:
         coord = _ledger()
         workers.ledger = coord
         workers.hold = asyncio.Event()
-        commit_version(coord._store, "g", [_raw("a")])
+        commit_version(coord._store, "g", Served([_raw("a")]))
         receipt = await coord.submit(_request(models=[_raw("b")]))
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("b")])
+        await coord.switch(receipt["id"], "g", Served([_raw("b")]))
         workers.kill(workers.created[0])
         await _until(lambda: workers.resets)
         with pytest.raises(ValueError, match="being rolled back"):
-            await coord.commit(receipt["id"], "g", [_raw("b")])
+            await coord.commit(receipt["id"], "g", Served([_raw("b")]))
         workers.hold.set()
         assert (await receipt["outcome"])["state"] == "failed"
         assert (await coord.routing_versions(["g"]))["g"]["apps"] == {"a": _app_name(_raw("a"))}
-        assert read_versions(coord._store, "g")[0] == Version(1, [_raw("a")])
+        assert read_versions(coord._store, "g")[0] == Version(1, Served([_raw("a")]))
 
     async def test_a_switch_that_reaches_a_rollback_after_its_reset_is_refused(self, workers):
         coord = _ledger()
         workers.ledger = coord
         workers.hold = asyncio.Event()
-        commit_version(coord._store, "g", [_raw("a")])
+        commit_version(coord._store, "g", Served([_raw("a")]))
         receipt = await coord.submit(_request(models=[_raw("b")]))
         await _settle()
         workers.kill(workers.created[0])
         await _until(lambda: workers.resets)
         with pytest.raises(ValueError, match="being rolled back"):
-            await coord.switch(receipt["id"], "g", [_raw("b")])
+            await coord.switch(receipt["id"], "g", Served([_raw("b")]))
         workers.hold.set()
         assert (await receipt["outcome"])["state"] == "failed"
         assert (await coord.routing_versions(["g"]))["g"]["apps"] == {"a": _app_name(_raw("a"))}
@@ -655,7 +655,7 @@ class TestWorkerDeath:
         coord = _ledger()
         receipt = await coord.submit(_request())
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("a")])
+        await coord.switch(receipt["id"], "g", Served([_raw("a")]))
         await coord.rolling_back(receipt["id"], "g")
         workers.kill(workers.created[0])
         assert (await receipt["outcome"])["state"] == "failed"
@@ -665,8 +665,8 @@ class TestWorkerDeath:
         coord = _ledger()
         receipt = await coord.submit(_request())
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("a")])
-        await coord.commit(receipt["id"], "g", [_raw("a")])
+        await coord.switch(receipt["id"], "g", Served([_raw("a")]))
+        await coord.commit(receipt["id"], "g", Served([_raw("a")]))
         workers.kill(workers.created[0])
         assert (await receipt["outcome"])["state"] == "succeeded"
         assert workers.rollbacks == [("g", False, 60.0)]
@@ -688,7 +688,7 @@ async def test_the_deploy_coordinator_reports_its_cluster_settings(monkeypatch):
 class TestRouting:
     async def test_a_gateway_routes_by_its_committed_version(self, workers):
         coord = _ledger()
-        commit_version(coord._store, "g", [_raw("a")])
+        commit_version(coord._store, "g", Served([_raw("a")]))
         versions = await coord.routing_versions(["g"])
         assert versions["g"]["apps"] == {"a": _app_name(_raw("a"))}
 
@@ -699,7 +699,7 @@ class TestRouting:
         coord = _ledger()
         voice = {"name": "voice", "type": "assistant", "assistant_config": {"stt": "a"}}
         chat = {"name": "chat", "type": "assistant", "assistant_config": {"llm": "a"}}
-        commit_version(coord._store, "g", [_raw("a")], [voice, chat])
+        commit_version(coord._store, "g", Served([_raw("a")], [voice, chat]))
         pipelines = (await coord.routing_versions(["g"]))["g"]["pipelines"]
         assert pipelines == {
             "voice": {"config": voice, "app": parse_pipeline(voice).deployment_name("g")},
@@ -711,20 +711,25 @@ class TestRouting:
         voice = {"name": "voice", "type": "assistant", "assistant_config": {"stt": "b"}}
         receipt = await coord.submit(_request())
         await _settle()
-        await coord.switch(receipt["id"], "g", [_raw("b")], [voice])
+        await coord.switch(receipt["id"], "g", Served([_raw("b")], [voice]))
         assert (await coord.routing_versions(["g"]))["g"]["pipelines"]["voice"]["config"] == voice
-        await coord.commit(receipt["id"], "g", [_raw("b")], [voice])
-        assert read_versions(coord._store, "g")[0] == Version(1, [_raw("b")], [voice])
+        await coord.commit(receipt["id"], "g", Served([_raw("b")], [voice]))
+        assert read_versions(coord._store, "g")[0] == Version(1, Served([_raw("b")], [voice]))
 
     async def test_a_switch_routes_by_the_proposed_models_under_a_new_seq(self, workers):
         coord = _ledger()
         before = (await coord.routing_versions(["g"]))["g"]["seq"]
         receipt = await coord.submit(_request())
         await _settle()
-        seq = await coord.switch(receipt["id"], "g", [_raw("b")])
+        seq = await coord.switch(receipt["id"], "g", Served([_raw("b")]))
         assert seq > before
         assert await coord.routing_versions(["g"]) == {
-            "g": {"seq": seq, "apps": {"b": _app_name(_raw("b"))}, "pipelines": {}}
+            "g": {
+                "seq": seq,
+                "apps": {"b": _app_name(_raw("b"))},
+                "pipelines": {},
+                "mcp": {"app": McpConfig().deployment_name("g")},
+            }
         }
         assert coord._running["g"].state == "switching"
 
@@ -732,7 +737,7 @@ class TestRouting:
         coord = _ledger()
         receipt = await coord.submit(_request())
         await _settle()
-        seq = await coord.switch(receipt["id"], "g", [_raw("b")])
+        seq = await coord.switch(receipt["id"], "g", Served([_raw("b")]))
         assert await coord.reset_routing("g") > seq
         assert (await coord.routing_versions(["g"]))["g"]["apps"] == {}
 
@@ -744,7 +749,7 @@ class TestRouting:
     async def test_only_the_running_request_can_switch(self, workers):
         coord = _ledger()
         with pytest.raises(ValueError, match="not running"):
-            await coord.switch("nope", "g", [])
+            await coord.switch("nope", "g", Served([]))
 
 
 @pytest.mark.asyncio
@@ -753,8 +758,8 @@ class TestCommit:
         coord = _ledger()
         receipt = await coord.submit(_request())
         await _settle()
-        assert await coord.commit(receipt["id"], "g", [_raw("a")]) == 1
-        assert read_versions(coord._store, "g")[0] == Version(1, [_raw("a")])
+        assert await coord.commit(receipt["id"], "g", Served([_raw("a")])) == 1
+        assert read_versions(coord._store, "g")[0] == Version(1, Served([_raw("a")]))
         assert coord._running["g"].state == "retiring"
 
     async def test_a_cancelled_request_commits_nothing(self, workers):
@@ -762,7 +767,7 @@ class TestCommit:
         receipt = await coord.submit(_request())
         await _settle()
         await coord.cancel(receipt["id"])
-        assert await coord.commit(receipt["id"], "g", [_raw("a")]) is None
+        assert await coord.commit(receipt["id"], "g", Served([_raw("a")])) is None
         assert read_versions(coord._store, "g") == (None, None)
 
 
@@ -777,7 +782,7 @@ class TestDiff:
     async def test_the_running_requests_diff_against_the_committed_version_and_serve(self, workers, held):
         coord = _ledger()
         b = _raw("b", llama_server_config={"n_ctx": 4096})
-        commit_version(coord._store, "g", [_raw("a"), b])
+        commit_version(coord._store, "g", Served([_raw("a"), b]))
         held[_app_name(_raw("a"))] = ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 1})
         held[_app_name(b)] = ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 1})
         receipt = await coord.submit(_request(models=[_raw("a"), {**b, "num_replicas": 2}, _raw("c")]))
@@ -790,7 +795,8 @@ class TestDiff:
         receipt = await coord.submit(_request(models=[_raw("c")]))
         await _settle()
         diff = await coord.diff(receipt["id"], "g")
-        assert coord._running["g"].apps == diff.touched_apps() == {_app_name(_raw("c"))}
+        mcp_app = McpConfig().deployment_name("g")
+        assert coord._running["g"].apps == diff.touched_apps() == {_app_name(_raw("c")), mcp_app}
 
     async def test_only_the_running_request_has_a_diff(self, workers, held):
         with pytest.raises(ValueError, match="not running"):
@@ -798,7 +804,7 @@ class TestDiff:
 
     async def test_a_rollback_diff_takes_the_apps_back_to_the_committed_version(self, workers, held):
         coord = _ledger()
-        commit_version(coord._store, "g", [_raw("a")])
+        commit_version(coord._store, "g", Served([_raw("a")]))
         held[_app_name(_raw("a"))] = ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 2})
         held[_app_name(_raw("b"))] = ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 1})
         diff = await coord.rollback_diff("g")

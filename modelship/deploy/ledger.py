@@ -1,4 +1,5 @@
-"""Each gateway's deploy versions: the committed models and pipelines, and the version before it, in the state store.
+"""Each gateway's deploy versions: the committed models, pipelines and `mcp:` block, and the version before it, in the
+state store.
 
 The store holds raw, user-equivalent model dicts, not dumped validated configs: validation normalizes
 ``num_gpus``/``tensor_parallel_size`` non-idempotently, so a dumped config would reload with another fingerprint.
@@ -35,33 +36,57 @@ class DeployRequest:
     env: dict[str, str]
     # raw pipeline dicts as sent; None when the request names none
     pipelines: list[dict] | None = None
+    # the raw `mcp:` block as sent; None when the request has none
+    mcp: dict | None = None
     # set by the deploy coordinator
     id: str = ""
 
 
 @dataclass(frozen=True)
-class Version:
-    number: int
+class Served:
+    """What a gateway serves, as raw dicts: its models, its pipelines and its `mcp:` block (None without one)."""
+
     models: list[dict]
     pipelines: list[dict] = field(default_factory=list)
+    mcp: dict | None = None
 
     def apps(self, gateway_name: str) -> dict[str, str]:
         """Model name -> the app it runs on."""
         configs = [ModelshipModelConfig.model_validate(raw) for raw in self.models]
         return {c.name: c.deployment_name(gateway_name) for c in configs}
 
+    def pipeline_apps(self, gateway_name: str) -> dict[str, str]:
+        """Pipeline name -> its app."""
+        configs = [parse_pipeline(raw) for raw in self.pipelines]
+        return {c.name: c.deployment_name(gateway_name) for c in configs}
 
-def pipeline_apps(pipelines: list[dict], gateway_name: str) -> dict[str, str]:
-    """Pipeline name -> its app."""
-    configs = [parse_pipeline(raw) for raw in pipelines]
-    return {c.name: c.deployment_name(gateway_name) for c in configs}
+    def mcp_app(self, gateway_name: str) -> str | None:
+        """The MCP app's name; None when the gateway has none."""
+        mcp = self.config().mcp_app()
+        return mcp.deployment_name(gateway_name) if mcp is not None else None
+
+    def config(self) -> ModelshipConfig:
+        return to_config(self.models, self.pipelines, self.mcp)
+
+    def to_store(self) -> dict:
+        return {"models": self.models, "pipelines": self.pipelines, "mcp": self.mcp}
+
+
+@dataclass(frozen=True)
+class Version:
+    number: int
+    served: Served
 
 
 def _version(data) -> Version | None:
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         return None
     pipelines = data.get("pipelines")
-    return Version(int(data.get("version", 0)), data["models"], pipelines if isinstance(pipelines, list) else [])
+    mcp = data.get("mcp")
+    served = Served(
+        data["models"], pipelines if isinstance(pipelines, list) else [], mcp if isinstance(mcp, dict) else None
+    )
+    return Version(int(data.get("version", 0)), served)
 
 
 def read_versions(store: StateStore, gateway_name: str) -> tuple[Version | None, Version | None]:
@@ -72,15 +97,13 @@ def read_versions(store: StateStore, gateway_name: str) -> tuple[Version | None,
     return committed, previous
 
 
-def commit_version(
-    store: StateStore, gateway_name: str, models: list[dict], pipelines: list[dict] | None = None
-) -> Version:
-    """Writes *models* and *pipelines* as the gateway's next version, keeping the committed one as its previous."""
+def commit_version(store: StateStore, gateway_name: str, served: Served) -> Version:
+    """Writes *served* as the gateway's next version, keeping the committed one as its previous."""
     committed, _ = read_versions(store, gateway_name)
-    version = Version(committed.number + 1 if committed else 1, models, pipelines or [])
-    value: dict = {"version": version.number, "models": models, "pipelines": version.pipelines}
+    version = Version(committed.number + 1 if committed else 1, served)
+    value: dict = {"version": version.number, **served.to_store()}
     if committed is not None:
-        value["previous"] = {"version": committed.number, "models": committed.models, "pipelines": committed.pipelines}
+        value["previous"] = {"version": committed.number, **committed.served.to_store()}
     store.set(f"{_NAMESPACE}/{gateway_name}", value)
     return version
 
@@ -145,6 +168,25 @@ def merge_pipelines(effective_raw: list[dict], input_raw: list[dict], mode: Depl
     return kept + list(input_raw)
 
 
+def merge_mcp(committed: dict | None, requested: dict | None, mode: DeployMode) -> dict | None:
+    """The `mcp:` block after a request: under additive the request's block replaces the committed one and no block
+    keeps it; under reconcile the request's block, or none, is the gateway's."""
+    if mode == "reconcile" or requested is not None:
+        return requested
+    return committed
+
+
+def merge_request(committed: Served | None, request: DeployRequest) -> Served:
+    """What the gateway serves once *request*, an additive or reconcile one, is applied over *committed*."""
+    assert request.models is not None and request.mode != "bare"
+    committed = committed or Served([])
+    return Served(
+        merge(committed.models, request.models, request.gateway, request.mode),
+        merge_pipelines(committed.pipelines, request.pipelines or [], request.mode),
+        merge_mcp(committed.mcp, request.mcp, request.mode),
+    )
+
+
 def _log_replacement(model_name: str, prior: dict, incoming: dict) -> None:
     """A name already in the committed set is replaced, not joined. Pointing it at
     different weights is worth a warning; any other config change is routine."""
@@ -160,6 +202,8 @@ def _log_replacement(model_name: str, prior: dict, incoming: dict) -> None:
     )
 
 
-def to_config(raw_models: list[dict], raw_pipelines: list[dict] | None = None) -> ModelshipConfig:
-    """Validate raw model and pipeline dicts into a ModelshipConfig for the deploy path."""
-    return validate_models(raw_models, raw_pipelines)
+def to_config(
+    raw_models: list[dict], raw_pipelines: list[dict] | None = None, raw_mcp: dict | None = None
+) -> ModelshipConfig:
+    """Validate raw model and pipeline dicts and the raw `mcp:` block into a ModelshipConfig for the deploy path."""
+    return validate_models(raw_models, raw_pipelines, raw_mcp)

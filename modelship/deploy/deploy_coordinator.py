@@ -34,7 +34,7 @@ from ray import serve
 from ray.exceptions import RayActorError
 
 from modelship.deploy.gateway_sizing import GATEWAY_SIZING_ENV_VARS, gateway_sizing
-from modelship.deploy.ledger import DeployRequest, Version, commit_version, pipeline_apps, read_versions
+from modelship.deploy.ledger import DeployRequest, Served, Version, commit_version, read_versions
 from modelship.deploy.replica_deaths import ReplicaDeaths, Stop
 from modelship.deploy.replica_listing import ServeSnapshot, read_serve_snapshot
 from modelship.logging import configure_logging, get_logger, serve_logging_config
@@ -80,12 +80,10 @@ class _Lease(NamedTuple):
 class _Routing(NamedTuple):
     # changes on every switch and switch back, and never repeats
     seq: int
-    # None: the gateway has no committed version
-    models: list[dict] | None
-    # model -> app, from models; empty without a committed version
+    # what the gateway routes by; None: the gateway has no committed version
+    served: Served | None
+    # model -> app, from served; empty without a committed version
     apps: dict[str, str]
-    # the raw pipelines the gateway routes by
-    pipelines: list[dict]
 
 
 @dataclass
@@ -119,9 +117,23 @@ def _seconds_env(name: str, default: float) -> float:
     return value
 
 
-def _routing(seq: int, models: list[dict] | None, gateway_name: str, pipelines: list[dict] | None = None) -> _Routing:
-    apps = Version(0, models).apps(gateway_name) if models is not None else {}
-    return _Routing(seq, models, apps, pipelines or [])
+def _routing(seq: int, served: Served | None, gateway_name: str) -> _Routing:
+    return _Routing(seq, served, served.apps(gateway_name) if served is not None else {})
+
+
+def _routing_version(routing: _Routing, gateway_name: str) -> dict:
+    """What the gateway coordinator routes *routing* by: its seq, model -> app table, pipelines (each its raw
+    config and app) and MCP app ({"app"}, None without one)."""
+    served = routing.served or Served([])
+    apps = served.pipeline_apps(gateway_name)
+    pipelines = {raw["name"]: {"config": raw, "app": apps[raw["name"]]} for raw in served.pipelines}
+    mcp = served.mcp_app(gateway_name)
+    return {
+        "seq": routing.seq,
+        "apps": routing.apps,
+        "pipelines": pipelines,
+        "mcp": {"app": mcp} if mcp is not None else None,
+    }
 
 
 def _outcome(entry: _Entry, state: str, reason: str) -> dict:
@@ -386,15 +398,12 @@ class DeployCoordinator:
             entry.state = "rolling_back"
             entry.apps = None
 
-    async def switch(
-        self, request_id: str, gateway_name: str, models: list[dict], pipelines: list[dict] | None = None
-    ) -> int:
-        """Routes the gateway by *models* and *pipelines* while the request confirms its replicas follow; returns
-        the routing seq."""
+    async def switch(self, request_id: str, gateway_name: str, served: Served) -> int:
+        """Routes the gateway by *served* while the request confirms its replicas follow; returns the routing seq."""
         entry = self._running_entry(request_id, gateway_name)
         entry.state = "switching"
         entry.switched = True
-        self._routing[gateway_name] = _routing(self._next_seq(), models, gateway_name, pipelines)
+        self._routing[gateway_name] = _routing(self._next_seq(), served, gateway_name)
         logger.info("Deploy %s: switching gateway %s to its new models", request_id, gateway_name)
         return self._routing[gateway_name].seq
 
@@ -422,49 +431,41 @@ class DeployCoordinator:
         except Exception:
             logger.debug("Could not read Serve's apps", exc_info=True)
             return None
-        if committed is None:
-            return build_diff(request, None, apps)
-        return build_diff(request, committed.models, apps, committed.pipelines)
+        return build_diff(request, committed.served if committed is not None else None, apps)
 
     async def reset_routing(self, gateway_name: str) -> int:
         """Routes the gateway by its committed version again; returns the routing seq."""
         async with self._version_locks[gateway_name]:
             committed = await self._committed_version(gateway_name)
-        models, pipelines = (committed.models, committed.pipelines) if committed is not None else (None, [])
+        served = committed.served if committed is not None else None
         current = self._routing.get(gateway_name)
-        if current is None or current.models != models or current.pipelines != pipelines:
-            self._routing[gateway_name] = _routing(self._next_seq(), models, gateway_name, pipelines)
+        if current is None or current.served != served:
+            self._routing[gateway_name] = _routing(self._next_seq(), served, gateway_name)
         return self._routing[gateway_name].seq
 
-    async def commit(
-        self, request_id: str, gateway_name: str, models: list[dict], pipelines: list[dict] | None = None
-    ) -> int | None:
-        """Writes *models* and *pipelines* as the gateway's next version; None, writing nothing, for a cancelled
-        request."""
+    async def commit(self, request_id: str, gateway_name: str, served: Served) -> int | None:
+        """Writes *served* as the gateway's next version; None, writing nothing, for a cancelled request."""
         entry = self._running_entry(request_id, gateway_name)
         if entry.cancelled:
             return None
         entry.state = "committing"
         async with self._version_locks[gateway_name]:
-            version = await asyncio.to_thread(commit_version, self._store, gateway_name, models, pipelines)
+            version = await asyncio.to_thread(commit_version, self._store, gateway_name, served)
         entry.state = "retiring"
         logger.info("Deploy %s committed version %d of gateway %s", request_id, version.number, gateway_name)
         return version.number
 
     async def routing_versions(self, gateway_names: list[str]) -> dict[str, dict]:
-        """Each gateway's routing seq, model -> app table and pipelines (each its raw config and app); both
-        are empty without a committed version."""
+        """Each gateway's routing version (`_routing_version`); empty tables and no MCP app without a committed
+        version."""
         self._start_recovery()
         versions = {}
         for name in gateway_names:
             if name not in self._routing:
                 committed = await self._committed_version(name)
-                models, pipelines = (committed.models, committed.pipelines) if committed is not None else (None, [])
-                self._routing.setdefault(name, _routing(self._next_seq(), models, name, pipelines))
-            routing = self._routing[name]
-            apps = pipeline_apps(routing.pipelines, name)
-            pipelines = {raw["name"]: {"config": raw, "app": apps[raw["name"]]} for raw in routing.pipelines}
-            versions[name] = {"seq": routing.seq, "apps": routing.apps, "pipelines": pipelines}
+                served = committed.served if committed is not None else None
+                self._routing.setdefault(name, _routing(self._next_seq(), served, name))
+            versions[name] = _routing_version(self._routing[name], name)
         return versions
 
     async def cluster_settings(self) -> dict:

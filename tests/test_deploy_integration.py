@@ -404,3 +404,26 @@ class TestRemoteRefusals:
         result = _deploy_remote(_GCS, empty_config, cluster_env())
         assert result.returncode == 3
         assert "not the GCS address `mship join` takes" in result.stderr
+
+
+def _mcp_apps(gateway: str = "modelship") -> dict[str, str]:
+    """The gateway's MCP apps -> their status."""
+    return {name: app["status"] for name, app in serve_apps().items() if name.startswith(f"{gateway}.mcp-m")}
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestMcpApp:
+    def test_a_generate_model_brings_it_and_its_removal_takes_it(self, model_deployer):
+        model_deployer.run(*_flags("mcp-gen"), "--reconcile", log_name="mcp-gen")
+        assert list(_mcp_apps().values()) == ["RUNNING"]
+        model_deployer.forget()
+        model_deployer.deploy()
+        assert _poll(lambda: not _mcp_apps(), deadline_s=60), "the MCP app outlived its last reason to run"
+
+    def test_a_block_alone_brings_it(self, model_deployer):
+        model_deployer.run("--mcp.num-replicas", "2", "--reconcile", log_name="mcp-block")
+        assert list(_mcp_apps().values()) == ["RUNNING"]
+        model_deployer.forget()
+        model_deployer.deploy()
+        assert _poll(lambda: not _mcp_apps(), deadline_s=60), "the MCP app outlived its last reason to run"

@@ -1,4 +1,4 @@
-"""Counts each model's and pipeline's replicas that die before running, and decides which apps to stop.
+"""Counts the replicas of each model, pipeline and MCP app that die before running, and decides which apps to stop.
 
 Used by the deploy coordinator. Serve gives up on a deployment by itself only until one of its replicas has run;
 after that it restarts a replica that dies in its constructor forever, so the deploy coordinator stops an app no
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot
 from modelship.logging import get_logger
-from modelship.utils.config_schema import parse_gateway_app_name, parse_pipeline_app_name
+from modelship.utils.config_schema import app_kind, parse_gateway_app_name
 
 logger = get_logger("replica_deaths")
 
@@ -214,10 +214,9 @@ class ReplicaDeaths:
                 logger.info("%s has reached its limit of %d replica deaths; a deploy owns it", app, deaths.limit)
                 deaths.owned_logged = True
             return None
-        parsed = parse_gateway_app_name(app)
-        assert parsed is not None
-        kind = "pipeline" if parse_pipeline_app_name(app) is not None else "model"
-        return Stop(app, parsed[0], parsed[1], kind, len(deaths.counted), deaths.limit, deaths.reason)
+        parsed, kind = parse_gateway_app_name(app), app_kind(app)
+        assert parsed is not None and kind is not None
+        return Stop(app, parsed[0], parsed[1], kind.value, len(deaths.counted), deaths.limit, deaths.reason)
 
     def _prune(self, listed_ids: set[str], apps: set[str]) -> None:
         """Drops what this snapshot no longer lists."""

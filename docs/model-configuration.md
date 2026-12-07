@@ -1,6 +1,6 @@
 # Model Configuration
 
-Reference for `models.yaml`, the file `--config` takes. Each entry under `models:` defines one deployment; an optional [`pipelines:`](#pipelines-experimental) list sits beside it, and any other top-level key is an error. Unknown keys are rejected: a typo like `n_ctxx` is a validation error, not a silently ignored setting — in the file and in the [CLI flags](#deploying-from-the-command-line-no-config-file) alike.
+Reference for `models.yaml`, the file `--config` takes. Each entry under `models:` defines one deployment; an optional [`pipelines:`](#pipelines-experimental) list and an optional [`mcp:`](#the-mcp-app-experimental) block sit beside it, and any other top-level key is an error. Unknown keys are rejected: a typo like `n_ctxx` is a validation error, not a silently ignored setting — in the file and in the [CLI flags](#deploying-from-the-command-line-no-config-file) alike.
 
 ## CLI Options
 
@@ -167,19 +167,20 @@ The actions run in a fixed order, so that what frees room runs before what needs
 1. Deployments left behind by an earlier failed deploy are deleted.
 2. Rescales that raise no replica limit. Under `blue_green`, a replaced model whose replica count drops has its old deployment scaled down here.
 3. `stop_start` only: the old deployments of replaced and removed models are deleted.
-4. New deployments come up (`add`, `replace`, `redeploy`).
-5. Rescales that raise a replica limit.
-6. [Pipelines](#pipelines-experimental): their deployments come up or rescale, after every model.
-7. The gateway switches to the new models and pipelines, and the version is committed.
-8. `blue_green` only: the old deployments of replaced and removed models and pipelines are deleted.
+4. The [MCP app](#the-mcp-app-experimental) comes up or rescales, before any model.
+5. New deployments come up (`add`, `replace`, `redeploy`).
+6. Rescales that raise a replica limit.
+7. [Pipelines](#pipelines-experimental): their deployments come up or rescale, after every model.
+8. The gateway switches to the new models and pipelines, and the version is committed.
+9. `blue_green` only: the old deployments of replaced and removed models and pipelines are deleted. A replaced MCP app's old deployment is deleted here under either strategy.
 
 The head's log lists the request's actions by step, and `--wait` prints them with the outcome:
 
 ```
 Deploy 3f2a9c1d04be's diff:
   2. rescale whisper: num_replicas: 2 -> 1
-  4. replace qwen: llama_server_config.n_ctx: 4096 -> 8192
-  6. switch the gateway and commit
+  5. replace qwen: llama_server_config.n_ctx: 4096 -> 8192
+  8. switch the gateway and commit
   keep: kokoro
   kokoro: unchanged
   qwen: up
@@ -326,6 +327,46 @@ A pipeline deploys with the models, through the same request:
 - A session on a pipeline with `stt` asks that model once, as it opens, what it can do as speech to text (whether it detects the spoken language), and keeps the answer for the session. A model that doesn't transcribe, or doesn't answer, refuses the session with an error naming it.
 - A pipeline can't take a model's name: `/v1/models` lists both, and a pipeline's card has `owned_by: "modelship-pipeline"`. A pipeline is listed once its deployment is up.
 - No model takes the `realtime` usecase: it's an assistant's.
+
+## The MCP app (experimental)
+
+> **Experimental.** The MCP app deploys, but nothing calls it yet: `/v1/responses` still runs its MCP clients in the gateway. A later release moves them into it.
+
+A gateway has one MCP app, a deployment named `<gateway>.mcp-m<fingerprint>`, while its committed version has an `mcp:` block or serves a `generate` model. The block sets the app's deployment; every key is optional, so `mcp: {}` asks for the app with its defaults, for a gateway that serves its `generate` models later, say from nodes that join after a `thin` head:
+
+```yaml
+mcp:
+  num_cpus: 0.5          # CPUs each replica reserves; default 0
+  num_replicas: 2        # default 1; no autoscaling
+  node_selector:         # Ray labels a node needs to run it; default any node
+    modelship/hostname: "head"
+```
+
+| Field | Default | Description |
+|---|---|---|
+| `num_cpus` | `0` | CPUs each replica reserves |
+| `num_replicas` | `1` | Replicas of the app. A change rescales it in place |
+| `node_selector` | — | Ray labels a node must carry to run it, as a model's `node_selector`. Unset, it runs on any node, a `thin` one included |
+
+How a deploy treats it:
+
+- `mship deploy` with an `mcp:` block replaces the committed one; without one it keeps it. `deploy --reconcile` and `mship start` replace it with the request's block, or none.
+- With no block, the gateway's first `generate` model brings the app with the defaults, and the removal of its last one takes it away.
+- A change to `num_replicas` rescales the app in place; any other change replaces it. The new app comes up before the old one goes, under `stop_start` too, and the old one is deleted once the version is committed.
+- The app comes up before the request's models, so a block whose app can't start fails the request before any model loads. A switch doesn't wait for the app's replicas.
+
+From the command line, `--mcp MAP` sets the whole block and `--mcp.<key>` flags set its keys, anywhere on the line, on `mship start` and `mship deploy` alike; they and `--config` are mutually exclusive:
+
+```bash
+mship deploy --mcp.num-replicas 2 --mcp.node-selector '{modelship/hostname: head}'
+```
+
+| Flag | Sets |
+|---|---|
+| `--mcp MAP` | the whole block, as a YAML mapping (`--mcp '{}'` for the defaults) |
+| `--mcp.num-cpus N` | `num_cpus` |
+| `--mcp.num-replicas N` | `num_replicas` |
+| `--mcp.node-selector MAP` | `node_selector` |
 
 ## Trusted Identity Header
 
