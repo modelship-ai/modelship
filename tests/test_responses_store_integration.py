@@ -325,7 +325,10 @@ def test_an_mcp_tool_list_is_fetched_once_per_conversation(head, dice):
     turns = [[item.type for item in turn.output] for turn in (first, second, third, fourth, fifth)]
     assert ["mcp_list_tools" in types for types in turns] == [True, False, False, False, True], turns
     assert ["mcp_call" in types for types in turns] == [True, True, False, True, True], turns
-    assert seen.count("server/discover") == seen.count("tools/list") == 4, seen
+    # Every response that reaches the server discovers it once; only the two that list send tools/list.
+    assert seen.count("server/discover") == 4, seen
+    assert seen.count("tools/list") == 2, seen
+    assert seen.count("tools/call") == 4, seen
 
 
 def test_an_approved_call_is_not_replayed_on_a_later_turn(head, dice):
