@@ -23,7 +23,7 @@ from modelship.infer.infer_config import ModelshipConfig, ModelshipModelConfig
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.state import state_store_env_var
 from modelship.utils import head_node_options
-from modelship.utils.config_schema import AppKind
+from modelship.utils.config_schema import AppKind, app_kind
 from modelship.utils.runtime_env import cluster_env_vars
 
 logger = get_logger("deploy")
@@ -240,8 +240,10 @@ class Run:
 
         retired = diff.retired if request.strategy == "blue_green" else []
         delete_apps([*retired, *diff.retired_after_commit], read_until_readable)
+        # counted for models only, as `deploy_models_changed_total` documents; a replaced model is an add and a remove
+        removed = sum(app_kind(app) is AppKind.model for app in diff.retired)
         rescaled = sum(action == "rescale" for action in diff.actions.values())
-        for action, count in (("add", len(diff.deploys)), ("remove", len(diff.retired)), ("rescale", rescaled)):
+        for action, count in (("add", len(diff.deploys)), ("remove", removed), ("rescale", rescaled)):
             if count:
                 self._actions[action] = count
         logger.info("Deploy %s succeeded", request.id)

@@ -377,7 +377,7 @@ class TestSucceeds:
         assert outcome["actions"] == {}
         assert cluster.serve.events == []
 
-    def test_the_outcome_counts_the_apps_added_removed_and_rescaled(self, cluster):
+    def test_the_outcome_counts_the_models_added_removed_and_rescaled(self, cluster):
         _existing(cluster, A, B, C)
         outcome = _run(cluster, [A2, C2], committed=[A, B, C], mode="reconcile")
         assert outcome["actions"] == {"add": 1, "remove": 2, "rescale": 1}
@@ -805,3 +805,13 @@ class TestMcp:
         assert outcome["state"] == "succeeded"
         assert ("delete", MCP_APP) in cluster.serve.events
         assert outcome["models"]["mcp app"] == "removed"
+
+    def test_the_outcome_counts_models_only(self, cluster):
+        _existing(cluster, A)
+        cluster.serve.apps[_pipeline_app(VOICE)] = RUNNING
+        cluster.serve.configs[_pipeline_app(VOICE)] = parse_pipeline(VOICE)
+        outcome = _run(cluster, [GEN], committed=[A], mode="reconcile", committed_pipelines=[VOICE])
+        assert outcome["state"] == "succeeded"
+        assert outcome["models"]["mcp app"] == "up"
+        assert outcome["models"]["pipeline voice"] == "removed"
+        assert outcome["actions"] == {"add": 1, "remove": 1}
