@@ -1,8 +1,10 @@
 """Listing an MCP server's tools and calling one, each over a connection of its
-own: no session outlives the request it was opened for. Failures come back as
-values, never raised, so they cross a process boundary as they are. The local
-executor (``mcp/executor.py``) uses it. This module is the only place that imports
-``mcp``.
+own: no session outlives the request it was opened for. A listing returns the
+server's :class:`Handshake`, and a call given one sends only ``tools/call``: on the
+pinned version, with no listing after it and no check against the tool's
+``outputSchema``, as OpenAI's client does. Failures come back as values, never
+raised, so they cross a process boundary as they are. The local executor
+(``mcp/executor.py``) uses it. This module is the only place that imports ``mcp``.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx2
+from mcp_types import CallToolRequest, CallToolRequestParams, CallToolResult, DiscoverResult
 
 from mcp.client.client import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -32,35 +35,63 @@ CALL_TOOL_TIMEOUT_S = 60
 _MAX_OUTPUT_BYTES = 1024 * 1024  # 1 MiB
 
 
+@dataclass(frozen=True)
+class Handshake:
+    """What a server answered when first reached: the protocol version agreed and
+    its ``server/discover`` result, which later connections adopt without a probe.
+    ``discover`` is None for a server on the older protocol, which then gets the
+    ``initialize`` handshake on every connection."""
+
+    version: str
+    discover: DiscoverResult | None
+
+    @property
+    def mode(self) -> str:
+        """The SDK ``Client`` mode that reconnects on this handshake."""
+        return "legacy" if self.discover is None else self.version
+
+
 @dataclass
 class ListOutcome:
-    """A server's tools, every page of them, or why they couldn't be listed."""
+    """A server's tools, every page of them, and its handshake; or why they
+    couldn't be listed."""
 
     tools: list[McpListToolsTool] = field(default_factory=list)
+    handshake: Handshake | None = None
     error: str | None = None
 
 
 @dataclass
 class CallOutcome:
-    """A tool call's flattened output, or why it failed."""
+    """A tool call's flattened output, or why it failed, and the handshake the
+    call made when it was given none."""
 
     output: str = ""
+    handshake: Handshake | None = None
     error: str | None = None
 
 
 @asynccontextmanager
-async def _connect(target: ClientTarget) -> AsyncIterator[Client]:
-    async with (
-        httpx2.AsyncClient(headers=target.headers, timeout=CALL_TOOL_TIMEOUT_S) as http_client,
-        Client(streamable_http_client(target.url, http_client=http_client), mode="auto") as client,
-    ):
-        yield client
+async def _connect(target: ClientTarget, handshake: Handshake | None) -> AsyncIterator[Client]:
+    """A connection to *target*: pinned to *handshake*, or probing the server when there is none."""
+    mode = "auto" if handshake is None else handshake.mode
+    prior = handshake.discover if handshake is not None else None
+    # The caller's asyncio.timeout bounds the whole connection; an httpx timeout as
+    # well would race it and turn a timeout into a bare failure.
+    async with httpx2.AsyncClient(headers=target.headers, timeout=None) as http_client:
+        transport = streamable_http_client(target.url, http_client=http_client)
+        async with Client(transport, mode=mode, prior_discover=prior, cache=None) as client:
+            yield client
+
+
+def _handshake_of(client: Client) -> Handshake:
+    return Handshake(version=client.protocol_version, discover=client.session.discover_result)
 
 
 async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
     """Every tool *target* offers, following ``nextCursor`` to the last page."""
     try:
-        async with asyncio.timeout(LIST_TOOLS_TIMEOUT_S), _connect(target) as client:
+        async with asyncio.timeout(LIST_TOOLS_TIMEOUT_S), _connect(target, None) as client:
             tools: list[McpListToolsTool] = []
             cursor: str | None = None
             while True:
@@ -68,7 +99,7 @@ async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
                 tools.extend(_listed(tool) for tool in page.tools)
                 cursor = page.next_cursor
                 if cursor is None:
-                    return ListOutcome(tools=tools)
+                    return ListOutcome(tools=tools, handshake=_handshake_of(client))
     except TimeoutError:
         return ListOutcome(error=f"server {label!r}: tools/list timed out after {LIST_TOOLS_TIMEOUT_S}s.")
     except MCPError as exc:
@@ -78,16 +109,21 @@ async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
         return ListOutcome(error=f"server {label!r}: tools/list failed.")
 
 
-async def call_tool(label: str, target: ClientTarget, name: str, arguments_json: str) -> CallOutcome:
-    """Call tool *name* on *target* with the JSON *arguments_json*."""
+async def call_tool(
+    label: str, target: ClientTarget, name: str, arguments_json: str, handshake: Handshake | None = None
+) -> CallOutcome:
+    """Call tool *name* on *target* with the JSON *arguments_json*. Without a
+    *handshake* the call's own connection probes the server first and returns it."""
     try:
         arguments = json.loads(arguments_json) if arguments_json else {}
     except json.JSONDecodeError as exc:
         return CallOutcome(error=f"tool {name!r} on server {label!r}: invalid arguments JSON: {exc}")
 
     try:
-        async with asyncio.timeout(CALL_TOOL_TIMEOUT_S), _connect(target) as client:
-            result = await client.call_tool(name, arguments)
+        async with asyncio.timeout(CALL_TOOL_TIMEOUT_S), _connect(target, handshake) as client:
+            handshake = handshake or _handshake_of(client)
+            request = CallToolRequest(params=CallToolRequestParams(name=name, arguments=arguments))
+            result = await client.session.send_request(request, CallToolResult)
     except TimeoutError:
         return CallOutcome(error=f"tool {name!r} on server {label!r} timed out after {CALL_TOOL_TIMEOUT_S}s.")
     except MCPError as exc:
@@ -98,10 +134,11 @@ async def call_tool(label: str, target: ClientTarget, name: str, arguments_json:
 
     output = _flatten_content(result.content)
     if result.is_error:
-        return CallOutcome(error=f"tool {name!r} on server {label!r} returned an error: {output}")
+        return CallOutcome(error=f"tool {name!r} on server {label!r} returned an error: {output}", handshake=handshake)
     if len(output.encode("utf-8")) > _MAX_OUTPUT_BYTES:
-        return CallOutcome(error=f"tool {name!r} on server {label!r} output exceeds {_MAX_OUTPUT_BYTES} bytes.")
-    return CallOutcome(output=output)
+        error = f"tool {name!r} on server {label!r} output exceeds {_MAX_OUTPUT_BYTES} bytes."
+        return CallOutcome(error=error, handshake=handshake)
+    return CallOutcome(output=output, handshake=handshake)
 
 
 def _listed(tool: Any) -> McpListToolsTool:
@@ -123,4 +160,12 @@ def _flatten_content(content: list) -> str:
     return "".join(parts)
 
 
-__all__ = ["CALL_TOOL_TIMEOUT_S", "LIST_TOOLS_TIMEOUT_S", "CallOutcome", "ListOutcome", "call_tool", "list_tools"]
+__all__ = [
+    "CALL_TOOL_TIMEOUT_S",
+    "LIST_TOOLS_TIMEOUT_S",
+    "CallOutcome",
+    "Handshake",
+    "ListOutcome",
+    "call_tool",
+    "list_tools",
+]
