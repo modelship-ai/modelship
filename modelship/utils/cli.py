@@ -34,6 +34,7 @@ _ARG_TO_ENV: dict[str, str] = {
     "cache_dir": "MSHIP_CACHE_DIR",
     "node_cache_dir": "MSHIP_NODE_CACHE_DIR",
     "state_store": "MSHIP_STATE_STORE",
+    "secrets_file": "MSHIP_SECRETS_FILE",
     "log_level": "MSHIP_LOG_LEVEL",
     "log_format": "MSHIP_LOG_FORMAT",
     "log_target": "MSHIP_LOG_TARGET",
@@ -351,6 +352,14 @@ def _add_head_args(parser: argparse.ArgumentParser) -> None:
             "memory:// | redis://host:port/db (rediss:// for TLS). No password in the URI — set "
             "MSHIP_REDIS_PASSWORD on every node instead. memory:// is cluster-scoped but dies with "
             "the cluster; redis:// survives it."
+        ),
+    )
+    parser.add_argument(
+        "--secrets-file",
+        help=(
+            "YAML file of name: value secrets that configs refer to as {secret: name}, read on the head by the deploy "
+            "coordinator and read again when it changes; mship never creates it, and a missing file holds no "
+            "secrets (env: MSHIP_SECRETS_FILE, default: $MSHIP_HOME/secrets.yaml)"
         ),
     )
     parser.add_argument(

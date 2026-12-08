@@ -54,31 +54,45 @@ class Handshake:
 @dataclass
 class ListOutcome:
     """A server's tools, every page of them, and its handshake; or why they
-    couldn't be listed."""
+    couldn't be listed, and whether the server refused the credentials."""
 
     tools: list[McpListToolsTool] = field(default_factory=list)
     handshake: Handshake | None = None
     error: str | None = None
+    unauthorized: bool = False
 
 
 @dataclass
 class CallOutcome:
-    """A tool call's flattened output, or why it failed, and the handshake the
-    call made when it was given none."""
+    """A tool call's flattened output, or why it failed, whether the server
+    refused the credentials, and the handshake the call made when it was given none."""
 
     output: str = ""
     handshake: Handshake | None = None
     error: str | None = None
+    unauthorized: bool = False
+
+
+class _Refusals:
+    """Records an HTTP 401 or 403 from a connection's server, which the SDK turns into a generic error."""
+
+    def __init__(self) -> None:
+        self.status: int | None = None
+
+    async def __call__(self, response: httpx2.Response) -> None:
+        if response.status_code in (401, 403):
+            self.status = response.status_code
 
 
 @asynccontextmanager
-async def _connect(target: ClientTarget, handshake: Handshake | None) -> AsyncIterator[Client]:
+async def _connect(target: ClientTarget, handshake: Handshake | None, refusals: _Refusals) -> AsyncIterator[Client]:
     """A connection to *target*: pinned to *handshake*, or probing the server when there is none."""
     mode = "auto" if handshake is None else handshake.mode
     prior = handshake.discover if handshake is not None else None
     # The caller's asyncio.timeout bounds the whole connection; an httpx timeout as
     # well would race it and turn a timeout into a bare failure.
-    async with httpx2.AsyncClient(headers=target.headers, timeout=None) as http_client:
+    hooks = {"response": [refusals]}
+    async with httpx2.AsyncClient(headers=target.headers, timeout=None, event_hooks=hooks) as http_client:
         transport = streamable_http_client(target.url, http_client=http_client)
         async with Client(transport, mode=mode, prior_discover=prior, cache=None) as client:
             yield client
@@ -90,8 +104,9 @@ def _handshake_of(client: Client) -> Handshake:
 
 async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
     """Every tool *target* offers, following ``nextCursor`` to the last page."""
+    refusals = _Refusals()
     try:
-        async with asyncio.timeout(LIST_TOOLS_TIMEOUT_S), _connect(target, None) as client:
+        async with asyncio.timeout(LIST_TOOLS_TIMEOUT_S), _connect(target, None, refusals) as client:
             tools: list[McpListToolsTool] = []
             cursor: str | None = None
             while True:
@@ -102,10 +117,13 @@ async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
                     return ListOutcome(tools=tools, handshake=_handshake_of(client))
     except TimeoutError:
         return ListOutcome(error=f"server {label!r}: tools/list timed out after {LIST_TOOLS_TIMEOUT_S}s.")
-    except MCPError as exc:
-        return ListOutcome(error=f"server {label!r}: tools/list failed: {exc.message}")
     except Exception as exc:
         _raise_if_cancelled()
+        if refusals.status is not None:
+            error = f"server {label!r}: tools/list refused: HTTP {refusals.status}."
+            return ListOutcome(error=error, unauthorized=True)
+        if isinstance(exc, MCPError):
+            return ListOutcome(error=f"server {label!r}: tools/list failed: {exc.message}")
         logger.warning("server %r: tools/list failed: %r", label, exc)
         return ListOutcome(error=f"server {label!r}: tools/list failed.")
 
@@ -120,17 +138,21 @@ async def call_tool(
     except json.JSONDecodeError as exc:
         return CallOutcome(error=f"tool {name!r} on server {label!r}: invalid arguments JSON: {exc}")
 
+    refusals = _Refusals()
     try:
-        async with asyncio.timeout(CALL_TOOL_TIMEOUT_S), _connect(target, handshake) as client:
+        async with asyncio.timeout(CALL_TOOL_TIMEOUT_S), _connect(target, handshake, refusals) as client:
             handshake = handshake or _handshake_of(client)
             request = CallToolRequest(params=CallToolRequestParams(name=name, arguments=arguments))
             result = await client.session.send_request(request, CallToolResult)
     except TimeoutError:
         return CallOutcome(error=f"tool {name!r} on server {label!r} timed out after {CALL_TOOL_TIMEOUT_S}s.")
-    except MCPError as exc:
-        return CallOutcome(error=f"tool {name!r} on server {label!r} failed: {exc.message}")
     except Exception as exc:
         _raise_if_cancelled()
+        if refusals.status is not None:
+            error = f"tool {name!r} on server {label!r} refused: HTTP {refusals.status}."
+            return CallOutcome(error=error, unauthorized=True)
+        if isinstance(exc, MCPError):
+            return CallOutcome(error=f"tool {name!r} on server {label!r} failed: {exc.message}")
         logger.warning("tool %r on server %r failed: %r", name, label, exc)
         return CallOutcome(error=f"tool {name!r} on server {label!r} failed.")
 

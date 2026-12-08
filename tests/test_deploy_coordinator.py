@@ -728,7 +728,7 @@ class TestRouting:
                 "seq": seq,
                 "apps": {"b": _app_name(_raw("b"))},
                 "pipelines": {},
-                "mcp": {"app": McpConfig().deployment_name("g")},
+                "mcp": {"app": McpConfig().deployment_name("g"), "servers": {}},
             }
         }
         assert coord._running["g"].state == "switching"
@@ -957,3 +957,62 @@ class TestFindCoordinator:
     def test_the_named_actor(self, monkeypatch):
         monkeypatch.setattr(deploy_coordinator.ray, "get_actor", lambda name, namespace: (name, namespace))
         assert deploy_coordinator.find_coordinator() == ("modelship-deploy-coordinator", "modelship")
+
+
+class _FakeCoordinatorHandle:
+    def __init__(self, path):
+        self.path = path
+        self.secrets_file = SimpleNamespace(remote=lambda: self.path)
+
+
+class TestGetOrCreateCoordinator:
+    """A coordinator kept from an earlier head reads the secrets file its runtime_env named when it was created."""
+
+    @pytest.fixture
+    def cluster(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("MSHIP_SECRETS_FILE", str(tmp_path / "now.yaml"))
+        state = SimpleNamespace(created=[], killed=[], live=None)
+
+        def actor(path):
+            if state.live is None:
+                state.live = _FakeCoordinatorHandle(path)
+                state.created.append(path)
+            return state.live
+
+        def kill(handle):
+            state.killed.append(handle.path)
+            state.live = None
+
+        monkeypatch.setattr(deploy_coordinator, "_coordinator_actor", actor)
+        monkeypatch.setattr(deploy_coordinator.ray, "get", lambda path: path)
+        monkeypatch.setattr(deploy_coordinator.ray, "kill", kill)
+        monkeypatch.setattr(deploy_coordinator, "find_coordinator", lambda: state.live)
+        return state
+
+    def test_a_new_coordinator_reads_the_starts_file(self, cluster, tmp_path):
+        handle = deploy_coordinator.get_or_create_coordinator()
+        assert handle.path == str(tmp_path / "now.yaml")
+        assert cluster.killed == []
+
+    def test_a_kept_one_reading_that_file_is_kept(self, cluster, tmp_path):
+        kept = cluster.live = _FakeCoordinatorHandle(str(tmp_path / "now.yaml"))
+        assert deploy_coordinator.get_or_create_coordinator() is kept
+        assert cluster.created == []
+
+    def test_a_kept_one_reading_another_file_is_replaced(self, cluster, tmp_path):
+        cluster.live = _FakeCoordinatorHandle(str(tmp_path / "before.yaml"))
+        handle = deploy_coordinator.get_or_create_coordinator()
+        assert cluster.killed == [str(tmp_path / "before.yaml")]
+        assert handle.path == str(tmp_path / "now.yaml")
+
+
+class TestRoutingVersionMcpServers:
+    def test_it_carries_each_models_configured_servers(self):
+        selecting = {"name": "a", "model": "org/a", "usecase": "generate", "loader": "llama_server"}
+        served = Served([{**selecting, "mcp_servers": ["home", "docs"]}, {**selecting, "name": "b"}])
+        version = deploy_coordinator._routing_version(deploy_coordinator._routing(1, served, "g"), "g")
+        assert version["mcp"] == {"app": McpConfig().deployment_name("g"), "servers": {"a": ["home", "docs"]}}
+
+    def test_none_without_a_committed_version(self):
+        version = deploy_coordinator._routing_version(deploy_coordinator._routing(1, None, "g"), "g")
+        assert version["mcp"]["servers"] == {}

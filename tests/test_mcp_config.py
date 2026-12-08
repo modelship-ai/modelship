@@ -67,9 +67,10 @@ class TestSchema:
             McpConfig.model_validate(block)
 
     def test_user_config_carries_the_settings_that_need_no_restart(self):
-        assert McpConfig().user_config() == {"allowed_hosts": []}
+        assert McpConfig().user_config() == {"allowed_hosts": [], "servers": []}
         assert McpConfig(allowed_hosts=["B.lan", "a.lan"], max_ongoing_requests=5).user_config() == {
-            "allowed_hosts": ["a.lan", "b.lan"]
+            "allowed_hosts": ["a.lan", "b.lan"],
+            "servers": [],
         }
 
     def test_node_selector_order_leaves_the_block_alone(self):
@@ -218,5 +219,5 @@ class TestActorOptions:
 
     def test_its_settings_go_in_user_config_and_a_response_outlives_a_stop(self):
         opts = build_mcp_deployment_options(McpConfig(allowed_hosts=["ha.lan"]), {})
-        assert opts["user_config"] == {"allowed_hosts": ["ha.lan"]}
+        assert opts["user_config"] == {"allowed_hosts": ["ha.lan"], "servers": []}
         assert opts["graceful_shutdown_timeout_s"] == MCP_GRACEFUL_SHUTDOWN_S == 600

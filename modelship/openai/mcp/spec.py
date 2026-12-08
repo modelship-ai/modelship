@@ -5,6 +5,7 @@ refusing a malformed one with a 400, and checking the tool names they expose.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any
 
@@ -88,21 +89,48 @@ def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer]
     return servers, other
 
 
-def check_collisions(
+@dataclass(frozen=True)
+class Collision:
+    """Two tools of one name, which the model's flat tool namespace can't tell apart. ``operator`` is set when both
+    come from configured servers, which only the operator can fix."""
+
+    message: str
+    operator: bool = False
+
+
+def find_collision(
     servers: list[McpServer], discovered: dict[str, list[McpListToolsTool]], client_tools: list[dict[str, Any]]
-) -> None:
-    """A tool name reachable from two servers, or clashing with a client ``function``
-    tool name, can't be disambiguated in the model's flat tool namespace."""
-    client_names = {t.get("name") for t in client_tools if t.get("type") == "function" and t.get("name")}
-    seen: dict[str, str] = {}
+) -> Collision | None:
+    """The first tool name reachable from two servers, or from a server and a client ``function`` tool. A client
+    tool never shadows a configured one: the clash names both."""
+    owners: dict[str, McpServer | None] = {
+        t["name"]: None for t in client_tools if t.get("type") == "function" and isinstance(t.get("name"), str)
+    }
     for server in servers:
         for tool in discovered.get(server.label, []):
-            if tool.name in client_names:
-                raise _mcp_error(f"tool name {tool.name!r} from server {server.label!r} collides with a client tool.")
-            owner = seen.get(tool.name)
-            if owner is not None and owner != server.label:
-                raise _mcp_error(f"tool name {tool.name!r} is exposed by both {owner!r} and {server.label!r}.")
-            seen[tool.name] = server.label
+            if tool.name not in owners:
+                owners[tool.name] = server
+                continue
+            owner = owners[tool.name]
+            if owner is not None and owner.label == server.label:
+                continue
+            return _collision(tool.name, owner, server)
+    return None
 
 
-__all__ = ["check_collisions", "split_mcp_tools"]
+def _collision(name: str, first: McpServer | None, second: McpServer) -> Collision:
+    if first is not None and first.configured is not None and second.configured is not None:
+        message = (
+            f"tool name {name!r} is offered by both configured servers {first.label!r} and {second.label!r}; "
+            "decline it on one of them with declined_tools."
+        )
+        return Collision(message, operator=True)
+    if second.configured is None:
+        if first is None:
+            return Collision(f"tool name {name!r} from server {second.label!r} collides with a client tool.")
+        return Collision(f"tool name {name!r} is exposed by both {first.label!r} and {second.label!r}.")
+    other = "a client function tool" if first is None else f"client server {first.label!r}"
+    return Collision(f"tool name {name!r} of configured server {second.label!r} collides with {other} of that name.")
+
+
+__all__ = ["Collision", "find_collision", "split_mcp_tools"]

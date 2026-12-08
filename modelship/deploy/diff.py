@@ -7,9 +7,10 @@ from typing import NamedTuple
 from ray.serve.schema import ApplicationStatus
 
 from modelship.deploy.ledger import DeployRequest, Served, merge_request, to_config
+from modelship.deploy.secrets import SecretsFile
 from modelship.deploy.strategy import ServeApp, gateway_apps, serve_scaling
 from modelship.infer.infer_config import ModelshipModelConfig
-from modelship.utils.config_schema import AppKind, McpConfig, PipelineConfig, mcp_app_name
+from modelship.utils.config_schema import AppKind, McpConfig, ModelshipConfig, PipelineConfig, mcp_app_name
 
 # Serve has stopped starting replicas for these; submitting again replaces the app.
 _NOT_LIVE = (ApplicationStatus.DEPLOY_FAILED, ApplicationStatus.DELETING)
@@ -68,6 +69,8 @@ class Diff:
     commits: bool = False
     # (step, text) per action; step 0 for what stays as it is
     steps: list[tuple[int, str]] = field(default_factory=list)
+    # why the request can't be applied as it is; such a diff has no steps
+    refusal: str | None = None
 
     def touched_apps(self) -> frozenset[str]:
         """The apps this diff's steps delete, submit or rescale; the deploy coordinator leaves them to the request."""
@@ -91,8 +94,11 @@ class Diff:
         return [f"{step}. {text}" if step else text for step, text in ordered]
 
 
-def build_diff(request: DeployRequest, committed: Served | None, apps: dict[str, ServeApp]) -> Diff:
-    """The diff of *request* against the gateway's *committed* version and Serve's *apps*."""
+def build_diff(
+    request: DeployRequest, committed: Served | None, apps: dict[str, ServeApp], secrets: SecretsFile | None = None
+) -> Diff:
+    """The diff of *request* against the gateway's *committed* version and Serve's *apps*. A request whose merged
+    config selects an MCP server the `mcp:` block lacks, or names a secret *secrets* lacks, is refused."""
     gateway = request.gateway
     committed_config = (committed or Served([])).config()
     current = {c.name: c for c in committed_config.models}
@@ -107,14 +113,16 @@ def build_diff(request: DeployRequest, committed: Served | None, apps: dict[str,
 
     wanted = list(current.values())
     wanted_pipelines = list(current_pipelines.values())
-    wanted_mcp = committed_config.mcp
+    wanted_mcp = committed_config.mcp_app()
     if request.mode != "bare" and request.models is not None:
         wanted = list(to_config(request.models).models)
         wanted_pipelines = list(to_config([], request.pipelines or []).pipelines)
         proposed = merge_request(committed, request)
         # a pipeline may not take a model's name, across the merged sets too
         proposed_config = proposed.config()
-        wanted_mcp = proposed_config.mcp
+        if (refusal := _refusal(proposed_config, secrets)) is not None:
+            return Diff(gateway, served=committed, refusal=refusal)
+        wanted_mcp = proposed_config.mcp_app()
         diff.commits = committed is None or _changes(committed, proposed, gateway)
         if diff.commits:
             diff.served = proposed
@@ -155,13 +163,26 @@ def build_diff(request: DeployRequest, committed: Served | None, apps: dict[str,
     return diff
 
 
+def _refusal(config: ModelshipConfig, secrets: SecretsFile | None) -> str | None:
+    """Why *config*, a request merged with the committed version, can't be deployed: a model selects an MCP server
+    the `mcp:` block lacks, or a server's authorization names a secret the secrets file lacks. Names only."""
+    if unknown := config.unknown_mcp_servers():
+        model, server = unknown[0]
+        return f"model {model!r} selects mcp server {server!r}, which mcp.servers doesn't configure"
+    known = secrets.names() if secrets is not None else set()
+    if missing := sorted(config.mcp.secret_names() - known):
+        where = secrets.location() if secrets is not None else "no secrets file"
+        return f"unknown secret {missing[0]!r} (secrets file: {where})"
+    return None
+
+
 def _changes(committed: Served, proposed: Served, gateway: str) -> bool:
     """Whether *proposed* serves anything other than *committed*: a model's app or replica counts, a pipeline,
-    or the `mcp:` block."""
+    the `mcp:` block or a model's MCP server selection."""
     return (
         _deployed(proposed.models, gateway) != _deployed(committed.models, gateway)
         or _pipelines(proposed.pipelines) != _pipelines(committed.pipelines)
-        or _mcp(proposed.mcp) != _mcp(committed.mcp)
+        or _mcp_app(proposed) != _mcp_app(committed)
     )
 
 
@@ -285,9 +306,9 @@ def _pipelines(pipelines: list[dict]) -> dict[str, dict]:
     return {c.name: c.model_dump(mode="json") for c in configs}
 
 
-def _mcp(block: dict) -> dict:
-    """The validated `mcp:` block, so a block that spells out a default equals one that leaves it out."""
-    return to_config([], [], block).mcp.model_dump(mode="json")
+def _mcp_app(served: Served) -> dict:
+    """The MCP app's validated config, so a block that spells out a default equals one that leaves it out."""
+    return served.config().mcp_app().model_dump(mode="json")
 
 
 def _limits(scaling: dict) -> tuple[int, int]:

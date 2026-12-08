@@ -37,6 +37,7 @@ from modelship.deploy.gateway_sizing import GATEWAY_SIZING_ENV_VARS, gateway_siz
 from modelship.deploy.ledger import DeployRequest, Served, Version, commit_version, read_versions
 from modelship.deploy.replica_deaths import ReplicaDeaths, Stop
 from modelship.deploy.replica_listing import ServeSnapshot, read_serve_snapshot
+from modelship.deploy.secrets import SECRETS_FILE_ENV, SecretsFile, secrets_path
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.metrics import (
     BACKEND_DEATHS_TOTAL,
@@ -54,6 +55,8 @@ if TYPE_CHECKING:
     from modelship.deploy.diff import Diff
 
 logger = get_logger("deploy_coordinator")
+
+_NAME_RELEASE_TIMEOUT_S = 30
 
 COORDINATOR_ACTOR_NAME = "modelship-deploy-coordinator"
 COORDINATOR_NAMESPACE = "modelship"
@@ -123,15 +126,17 @@ def _routing(seq: int, served: Served | None, gateway_name: str) -> _Routing:
 
 def _routing_version(routing: _Routing, gateway_name: str) -> dict:
     """What the gateway coordinator routes *routing* by: its seq, model -> app table, pipelines (each its raw
-    config and app) and MCP app ({"app"}), which every gateway has."""
+    config and app) and MCP app ({"app", "servers": model -> the configured MCP servers it selects}), which every
+    gateway has."""
     served = routing.served or Served([])
     apps = served.pipeline_apps(gateway_name)
     pipelines = {raw["name"]: {"config": raw, "app": apps[raw["name"]]} for raw in served.pipelines}
+    servers = {raw["name"]: list(raw["mcp_servers"]) for raw in served.models if raw.get("mcp_servers")}
     return {
         "seq": routing.seq,
         "apps": routing.apps,
         "pipelines": pipelines,
-        "mcp": {"app": mcp_app_name(gateway_name)},
+        "mcp": {"app": mcp_app_name(gateway_name), "servers": servers},
     }
 
 
@@ -172,6 +177,8 @@ class DeployCoordinator:
         # nothing else configures logging in this process
         configure_logging()
         self._store = get_state_store()
+        # read only here: replicas ask for one value at a time (`secret`), and a deploy is checked against its names
+        self._secrets = SecretsFile(secrets_path())
         self._fatal_errors: dict[str, str] = {}
         self._deaths = ReplicaDeaths()
         # per gateway: the deletes of the apps this coordinator stopped, each task named for its app
@@ -430,7 +437,16 @@ class DeployCoordinator:
         except Exception:
             logger.debug("Could not read Serve's apps", exc_info=True)
             return None
-        return build_diff(request, committed.served if committed is not None else None, apps)
+        return build_diff(request, committed.served if committed is not None else None, apps, self._secrets)
+
+    async def secret(self, name: str) -> str | None:
+        """The secrets file's value for *name*, as it reads now; None when it has none. Only the MCP app's replicas
+        ask, for the secrets their configured servers name."""
+        return self._secrets.value(name)
+
+    async def secrets_file(self) -> str:
+        """The path of the secrets file this coordinator reads; `get_or_create_coordinator` compares it."""
+        return self._secrets.path
 
     async def reset_routing(self, gateway_name: str) -> int:
         """Routes the gateway by its committed version again; returns the routing seq."""
@@ -653,7 +669,24 @@ def find_coordinator() -> Any:
 
 
 def get_or_create_coordinator():
-    """Return the cluster-wide deploy coordinator handle, creating it on the head node if absent."""
+    """Return the cluster-wide deploy coordinator handle, creating it on the head node if absent. One kept from an
+    earlier head (a Redis-backed GCS) that reads another secrets file is replaced, since its path came from the
+    runtime_env it was created with, which a restart keeps."""
+    # resolved here, where `mship start --secrets-file` and MSHIP_HOME apply
+    path = secrets_path()
+    handle = _coordinator_actor(path)
+    kept = ray.get(handle.secrets_file.remote())
+    if kept == path:
+        return handle
+    logger.info(
+        "Replacing the deploy coordinator kept from the last head: it reads secrets file %s, not %s", kept, path
+    )
+    _kill(handle)
+    _wait_until_gone()
+    return _coordinator_actor(path)
+
+
+def _coordinator_actor(secrets_file: str):
     return DeployCoordinator.options(
         name=COORDINATOR_ACTOR_NAME,
         namespace=COORDINATOR_NAMESPACE,
@@ -665,6 +698,16 @@ def get_or_create_coordinator():
             "env_vars": build_env_vars(DEPLOY_COORDINATOR_ENV_VARS + GATEWAY_SIZING_ENV_VARS)
             | cluster_env_vars()
             | state_store_env_var()
+            | {SECRETS_FILE_ENV: secrets_file}
         },
         **head_node_options(),
     ).remote()
+
+
+def _wait_until_gone() -> None:
+    """Wait for a killed coordinator's name to be released, so the next create makes a new actor."""
+    deadline = time.monotonic() + _NAME_RELEASE_TIMEOUT_S
+    while find_coordinator() is not None:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"The killed deploy coordinator still holds its name after {_NAME_RELEASE_TIMEOUT_S} s")
+        time.sleep(0.1)

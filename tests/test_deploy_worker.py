@@ -23,7 +23,7 @@ from modelship.deploy.ledger import DeployRequest, Served, to_config
 from modelship.deploy.strategy import LiveApp, ServeApp, rescale_app, serve_apps, serve_scaling, submit_app
 from modelship.deploy.worker import DeployLedger, Run, roll_back
 from modelship.infer.infer_config import ModelshipModelConfig
-from modelship.utils.config_schema import McpConfig, PipelineConfig, mcp_app_name, parse_pipeline
+from modelship.utils.config_schema import McpAppConfig, McpConfig, PipelineConfig, mcp_app_name, parse_pipeline
 from modelship.utils.sources import LocalSource
 
 
@@ -73,7 +73,7 @@ class _Serve:
         self.unreadable = 0
         self.events: list[tuple[str, str]] = []
         self.logging_configs: list = []
-        self.configs: dict[str, ModelshipModelConfig | PipelineConfig | McpConfig] = {MCP_APP: McpConfig()}
+        self.configs: dict[str, ModelshipModelConfig | PipelineConfig | McpConfig] = {MCP_APP: McpAppConfig()}
 
     def status(self):
         if self.unreadable:
@@ -652,7 +652,8 @@ class TestServeApps:
         )
         running = McpConfig(num_replicas=1, node_selector={"rack": "r1"})
         monkeypatch.setattr(strategy, "live_app", lambda name: LiveApp(running, {}, "v1") if name == MCP_APP else None)
-        assert serve_apps() == {MCP_APP: ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 1}, running)}
+        held = McpAppConfig(**running.model_dump())
+        assert serve_apps() == {MCP_APP: ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 1}, held)}
 
     def test_a_configs_replica_fields_as_serve_holds_them(self):
         autoscaled = {**C, "autoscaling_config": {"min_replicas": 1, "max_replicas": 2}}
@@ -695,7 +696,7 @@ class TestSubmitApp:
         config = targets[0].target._bound_deployment._deployment_config
         assert (config.autoscaling_config.min_replicas, config.autoscaling_config.max_replicas) == (0, 4)
         assert config.max_ongoing_requests == 50
-        assert config.user_config == {"allowed_hosts": ["ha.lan"]}
+        assert config.user_config == {"allowed_hosts": ["ha.lan"], "servers": []}
         assert config.graceful_shutdown_timeout_s == 600
         assert targets[0].name == MCP_APP
 
@@ -732,7 +733,7 @@ class TestSubmitApp:
         strategy.update_mcp_app(MCP_APP, live, McpConfig(allowed_hosts=["ha.lan"]), LoggingConfig())
         deployment = targets[0].target._bound_deployment
         assert deployment._version == "v7"
-        assert deployment._deployment_config.user_config == {"allowed_hosts": ["ha.lan"]}
+        assert deployment._deployment_config.user_config == {"allowed_hosts": ["ha.lan"], "servers": []}
         assert deployment._replica_config.ray_actor_options["runtime_env"] == {"env_vars": {"K": "v"}}
 
     def test_leaves_the_version_to_serve(self, monkeypatch):
@@ -866,7 +867,7 @@ class TestMcp:
         assert outcome["state"] == "succeeded"
         assert cluster.serve.events == [("update", MCP_APP), ("switch", "1"), ("commit", "1")]
         assert outcome["models"] == {"mcp app": "updated"}
-        assert cluster.serve.configs[MCP_APP] == McpConfig(**RACK)
+        assert cluster.serve.configs[MCP_APP] == McpAppConfig(**RACK)
         assert cluster.ledger.committed_mcp == RACK
 
     def test_a_rollback_puts_the_committed_block_back(self, cluster):
@@ -876,7 +877,7 @@ class TestMcp:
         assert outcome["state"] == "failed"
         assert outcome["models"]["mcp app"] == "rolled back"
         assert cluster.serve.events.count(("update", MCP_APP)) == 2
-        assert cluster.serve.configs[MCP_APP] == McpConfig()
+        assert cluster.serve.configs[MCP_APP] == McpAppConfig()
 
     def test_a_replica_change_updates_it_too(self, cluster):
         _existing(cluster, A)

@@ -5,7 +5,7 @@ from modelship.deploy.diff import Rescale, build_diff
 from modelship.deploy.ledger import DeployRequest, Served
 from modelship.deploy.strategy import ServeApp, serve_scaling
 from modelship.infer.infer_config import ModelshipModelConfig
-from modelship.utils.config_schema import AppKind, McpConfig, PipelineConfig, mcp_app_name, parse_pipeline
+from modelship.utils.config_schema import AppKind, McpAppConfig, PipelineConfig, mcp_app_name, parse_pipeline
 
 
 def _raw(name: str, **overrides) -> dict:
@@ -24,9 +24,9 @@ def _held(*raws: dict, status: ApplicationStatus = ApplicationStatus.RUNNING, ga
     return {_app_name(raw, gateway): ServeApp(status, serve_scaling(_config(raw))) for raw in raws}
 
 
-def _held_mcp(config: McpConfig | None = None, status=ApplicationStatus.RUNNING) -> dict:
+def _held_mcp(config: McpAppConfig | None = None, status=ApplicationStatus.RUNNING) -> dict:
     """The gateway's MCP app as Serve holds it, running *config* (the defaults when None)."""
-    config = config or McpConfig()
+    config = config or McpAppConfig()
     return {mcp_app_name("gw"): ServeApp(status, serve_scaling(config), config)}
 
 
@@ -339,7 +339,7 @@ class TestMcpApp:
     def test_a_gateways_first_request_adds_it_after_the_models(self):
         diff = _mdiff([A])
         assert diff.mcp_steps.actions == {"mcp": "add"}
-        assert diff.mcp_steps.deploys == [McpConfig()]
+        assert diff.mcp_steps.deploys == [McpAppConfig()]
         assert diff.lines() == ["4. add a", "6. add mcp app", "7. switch the gateway and commit"]
 
     def test_a_request_with_no_models_adds_it_too(self):
@@ -355,7 +355,7 @@ class TestMcpApp:
     def test_a_failed_app_is_redeployed(self):
         diff = _mdiff([A], committed=[A], apps=_held(A) | _held_mcp(status=ApplicationStatus.DEPLOY_FAILED))
         assert diff.mcp_steps.actions == {"mcp": "redeploy"}
-        assert diff.mcp_steps.deploys == [McpConfig()]
+        assert diff.mcp_steps.deploys == [McpAppConfig()]
 
     @pytest.mark.parametrize(
         ("block", "change"),
@@ -373,16 +373,16 @@ class TestMcpApp:
     def test_any_change_updates_it_in_place(self, block, change):
         diff = _mdiff([], block, [A], apps=_held(A) | _held_mcp())
         assert diff.mcp_steps.actions == {"mcp": "update"}
-        assert (diff.mcp_steps.deploys, diff.mcp_steps.updates) == ([], [McpConfig.model_validate(block)])
+        assert (diff.mcp_steps.deploys, diff.mcp_steps.updates) == ([], [McpAppConfig.model_validate(block)])
         assert diff.retired == []
         assert diff.commits
         assert diff.served.mcp == block
         assert f"6. update mcp app: {change}" in diff.lines()
 
     def test_serves_replica_fields_drifting_from_the_block_update_it(self):
-        apps = _held(A) | {MCP_APP: ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 2}, McpConfig())}
+        apps = _held(A) | {MCP_APP: ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 2}, McpAppConfig())}
         diff = _mdiff([A], committed=[A], apps=apps)
-        assert diff.mcp_steps.updates == [McpConfig()]
+        assert diff.mcp_steps.updates == [McpAppConfig()]
         assert "6. update mcp app: num_replicas 2 -> autoscaling_config 0..4" in diff.lines()
 
     def test_an_unchanged_app_is_kept_and_commits_nothing(self):
@@ -398,14 +398,14 @@ class TestMcpApp:
         assert not diff.commits
 
     def test_an_additive_request_without_a_block_keeps_the_committed_one(self):
-        diff = _mdiff([B], committed=[A], committed_mcp=RACK, apps=_held(A) | _held_mcp(McpConfig(**RACK)))
+        diff = _mdiff([B], committed=[A], committed_mcp=RACK, apps=_held(A) | _held_mcp(McpAppConfig(**RACK)))
         assert diff.mcp_steps.actions == {"mcp": "keep"}
         assert diff.served.mcp == RACK
 
     def test_a_reconcile_without_a_block_goes_back_to_the_defaults(self):
-        apps = _held(A) | _held_mcp(McpConfig(**RACK))
+        apps = _held(A) | _held_mcp(McpAppConfig(**RACK))
         diff = _mdiff([A], committed=[A], committed_mcp=RACK, apps=apps, mode="reconcile")
-        assert diff.mcp_steps.updates == [McpConfig()]
+        assert diff.mcp_steps.updates == [McpAppConfig()]
         assert diff.served.mcp == {}
 
     def test_it_is_never_removed_or_a_leftover(self):
@@ -414,23 +414,86 @@ class TestMcpApp:
         assert MCP_APP not in (*diff.retired, *diff.leftovers)
 
     def test_a_config_serve_cannot_tell_is_updated(self):
-        apps = _held(A) | {MCP_APP: ServeApp(ApplicationStatus.RUNNING, serve_scaling(McpConfig()))}
+        apps = _held(A) | {MCP_APP: ServeApp(ApplicationStatus.RUNNING, serve_scaling(McpAppConfig()))}
         diff = _mdiff([A], committed=[A], apps=apps)
-        assert diff.mcp_steps.updates == [McpConfig()]
+        assert diff.mcp_steps.updates == [McpAppConfig()]
         assert "6. update mcp app: block unknown" in diff.lines()
 
 
 class TestMcpRollback:
-    def _rollback(self, committed_mcp: dict, live: McpConfig):
+    def _rollback(self, committed_mcp: dict, live: McpAppConfig):
         request = DeployRequest("gw", "bare", "blue_green", None, {})
         return build_diff(request, Served([A], [], committed_mcp), _held(A) | _held_mcp(live))
 
     def test_it_puts_the_committed_block_back(self):
-        diff = self._rollback({}, McpConfig(**RACK))
-        assert diff.mcp_steps.updates == [McpConfig()]
+        diff = self._rollback({}, McpAppConfig(**RACK))
+        assert diff.mcp_steps.updates == [McpAppConfig()]
         assert diff.touched_apps() == {MCP_APP}
 
     def test_it_puts_the_committed_replica_fields_back(self):
-        diff = self._rollback({}, McpConfig(num_replicas=3))
-        assert diff.mcp_steps.updates == [McpConfig()]
+        diff = self._rollback({}, McpAppConfig(num_replicas=3))
+        assert diff.mcp_steps.updates == [McpAppConfig()]
         assert diff.rescales() == []
+
+
+HOME = {"name": "home", "url": "http://ha.lan/mcp", "authorization": {"secret": "ha_token"}}
+SERVERS = {"servers": [HOME]}
+A_HOME = {**A, "mcp_servers": ["home"]}
+
+
+class _Secrets:
+    """A secrets file holding *names*."""
+
+    def __init__(self, *names: str, location: str = "/opt/mship/secrets.yaml"):
+        self._names, self._location = set(names), location
+
+    def names(self) -> set[str]:
+        return self._names
+
+    def location(self) -> str:
+        return self._location
+
+
+def _sdiff(models, mcp=None, committed=None, committed_mcp=None, secrets=None, apps=None, mode="additive"):
+    request = DeployRequest("gw", mode, "blue_green", models, {}, mcp=mcp)
+    served = Served(committed, [], committed_mcp or {}) if committed is not None else None
+    return build_diff(request, served, apps if apps is not None else _held_mcp(), secrets)  # type: ignore[arg-type]
+
+
+class TestConfiguredServers:
+    def test_a_model_selecting_an_unconfigured_server_is_refused_before_anything_changes(self):
+        diff = _sdiff([A_HOME])
+        assert diff.refusal == "model 'a' selects mcp server 'home', which mcp.servers doesn't configure"
+        assert (diff.steps, diff.deploys, diff.commits) == ([], [], False)
+
+    def test_a_server_the_committed_block_configures_may_be_selected(self):
+        diff = _sdiff([A_HOME], committed=[], committed_mcp=SERVERS, secrets=_Secrets("ha_token"))
+        assert diff.refusal is None
+        assert diff.mcp_steps.updates == [McpAppConfig(**SERVERS, selections={"a": ["home"]})]
+
+    def test_an_unknown_secret_is_refused_naming_it_and_the_file(self):
+        diff = _sdiff([A_HOME], SERVERS, secrets=_Secrets(location="/opt/mship/secrets.yaml, not found"))
+        assert diff.refusal == "unknown secret 'ha_token' (secrets file: /opt/mship/secrets.yaml, not found)"
+
+    def test_no_secrets_file_refuses_every_secret(self):
+        diff = _sdiff([A_HOME], SERVERS)
+        assert diff.refusal == "unknown secret 'ha_token' (secrets file: no secrets file)"
+
+    def test_a_rollback_is_never_refused(self):
+        request = DeployRequest("gw", "bare", "blue_green", None, {})
+        diff = build_diff(request, Served([A_HOME], [], SERVERS), _held(A) | _held_mcp())
+        assert diff.refusal is None
+
+    def test_a_selection_change_updates_the_mcp_app_and_commits_without_touching_the_model(self):
+        committed_app = McpAppConfig(**SERVERS)
+        apps = _held(A) | _held_mcp(committed_app)
+        diff = _sdiff([A_HOME], committed=[A], committed_mcp=SERVERS, secrets=_Secrets("ha_token"), apps=apps)
+        assert diff.actions == {"a": "keep"}
+        assert diff.mcp_steps.updates == [McpAppConfig(**SERVERS, selections={"a": ["home"]})]
+        assert diff.commits
+        assert "6. update mcp app: selections.a: None -> ['home']" in diff.lines()
+
+    def test_the_diff_shows_the_secrets_reference(self):
+        diff = _sdiff([A_HOME], SERVERS, secrets=_Secrets("ha_token"))
+        (update,) = (line for line in diff.lines() if line.startswith("6. update mcp app"))
+        assert "'authorization': {'secret': 'ha_token'}" in update

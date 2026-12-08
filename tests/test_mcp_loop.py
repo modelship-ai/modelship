@@ -178,7 +178,7 @@ def _req(**overrides) -> ResponsesRequest:
         "input": "hi",
         "stream": True,
         "tools": [
-            {"type": "mcp", "server_label": "dice", "server_url": "http://fake/mcp", "require_approval": "never"}
+            {"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp", "require_approval": "never"}
         ],
     }
     payload.update(overrides)
@@ -417,7 +417,7 @@ class TestApprovalRequired:
         handle = FakeHandle([turn1])
 
         result = await _run(
-            handle, _req(tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://fake/mcp"}])
+            handle, _req(tools=[{"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp"}])
         )
 
         executor.call_tool.assert_not_called()
@@ -505,7 +505,7 @@ class TestApprovalRequired:
                 {
                     "type": "mcp",
                     "server_label": "dice",
-                    "server_url": "http://fake/mcp",
+                    "server_url": "https://fake/mcp",
                     "require_approval": "never",
                     "allowed_tools": ["roll"],
                 }
@@ -568,8 +568,8 @@ class TestApprovalRequired:
 
 
 _TWO_SERVERS = [
-    {"type": "mcp", "server_label": "ask", "server_url": "http://fake/ask", "require_approval": "always"},
-    {"type": "mcp", "server_label": "auto", "server_url": "http://fake/auto", "require_approval": "never"},
+    {"type": "mcp", "server_label": "ask", "server_url": "https://fake/ask", "require_approval": "always"},
+    {"type": "mcp", "server_label": "auto", "server_url": "https://fake/auto", "require_approval": "never"},
 ]
 
 
@@ -669,7 +669,7 @@ class TestClientFunctionCallMixedWithMcp:
 
         request = _req(
             tools=[
-                {"type": "mcp", "server_label": "dice", "server_url": "http://fake/mcp", "require_approval": "never"},
+                {"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp", "require_approval": "never"},
                 {"type": "function", "name": "client_tool", "parameters": {}},
             ]
         )
@@ -825,7 +825,7 @@ class TestIncompleteTurn:
         handle = FakeHandle([turn1])
 
         result = await _run(
-            handle, _req(tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://fake/mcp"}])
+            handle, _req(tools=[{"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp"}])
         )
 
         executor.call_tool.assert_not_called()
@@ -922,7 +922,7 @@ class TestValidationErrors:
     @pytest.mark.asyncio
     async def test_malformed_policy_shape_errors_before_any_event(self, bad):
         handle = FakeHandle([[]])
-        tool = {"type": "mcp", "server_label": "dice", "server_url": "http://fake/mcp", **bad}
+        tool = {"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp", **bad}
         result = await _run(handle, _req(tools=[tool]))
         assert len(result) == 1
         assert isinstance(result[0], ErrorResponse)

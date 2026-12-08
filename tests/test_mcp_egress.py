@@ -10,7 +10,7 @@ ANY = EgressPolicy()
 
 class TestPermissiveDefaults:
     @pytest.mark.parametrize(
-        "url", ["http://localhost:3000/mcp", "http://192.168.1.5:8000/mcp", "https://example.com/mcp"]
+        "url", ["https://localhost:3000/mcp", "https://192.168.1.5:8000/mcp", "https://example.com/mcp"]
     )
     def test_allowed(self, url):
         assert ANY.check(url) is None
@@ -20,11 +20,16 @@ class TestRefused:
     @pytest.mark.parametrize(
         ("url", "reason"),
         [
-            ("ftp://example.com/mcp", "http or https"),
-            ("http:///mcp", "missing a hostname"),
-            ("http://169.254.169.254/mcp", "cloud metadata"),
-            ("http://169.254.1.1/mcp", "cloud metadata"),
-            ("http://metadata.google.internal/mcp", "cloud metadata"),
+            ("http://example.com/mcp", "must be https, got 'http'"),
+            ("http://localhost:3000/mcp", "must be https, got 'http'"),
+            ("ftp://example.com/mcp", "must be https, got 'ftp'"),
+            ("https:///mcp", "missing a hostname"),
+            ("https://169.254.169.254/mcp", "cloud metadata"),
+            ("https://169.254.1.1/mcp", "cloud metadata"),
+            ("https://[::ffff:169.254.169.254]/mcp", "cloud metadata"),
+            ("https://169.254.169.254./mcp", "cloud metadata"),
+            ("https://metadata.google.internal./mcp", "cloud metadata"),
+            ("https://metadata.google.internal/mcp", "cloud metadata"),
         ],
     )
     def test_reason(self, url, reason):
@@ -32,7 +37,7 @@ class TestRefused:
 
     def test_allowed_hosts_cannot_unblock_metadata(self):
         policy = EgressPolicy(frozenset({"169.254.169.254"}))
-        assert "cloud metadata" in (policy.check("http://169.254.169.254/x") or "")
+        assert "cloud metadata" in (policy.check("https://169.254.169.254/x") or "")
 
 
 class TestAllowedHosts:

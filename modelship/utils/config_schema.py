@@ -6,10 +6,13 @@ import hashlib
 import re
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter, field_validator, model_validator
 
 from modelship.logging import get_logger
+from modelship.openai.mcp.egress import is_metadata_host
+from modelship.openai.mcp.policy import AllowedTools, ApprovalFilter, RequireApproval, ToolPolicy
 from modelship.openai.protocol.realtime import ReasoningEffort
 
 if TYPE_CHECKING:
@@ -33,7 +36,8 @@ _MCP_APP_NAME_RE = re.compile(rf"([^.]+)\.{MCP_APP_NAME}")
 
 # Excluded from the fingerprint: `name` is already in the deployment name, and the
 # replica-count fields are applied to the app while it runs.
-_FINGERPRINT_EXCLUDED_FIELDS = {"name", "num_replicas", "autoscaling_config"}
+# `mcp_servers` is the MCP app's to apply: changing it reconfigures that app, never the model.
+_FINGERPRINT_EXCLUDED_FIELDS = {"name", "num_replicas", "autoscaling_config", "mcp_servers"}
 
 ChatTemplateContentFormatOption = Literal["auto", "string", "openai"]
 LlamaKvCacheType = Literal["f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"]
@@ -321,6 +325,8 @@ class ModelshipModelConfig(_StrictModel):
     stable_diffusion_cpp_config: StableDiffusionCppConfig | None = None
     whispercpp_config: WhispercppConfig | None = None
     sherpa_onnx_config: SherpaOnnxConfig | None = None
+    # the `mcp.servers` whose tools every /v1/responses request to this model gets, by name
+    mcp_servers: list[str] = Field(default_factory=list)
 
     # Checked by `resolve_all_model_sources`, downloaded into
     # `_resolved_path` by `BaseInfer.ensure_downloaded`.
@@ -422,6 +428,14 @@ class ModelshipModelConfig(_StrictModel):
         # Serve rejects '#' in a deployment name, which embeds the model name.
         if "#" in self.name:
             raise ValueError(f"name {self.name!r} must not contain '#'")
+        return self
+
+    @model_validator(mode="after")
+    def check_mcp_servers(self):
+        if self.mcp_servers and self.usecase is not ModelUsecase.generate:
+            raise ValueError(f"model '{self.name}': mcp_servers needs usecase 'generate', got {self.usecase.value!r}.")
+        if duplicates := sorted({name for name in self.mcp_servers if self.mcp_servers.count(name) > 1}):
+            raise ValueError(f"model '{self.name}': mcp server {duplicates[0]!r} is listed twice in mcp_servers.")
         return self
 
     @model_validator(mode="after")
@@ -817,9 +831,80 @@ def parse_pipeline(raw: Any) -> PipelineConfig:
     return _PIPELINE_ADAPTER.validate_python(raw)
 
 
+class SecretRef(_StrictModel):
+    """A secret by its name in the head's secrets file (`modelship/deploy/secrets.py`), never its value: a config
+    travels through the deploy request, Serve's settings, the logs and the Ray dashboard."""
+
+    secret: str = Field(min_length=1)
+
+
+_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+class McpServerConfig(_StrictModel):
+    """An MCP server the operator configures: the MCP app calls it for every `/v1/responses` request to a model
+    that selects it (`mcp_servers`), under `name` as its `server_label`."""
+
+    name: str
+    url: str
+    # sent as `Authorization: Bearer <value>`; none sends no Authorization header
+    authorization: SecretRef | None = None
+    allowed_tools: AllowedTools | None = None
+    # tools never offered, whatever `allowed_tools` says; config only, never part of the request API
+    declined_tools: list[str] = Field(default_factory=list)
+    require_approval: RequireApproval | None = None
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value: str) -> str:
+        if not _MCP_SERVER_NAME_RE.fullmatch(value):
+            raise ValueError(f"mcp server name {value!r} may hold only letters, digits, '_' and '-'.")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"mcp server url {value!r} must be an http or https URL with a host.")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("an mcp server url may not hold a user or password: use authorization.")
+        if is_metadata_host(parts.hostname):
+            raise ValueError(f"mcp server url host {parts.hostname!r} is a cloud metadata endpoint.")
+        return value
+
+    @model_validator(mode="after")
+    def check_declined_tools(self):
+        """A declined tool is never offered, so naming it anywhere else is a contradiction."""
+        approval = self.require_approval
+        never = approval.never if isinstance(approval, ApprovalFilter) else None
+        always = approval.always if isinstance(approval, ApprovalFilter) else None
+        allowed = self.allowed_tools
+        listed = {
+            "allowed_tools": set(
+                allowed if isinstance(allowed, list) else (allowed.tool_names or []) if allowed else []
+            ),
+            "require_approval.never": set(never.tool_names or []) if never else set(),
+            "require_approval.always": set(always.tool_names or []) if always else set(),
+        }
+        for where, names in listed.items():
+            if clash := sorted(names & set(self.declined_tools)):
+                raise ValueError(f"mcp server {self.name!r}: declined tool {clash[0]!r} is also in {where}.")
+        return self
+
+    def policy(self) -> ToolPolicy:
+        return ToolPolicy(allowed_tools=self.allowed_tools, require_approval=self.require_approval)
+
+    def fingerprint(self) -> str:
+        """Changes with anything that changes the tools it offers or how they're reached, so a stored listing of it
+        is reused only while it holds."""
+        payload = self.model_dump_json(include={"url", "authorization", "allowed_tools", "declined_tools"})
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:FINGERPRINT_LEN]
+
+
 class McpConfig(_StrictModel):
-    """The `mcp:` block: the gateway's MCP app, which runs every `/v1/responses` request with `mcp` tools. Every
-    gateway has the app, under this block's defaults when it has none."""
+    """The `mcp:` block: the gateway's MCP app, which runs every `/v1/responses` request with `mcp` tools or to a
+    model with `mcp_servers`. Every gateway has the app, under this block's defaults when it has none."""
 
     # Serve's two replica settings, as a model takes them, one at a time; neither means MCP_DEFAULT_AUTOSCALING
     num_replicas: int | None = Field(default=None, ge=1)
@@ -829,6 +914,8 @@ class McpConfig(_StrictModel):
     node_selector: dict[str, str] = Field(default_factory=dict)
     # the only hosts a client-named MCP server may be on; empty allows any host but a cloud metadata endpoint
     allowed_hosts: list[str] = Field(default_factory=list)
+    # the servers models select by name with `mcp_servers`
+    servers: list[McpServerConfig] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def default_to_autoscaling(self):
@@ -854,6 +941,14 @@ class McpConfig(_StrictModel):
             raise ValueError("mcp.allowed_hosts: a host can't be empty")
         return sorted(hosts)
 
+    @field_validator("servers")
+    @classmethod
+    def check_unique_servers(cls, value: list[McpServerConfig]) -> list[McpServerConfig]:
+        names = [server.name for server in value]
+        if duplicates := sorted({name for name in names if names.count(name) > 1}):
+            raise ValueError(f"mcp.servers: server name {duplicates[0]!r} is used twice.")
+        return value
+
     @property
     def name(self) -> str:
         return MCP_APP_NAME
@@ -865,7 +960,25 @@ class McpConfig(_StrictModel):
     def user_config(self) -> dict:
         """What the app's replicas get through Serve's `user_config`, which reaches running replicas without a
         restart."""
-        return {"allowed_hosts": self.allowed_hosts}
+        return {
+            "allowed_hosts": self.allowed_hosts,
+            "servers": [server.model_dump(mode="json", exclude_none=True) for server in self.servers],
+        }
+
+    def secret_names(self) -> set[str]:
+        """The secrets its servers name."""
+        return {server.authorization.secret for server in self.servers if server.authorization is not None}
+
+
+class McpAppConfig(McpConfig):
+    """What the MCP app is deployed with: the `mcp:` block and the servers each model selects, keyed by model name.
+    Built by `ModelshipConfig.mcp_app`, never written in a config, so a change to a model's `mcp_servers` updates the
+    app like a change to the block."""
+
+    selections: dict[str, list[str]] = Field(default_factory=dict)
+
+    def user_config(self) -> dict:
+        return super().user_config() | {"selections": self.selections}
 
 
 # No replica until an MCP request comes, then up to as many as a gateway's default; idle ones go after Serve's
@@ -888,6 +1001,19 @@ class ModelshipConfig(_StrictModel):
     @classmethod
     def no_block_is_the_defaults(cls, value):
         return {} if value is None else value
+
+    def mcp_app(self) -> McpAppConfig:
+        """The MCP app's config: the block and every model's server selection."""
+        selections = {
+            cfg.name: list(cfg.mcp_servers) for cfg in sorted(self.models, key=lambda c: c.name) if cfg.mcp_servers
+        }
+        return McpAppConfig(**self.mcp.model_dump(), selections=selections)
+
+    def unknown_mcp_servers(self) -> list[tuple[str, str]]:
+        """(model, server) for each selected server the `mcp:` block doesn't configure. Checked on a deploy's merged
+        config, never here: an additive request may select a server only the committed block has."""
+        known = {server.name for server in self.mcp.servers}
+        return [(cfg.name, name) for cfg in self.models for name in cfg.mcp_servers if name not in known]
 
     @model_validator(mode="after")
     def check_unique_pipeline_names(self):

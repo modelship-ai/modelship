@@ -34,25 +34,31 @@ class ApprovalRejectionError(Exception):
 class Approval:
     """One resolved approval: the stored request item it answers and how the
     client answered. The call's name, ``server_label`` and arguments come from
-    the stored request, never from the client's response."""
+    the stored request, never from the client's response; ``configured`` is
+    whether the server that asked was a configured one, which the call must run on
+    again."""
 
     request: dict
     approve: bool
     reason: str | None
+    configured: bool = False
 
 
 @dataclass
 class McpState:
     """A stored response's approval state, as the next request in its chain
     needs it: the ``mcp_approval_request`` it emitted and left pending (a
-    response asks for at most one), and the ids of every approval request its
-    chain answered. Stored in the response's record, never in its output."""
+    response asks for at most one), the ids of every approval request its
+    chain answered, and the configured servers it had, label -> fingerprint,
+    which its ``mcp_list_tools`` items are reused by. Stored in the response's
+    record, never in its output."""
 
     pending: dict | None = None
     answered: list[str] = field(default_factory=list)
+    configured: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"pending": self.pending, "answered": list(self.answered)}
+        return {"pending": self.pending, "answered": list(self.answered), "configured": dict(self.configured)}
 
     @classmethod
     def from_dict(cls, value: Any) -> McpState:
@@ -64,13 +70,16 @@ class McpState:
             return cls()
         if not (isinstance(answered, list) and all(isinstance(rid, str) for rid in answered)):
             return cls()
-        return cls(pending=pending, answered=list(answered))
+        configured = value.get("configured") or {}
+        if not (isinstance(configured, dict) and all(isinstance(v, str) for v in configured.values())):
+            configured = {}
+        return cls(pending=pending, answered=list(answered), configured=dict(configured))
 
-    def after(self, approvals: list[Approval], asked: dict | None) -> McpState:
+    def after(self, approvals: list[Approval], asked: dict | None, configured: dict[str, str]) -> McpState:
         """The state of a response that continues this one: it answered
-        *approvals* and asked *asked*, if anything."""
+        *approvals*, asked *asked*, if anything, and had the *configured* servers."""
         answered = [*self.answered, *(approval.request["id"] for approval in approvals)]
-        return McpState(pending=asked, answered=answered)
+        return McpState(pending=asked, answered=answered, configured=dict(configured))
 
 
 def _rejection(message: str, *, param: str | None = None) -> ApprovalRejectionError:
@@ -122,7 +131,14 @@ def resolve_approvals(state: McpState, turn_input: list[Any], mcp_labels: Collec
                     f"Approval request {request_id} is for an MCP server that is not enabled "
                     f"(server_label={server_label})"
                 )
-            approvals.append(Approval(request=state.pending, approve=approve, reason=item.get("reason")))
+            approvals.append(
+                Approval(
+                    request=state.pending,
+                    approve=approve,
+                    reason=item.get("reason"),
+                    configured=server_label in state.configured,
+                )
+            )
     if pending_id is not None and not approvals:
         raise _rejection(f"The following MCP approval requests do not have an approval: {pending_id}")
     return approvals

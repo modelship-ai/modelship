@@ -1,0 +1,31 @@
+# Configured MCP servers: every /v1/responses request to "assistant" gets the tools of "home" and "docs", with no
+# `mcp` tool of its own. The client never sees their URLs or token. Anyone who may call "assistant" may use these
+# tools with the operator's token, so keep require_approval on for those that change anything.
+#
+# The token lives in the head's secrets file ($MSHIP_HOME/secrets.yaml, /opt/mship/secrets.yaml in the images, or
+# `mship start --secrets-file`), never here:
+#
+#   ha_mcp_token: "eyJhbGciOi..."
+mcp:
+  servers:
+    - name: "home"
+      url: "http://ha.lan:8123/api/mcp"
+      authorization: {secret: "ha_mcp_token"}
+      allowed_tools: ["HassTurnOn", "HassTurnOff", "GetLiveContext"]
+      declined_tools: ["HassBroadcast"]
+      require_approval:
+        never: {tool_names: ["GetLiveContext"]}
+
+    - name: "docs"
+      url: "http://docs-mcp.lan:9000/mcp"
+      require_approval: "never"
+
+models:
+  - name: "assistant"
+    model: "lmstudio-community/Qwen3-8B-GGUF:*Q4_K_M.gguf"
+    usecase: "generate"
+    loader: "llama_server"
+    num_cpus: 3
+    mcp_servers: ["home", "docs"]
+    llama_server_config:
+      parallel: 4

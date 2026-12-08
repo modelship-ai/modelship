@@ -13,6 +13,7 @@ Example `models.yaml` configs; the images also carry them under `/modelship/conf
 | [stable-diffusion-cpp.yaml](stable-diffusion-cpp.yaml) | GGUF-quantized image generation (SD 2.1, Flux-schnell) | CPU or GPU |
 | [sherpa-onnx.yaml](sherpa-onnx.yaml) | Kokoro TTS via sherpa-onnx | CPU only |
 | [whispercpp.yaml](whispercpp.yaml) | Speech-to-text via pywhispercpp | CPU (Metal on macOS) |
+| [mcp.yaml](mcp.yaml) | llama-server chat whose `/v1/responses` requests get configured MCP servers' tools, one with a token from the secrets file | CPU or GPU |
 | [full-stack.yaml](full-stack.yaml) | LLM + TTS + STT + embeddings on one GPU | NVIDIA GPU |
 | [mini-pc.yaml](mini-pc.yaml) | Low-resource stack: llama-server chat + Kokoro TTS + whisper.cpp STT | CPU (e.g. Intel N100) |
 | [realtime.yaml](realtime.yaml) | Voice assistant on `/v1/realtime` ([experimental](../../docs/model-configuration.md#pipelines-experimental)): Parakeet STT + llama-server chat + Kokoro TTS | CPU |

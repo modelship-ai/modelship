@@ -131,6 +131,7 @@ same as in the image.
   envs/<variant>/           one environment per variant
   builds/<variant>/         llama-server binaries
   bin/uv                    only if uv was not already installed
+  secrets.yaml              tokens for configured MCP servers, if you write one (MSHIP_SECRETS_FILE)
 ```
 
 `~/.modelship/env` is written read-only by `bootstrap` and holds a single
@@ -146,7 +147,7 @@ ExecStart=/home/youruser/.local/bin/mship start --config /etc/modelship/models.y
 Change it with `mship bootstrap`, not by hand.
 
 `MSHIP_CACHE_DIR` may point at shared storage — model weights are identical on every
-node. `MSHIP_HOME` (default `~/.modelship`) must stay node-local: environments and
+node. `MSHIP_HOME` (default `~/.modelship`; `mship` passes it to the engine resolved) must stay node-local: environments and
 binaries are platform- and variant-specific, and the kernels in `node-cache/` are
 compiled for this node's GPUs. `MSHIP_NODE_CACHE_DIR` can move them, but never onto
 shared storage. To reset a variant, delete

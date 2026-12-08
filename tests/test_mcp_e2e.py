@@ -33,6 +33,11 @@ async def _method_not_found(send, request_id) -> None:
     await send({"type": "http.response.body", "body": json.dumps(error).encode()})
 
 
+@pytest.fixture(autouse=True)
+def _plain_http(plain_http_mcp_servers):
+    """The servers here are plain-http ones on 127.0.0.1."""
+
+
 def _recording(app, seen: list[str], stall_first_call: bool, older_protocol: bool):
     async def wrapped(scope, receive, send):
         if scope["type"] != "http":
@@ -510,7 +515,7 @@ class TestClient:
         entered = asyncio.Event()
 
         @contextlib.asynccontextmanager
-        async def connect(_target, _handshake):
+        async def connect(_target, _handshake, _refusals):
             entered.set()
             try:
                 await asyncio.Event().wait()

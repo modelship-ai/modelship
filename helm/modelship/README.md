@@ -291,6 +291,22 @@ equality comparison, not an issued credential (e.g. `openssl rand -hex 32`).
 This never gates the OpenAI API (`gateway.port`) or Prometheus metrics
 (`metrics.port`) — only Ray's own dashboard and cluster-internal RPC.
 
+## Secrets file
+
+A config names a secret, such as a configured MCP server's token, as `{secret: name}`;
+its value lives in the head's [secrets file](../../docs/model-configuration.md#secrets).
+Put the file in a Secret under the key `secrets.yaml` and point
+`secretsFile.existingSecret` at it:
+
+```bash
+kubectl create secret generic mship-secrets --from-file=secrets.yaml
+helm upgrade --install mship ./helm/modelship --set secretsFile.existingSecret=mship-secrets
+```
+
+The chart mounts it on the head as a directory, never with `subPath`, so an edit to
+the Secret reaches the file and the next deploy or token refetch reads it, with no
+restart. Workers need nothing.
+
 ## Common values
 
 | Key | Default | Purpose |
@@ -314,6 +330,7 @@ This never gates the OpenAI API (`gateway.port`) or Prometheus metrics
 | `deploy.replaceStrategy` | `blue_green` | How changed models are replaced |
 | `redis.address` | `""` | **Required.** `host:port` of your Redis — backs GCS-FT + the state store (see [Redis](#redis-required)) |
 | `redis.password` / `redis.existingSecret` | `""` | Redis password inline, or reference an existing Secret (`passwordKey`) |
+| `secretsFile.existingSecret` / `secretsFile.key` | `""` / `secrets.yaml` | An existing Secret whose key holds the head's secrets file (see [Secrets file](#secrets-file)); empty, no secrets |
 | `rayAuth.existingSecret` | `""` | An existing Secret holding the Ray auth token under key `auth_token`; empty, KubeRay generates it (see [Ray cluster authentication](#ray-cluster-authentication)) |
 | `service.type` | `ClusterIP` | Set `LoadBalancer` to expose externally |
 | `podMonitor.enabled` | `false` | Prometheus Operator scraping; needs `metrics.enabled` |

@@ -454,9 +454,13 @@ class TestMcpApp:
         (before,) = _running_replica_ids(_mcp_deployment())
         model_deployer.run("--mcp.num-replicas", "1", "--mcp.allowed-hosts", "[ha.lan]", log_name="mcp-hosts-set")
         deployment = _mcp_deployment()
-        assert deployment["deployment_config"]["user_config"] == {"allowed_hosts": ["ha.lan"]}
+        assert deployment["deployment_config"]["user_config"] == {
+            "allowed_hosts": ["ha.lan"],
+            "servers": [],
+            "selections": {},
+        }
         assert _running_replica_ids(deployment) == [before], "the change restarted the MCP app's replica"
-        tool = {"type": "mcp", "server_label": "s", "server_url": "http://127.0.0.1:1/mcp"}
+        tool = {"type": "mcp", "server_label": "s", "server_url": "https://127.0.0.1:1/mcp"}
         resp = httpx.post(
             f"{OPENAI_API_BASE}/responses", json={"model": "mcp-hosts", "input": "hi", "tools": [tool]}, timeout=60
         )

@@ -11,12 +11,13 @@ import logging
 import os
 import platform
 import sys
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import yaml
 
 from modelship.deploy.capabilities import node_labels, operator_node_labels, runs_on
-from modelship.utils.cache import resolve_cache_root, resolve_node_cache_root
+from modelship.utils.cache import HomeError, mship_home, resolve_cache_root, resolve_node_cache_root
 from modelship.utils.variant import VariantError, current_variant
 
 if TYPE_CHECKING:
@@ -63,9 +64,10 @@ def _cmd_run(command: str, argv: list[str]) -> None:
     _guard_python_version()
     if command in ("start", "join"):
         try:
+            mship_home()
             current_variant()
             operator_node_labels()
-        except (VariantError, ValueError) as e:
+        except (HomeError, VariantError, ValueError) as e:
             sys.exit(f"error: {e}")
 
     remote = command == "deploy" and bool(os.environ.get("MSHIP_RAY_DASHBOARD_URL"))
@@ -80,6 +82,13 @@ def _cmd_run(command: str, argv: list[str]) -> None:
     run(command, argv)
 
 
+def _cache_root(resolve: Callable[[], str]) -> str:
+    try:
+        return resolve()
+    except HomeError:
+        return "unset (MSHIP_HOME is not set)"
+
+
 def _cmd_info() -> None:
     from modelship.utils.ray_auth import resolve_ray_auth_env
 
@@ -88,8 +97,8 @@ def _cmd_info() -> None:
     resolve_ray_auth_env()
     print(f"variant: {os.environ.get('MSHIP_VARIANT') or 'unset'}")
     print(f"python: {platform.python_version()}")
-    print(f"cache: {resolve_cache_root()}")
-    print(f"node cache: {resolve_node_cache_root()}")
+    print(f"cache: {_cache_root(resolve_cache_root)}")
+    print(f"node cache: {_cache_root(resolve_node_cache_root)}")
     try:
         import ray
 

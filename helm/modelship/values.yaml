@@ -80,6 +80,14 @@ secrets:
   existingSecret: ""
   huggingfaceToken: ""
 
+# -- The head's secrets file, which `{secret: name}` in a config refers to (e.g. an MCP server's
+# `authorization`): an existing Secret whose `key` holds the file, a YAML mapping of names to values.
+# Mounted on the head as a directory, never with subPath, so an edit to the Secret reaches the file and
+# the next deploy or token refetch reads it without a restart. Empty: the head has no secrets.
+secretsFile:
+  existingSecret: ""
+  key: "secrets.yaml"
+
 # -- Ray cluster authentication (RAY_AUTH_MODE=token), always on. KubeRay injects
 # the token into the head and every worker group; the deploy Job reads it from the
 # same Secret. Never gates the OpenAI API (gateway.port) or Prometheus metrics

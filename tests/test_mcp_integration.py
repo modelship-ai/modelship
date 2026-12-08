@@ -1,18 +1,21 @@
 """Real-cluster integration test for server-side MCP tool execution: a real
-deployed model (via the `mship_cluster`/`model_deployer` fixtures) hits
-/v1/responses with an `mcp` tool against an in-process MCP server over
-streamable HTTP. No mocking in this file."""
+deployed model (via the `mship_cluster`/`model_deployer` fixtures) that selects
+a configured MCP server, an in-process one over plain-HTTP streamable HTTP, hits
+/v1/responses with no `mcp` tool of its own. No mocking in this file."""
 
 import asyncio
 import contextlib
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import httpx
 import pytest
 import uvicorn
 from mcp.server.mcpserver import MCPServer
+
+from tests.conftest import MODEL_CONFIGS
 
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
 _PORT = 8934
@@ -32,10 +35,12 @@ def _poll_until_terminal(client, response_id: str, *, timeout_s: float = 60.0, i
 
 
 @contextlib.contextmanager
-def serve_mcp(server: MCPServer, port: int) -> Iterator[str]:
-    """Runs *server* over streamable HTTP on 127.0.0.1:*port* in a thread; yields its URL."""
+def serve_mcp(server: MCPServer, port: int, wrap: Callable[[Any], Any] | None = None) -> Iterator[str]:
+    """Runs *server* over streamable HTTP on 127.0.0.1:*port* in a thread, its ASGI app passed through *wrap*
+    when given; yields its URL."""
+    app = server.streamable_http_app()
     uv_server = uvicorn.Server(
-        uvicorn.Config(server.streamable_http_app(), host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.Config(wrap(app) if wrap else app, host="127.0.0.1", port=port, log_level="warning")
     )
     thread = threading.Thread(target=lambda: asyncio.run(uv_server.serve()), daemon=True)
     thread.start()
@@ -64,10 +69,11 @@ def dice_server():
         yield url
 
 
-def _mcp_tool(dice_server, **overrides):
-    tool = {"type": "mcp", "server_label": "dice", "server_url": dice_server, "require_approval": "never"}
-    tool.update(overrides)
-    return tool
+def _deploy_dice(model_deployer, dice_server: str, require_approval: str) -> None:
+    """chat-capable, selecting the configured server `dice`, whose tools need approval as *require_approval* says."""
+    model = {**MODEL_CONFIGS["chat-capable"], "mcp_servers": ["dice"]}
+    server = {"name": "dice", "url": dice_server, "require_approval": require_approval}
+    model_deployer.deploy_document([model], {"servers": [server]}, slug=f"dice-{require_approval}")
 
 
 @pytest.mark.integration
@@ -78,14 +84,13 @@ class TestMcpIntegration:
     subprocess (mship deploy --reconcile), not the loop function directly."""
 
     @pytest.fixture(autouse=True, scope="class")
-    def _deploy(self, model_deployer):
-        model_deployer.deploy("chat-capable")
+    def _deploy(self, model_deployer, dice_server):
+        _deploy_dice(model_deployer, dice_server, "never")
 
-    def test_model_discovers_and_calls_real_mcp_tool(self, client, dice_server):
+    def test_model_discovers_and_calls_real_mcp_tool(self, client):
         resp = client.responses.create(
             model="chat-capable",
             input="Use the roll tool to roll 2 dice, then tell me the total.",
-            tools=[_mcp_tool(dice_server)],
             tool_choice="required",
             max_output_tokens=256,
         )
@@ -106,11 +111,10 @@ class TestMcpIntegration:
 
         assert resp.output_text.strip()
 
-    def test_streaming_model_discovers_and_calls_real_mcp_tool(self, client, dice_server):
+    def test_streaming_model_discovers_and_calls_real_mcp_tool(self, client):
         stream = client.responses.create(
             model="chat-capable",
             input="Use the roll tool to roll 3 dice, then tell me the total.",
-            tools=[_mcp_tool(dice_server)],
             tool_choice="required",
             max_output_tokens=256,
             stream=True,
@@ -134,11 +138,17 @@ class TestMcpIntegration:
         assert mcp_call_item.output == "total: 9"
         assert "".join(arg_deltas) == mcp_call_item.arguments
 
-    def test_require_approval_round_trip_via_previous_response_id(self, client, dice_server):
+    def test_require_approval_round_trip_via_previous_response_id(self, client, model_deployer, dice_server):
+        _deploy_dice(model_deployer, dice_server, "always")
+        try:
+            self._approval_round_trip(client)
+        finally:
+            _deploy_dice(model_deployer, dice_server, "never")
+
+    def _approval_round_trip(self, client):
         first = client.responses.create(
             model="chat-capable",
             input="Use the roll tool to roll 2 dice, then tell me the total.",
-            tools=[_mcp_tool(dice_server, require_approval="always")],
             tool_choice="required",
             max_output_tokens=256,
         )
@@ -152,7 +162,6 @@ class TestMcpIntegration:
             model="chat-capable",
             previous_response_id=first.id,
             input=[{"type": "mcp_approval_response", "approval_request_id": approval.id, "approve": True}],
-            tools=[_mcp_tool(dice_server, require_approval="always")],
             max_output_tokens=256,
         )
         assert second.status in {"completed", "incomplete"}
@@ -162,11 +171,10 @@ class TestMcpIntegration:
         assert mcp_call_items[0].output == "total: 6"
         assert mcp_call_items[0].approval_request_id == approval.id
 
-    def test_background_mode_completes_with_real_tool_execution(self, client, dice_server):
+    def test_background_mode_completes_with_real_tool_execution(self, client):
         resp = client.responses.create(
             model="chat-capable",
             input="Use the roll tool to roll 2 dice, then tell me the total.",
-            tools=[_mcp_tool(dice_server)],
             tool_choice="required",
             max_output_tokens=256,
             background=True,
@@ -184,12 +192,11 @@ class TestMcpIntegration:
         assert mcp_call_item.output == "total: 6"
         assert completed.output_text.strip()
 
-    def test_background_mode_cancel_mid_flight_stays_cancelled(self, client, dice_server):
+    def test_background_mode_cancel_mid_flight_stays_cancelled(self, client):
         # No poll delay: gives the cancel a window before the turn finishes on its own.
         resp = client.responses.create(
             model="chat-capable",
             input="Use the roll tool to roll 2 dice, then tell me the total.",
-            tools=[_mcp_tool(dice_server)],
             tool_choice="required",
             max_output_tokens=256,
             background=True,
@@ -210,11 +217,11 @@ class TestMcpIntegration:
             json={
                 "model": "chat-capable",
                 "input": "roll some dice",
-                "tools": [{"type": "mcp", "server_label": "dice", "server_url": "http://127.0.0.1:1/mcp"}],
+                "tools": [{"type": "mcp", "server_label": "far", "server_url": "https://127.0.0.1:1/mcp"}],
             },
             timeout=60,
         )
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["status"] == "failed"
-        assert "dice" in body["error"]["message"]
+        assert "far" in body["error"]["message"]

@@ -243,6 +243,51 @@ class TestMcpRouting:
         handle.respond.options.return_value.remote.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_a_model_with_configured_servers_runs_on_the_mcp_app_without_mcp_tools(self, api):
+        handle = MagicMock()
+        handle.app_name = "m-a1b2c"
+        api.models = {"m": {"m-a1b2c": handle}}
+        app = _mcp_app(McpOutcome(asked=None, configured={"home": "fp1"}), _COMPLETED)
+        wire_mcp_app(api, app)
+        api.mcp["servers"] = {"m": ["home"]}
+
+        result = await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
+
+        handle.respond.options.return_value.remote.assert_not_called()
+        assert app.respond.options.return_value.remote.call_args.args[1] == "m-a1b2c"
+        assert json.loads(bytes(result.body))["output"][0]["content"][0]["text"] == "via the mcp app"
+
+    @pytest.mark.asyncio
+    async def test_another_models_configured_servers_change_nothing(self, api):
+        handle = _wire(api, _response_gen())
+        app = _mcp_app()
+        wire_mcp_app(api, app)
+        api.mcp["servers"] = {"other": ["home"]}
+
+        await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
+
+        app.respond.options.return_value.remote.assert_not_called()
+        handle.respond.options.return_value.remote.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_an_approval_for_a_configured_server_is_accepted_without_mcp_tools(self, api):
+        api.models = {"m": {"m-a1b2c": MagicMock()}}
+        app = _mcp_app(McpOutcome(asked=None), _COMPLETED)
+        wire_mcp_app(api, app)
+        api.mcp["servers"] = {"m": ["home"]}
+        asked = {"type": "mcp_approval_request", "id": "mcpr_1", "name": "turn_on", "arguments": "{}"}
+        asked["server_label"] = "home"
+        state = {"pending": asked, "answered": [], "configured": {"home": "fp1"}}
+        _stored(api, "resp_1", output=[asked], mcp=state)
+        answer = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
+
+        request = ResponsesRequest(model="m", input=[answer], previous_response_id="resp_1")
+        await api.create_response(request, _raw_request())
+
+        context = app.respond.options.return_value.remote.call_args.args[2]
+        assert [(a.request["id"], a.configured) for a in context.approvals] == [("mcpr_1", True)]
+
+    @pytest.mark.asyncio
     async def test_a_request_without_mcp_tools_needs_no_mcp_app(self, api):
         handle = _wire(api, _response_gen())
         api.mcp = None
