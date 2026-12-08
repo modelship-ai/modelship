@@ -557,6 +557,7 @@ async def start_background(
 
 async def run_background(
     handle: DeploymentHandle,
+    mcp_app: DeploymentHandle | None,
     request: ResponsesRequest,
     headers: dict[str, str],
     req_id: str,
@@ -576,21 +577,14 @@ async def run_background(
     try:
         try:
             registry = get_disconnect_registry()
-            # Local import: modelship.openai.mcp.{spec,egress} import ResponsesApiError from this
-            # module, so importing mcp.loop at module scope here would be a cycle.
-            from modelship.openai.mcp import loop as mcp_loop
+            # Local import: modelship.openai.mcp.{spec,loop} import ResponsesApiError from this
+            # module, so importing mcp.relay at module scope here would be a cycle.
+            from modelship.openai.mcp.relay import run_on_mcp_app
             from modelship.openai.utils import affinity
 
-            if mcp_loop.wants_mcp(request):
-                response_gen = mcp_loop.run_mcp_response(
-                    handle,
-                    request,
-                    headers,
-                    registry,
-                    req_id,
-                    identity,
-                    response_id=response_id,
-                    context=context,
+            if mcp_app is not None:
+                response_gen = run_on_mcp_app(
+                    mcp_app, handle, request, context, headers, registry, req_id, identity, response_id
                 )
             else:
                 response_gen = cast(
@@ -621,9 +615,8 @@ async def run_background(
                 if isinstance(response_gen, DeploymentResponseGenerator):
                     response_gen.cancel()  # best-effort abort; registry signal above is the primary path
                 else:
-                    # mcp_loop.run_mcp_response: a plain async generator, not a Ray one;
-                    # aclose() throws GeneratorExit into it, which cancels its own
-                    # in-flight inner Ray generator (see loop.py's _events finally block).
+                    # run_on_mcp_app: a plain async generator, not a Ray one; aclose()
+                    # throws GeneratorExit into it, which cancels the MCP app's stream.
                     with contextlib.suppress(Exception):
                         await response_gen.aclose()
                 return

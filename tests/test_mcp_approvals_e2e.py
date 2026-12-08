@@ -30,7 +30,7 @@ from modelship.openai.protocol import ResponsesRequest
 from modelship.openai.protocol.responses.adapter import messages_from_input
 from modelship.openai.utils.responses import ResponsesApiError
 from modelship.state import MemoryStoreActor
-from tests.conftest import build_gateway
+from tests.conftest import InProcessMcpApp, build_gateway, wire_mcp_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
 
 _ModelshipAPI = ModelshipAPI.func_or_class
@@ -283,6 +283,8 @@ class ScriptedModel:
     """Stands in for the model's deployment handle: each call to
     ``respond.options(...).remote(request, ...)`` plays the next scripted turn."""
 
+    app_name = "m-a1b2c"
+
     def __init__(self, *turns: list[Call | Say]):
         self._script = list(turns)
         self.requests: list[ResponsesRequest] = []
@@ -465,6 +467,7 @@ def client(request, api):
 
 def _serve(api, model: ScriptedModel) -> ScriptedModel:
     api.models = {"m": {"m-a1b2c": model}}
+    wire_mcp_app(api, InProcessMcpApp(model))
     return model
 
 

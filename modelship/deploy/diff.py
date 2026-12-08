@@ -38,13 +38,10 @@ class AppSteps:
     actions: dict[str, str] = field(default_factory=dict)
     # submitted in the kind's step
     deploys: list[ServiceConfig] = field(default_factory=list)
-    # re-submitted under their name with other settings, restarting their replicas: the MCP app's; a rollback
-    # re-submits these too, which puts the committed settings back
-    updates: list[ServiceConfig] = field(default_factory=list)
+    # the MCP app's block, re-submitted under the app's live version (`update_mcp_app`); a rollback re-submits the
+    # committed block the same way
+    updates: list[McpConfig] = field(default_factory=list)
     rescales: list[Rescale] = field(default_factory=list)
-
-    def submits(self) -> list[ServiceConfig]:
-        return [*self.deploys, *self.updates]
 
 
 @dataclass
@@ -74,7 +71,7 @@ class Diff:
 
     def touched_apps(self) -> frozenset[str]:
         """The apps this diff's steps delete, submit or rescale; the deploy coordinator leaves them to the request."""
-        submitted = [*self.deploys, *self.mcp_steps.submits(), *self.pipeline_steps.submits()]
+        submitted = [*self.deploys, *self.mcp_steps.deploys, *self.mcp_steps.updates, *self.pipeline_steps.deploys]
         return frozenset(
             [
                 *self.leftovers,
@@ -86,7 +83,7 @@ class Diff:
 
     def rescales(self) -> list[Rescale]:
         """Every rescale, of every kind."""
-        return [*self.scale_downs, *self.scale_ups, *self.mcp_steps.rescales, *self.pipeline_steps.rescales]
+        return [*self.scale_downs, *self.scale_ups, *self.pipeline_steps.rescales]
 
     def lines(self) -> list[str]:
         """The diff as text, in the order it runs."""
@@ -185,33 +182,39 @@ def _decide_pipeline(
         steps.deploys.append(config)
         diff.steps.append((_SERVICES, f"replace {label}: {', '.join(_config_changes(before, config))}"))
         return
-    _decide_held(diff, steps, AppKind.pipeline, config, apps.get(app), config.scaling())
+    _decide_held(diff, config, apps.get(app))
 
 
 def _decide_mcp(diff: Diff, config: McpConfig, apps: dict[str, ServeApp]) -> None:
-    """Adds the action on the gateway's MCP app to the diff. Its name never changes, so it is compared with the
-    config Serve runs: other settings update it in place, other replica fields rescale it."""
+    """Adds the action on the gateway's MCP app to the diff. Its name never changes, so it is compared with the block
+    Serve runs and the replica fields Serve holds: any difference updates it in place."""
     steps, label = diff.mcp_steps, AppKind.mcp.label(config.name)
     held = apps.get(config.deployment_name(diff.gateway))
-    if held is None:
-        steps.actions[config.name] = "add"
+    if held is None or held.status in _NOT_LIVE:
+        # under a fresh version: Serve leaves a failed app failed under an unchanged one
+        steps.actions[config.name] = "add" if held is None else "redeploy"
         steps.deploys.append(config)
-        diff.steps.append((_SERVICES, f"add {label}"))
-        return
-    if held.status not in _NOT_LIVE and (held.mcp is None or held.mcp.settings() != config.settings()):
+        why = "" if held is None else f" ({held.status.value} in Serve)"
+        diff.steps.append((_SERVICES, f"{steps.actions[config.name]} {label}{why}"))
+    elif held.mcp != config or held.scaling != serve_scaling(config):
         steps.actions[config.name] = "update"
         steps.updates.append(config)
-        changes = ", ".join(_config_changes(held.mcp, config)) if held.mcp is not None else "settings unknown"
-        diff.steps.append((_SERVICES, f"update {label}: {changes}"))
-        return
-    _decide_held(diff, steps, AppKind.mcp, config, held, serve_scaling(config))
+        diff.steps.append((_SERVICES, f"update {label}: {_mcp_changes(held, config)}"))
+    else:
+        steps.actions[config.name] = "keep"
 
 
-def _decide_held(
-    diff: Diff, steps: AppSteps, kind: AppKind, config: ServiceConfig, held: ServeApp | None, want: dict
-) -> None:
-    """The action on an app that serves no model and that Serve may hold under its committed name: redeployed when
-    Serve doesn't run it, rescaled when its replica fields aren't *want*, else kept."""
+def _mcp_changes(held: ServeApp, config: McpConfig) -> str:
+    if held.mcp is None:
+        return "block unknown"
+    # the block is unchanged when only Serve's replica fields drifted from it
+    return ", ".join(_config_changes(held.mcp, config)) or _scaling_changes(held.scaling, serve_scaling(config))
+
+
+def _decide_held(diff: Diff, config: PipelineConfig, held: ServeApp | None) -> None:
+    """The action on a pipeline's app that Serve may hold under its committed name: redeployed when Serve doesn't run
+    it, rescaled when its replica count isn't the config's, else kept."""
+    steps, kind, want = diff.pipeline_steps, AppKind.pipeline, config.scaling()
     name, label, app = config.name, kind.label(config.name), config.deployment_name(diff.gateway)
     if held is None or held.status in _NOT_LIVE:
         steps.actions[name] = "redeploy"

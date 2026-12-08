@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from modelship import launcher
-from modelship.deploy.actor_options import build_mcp_deployment_options
+from modelship.deploy.actor_options import MCP_GRACEFUL_SHUTDOWN_S, build_mcp_deployment_options
 from modelship.deploy.config import parse_raw_mcp, resolve_input_mcp, validate_models
 from modelship.deploy.strategy import serve_scaling
 from modelship.utils.cli import parse_args
@@ -38,14 +38,14 @@ class TestDefaults:
     def test_no_block_or_an_empty_one_is_the_defaults(self, mcp):
         assert _config([_EMBED], mcp).mcp == McpConfig()
 
-    def test_the_default_autoscales_from_zero_to_one(self):
+    def test_the_default_autoscales_from_zero_to_four(self):
         mcp = McpConfig()
-        assert mcp.autoscaling_config == AutoscalingConfig(min_replicas=0, max_replicas=1)
+        assert mcp.autoscaling_config == AutoscalingConfig(min_replicas=0, max_replicas=4)
         assert serve_scaling(mcp)["min_replicas"] == 0
         assert mcp.autoscaling_config.initial_replicas is None
 
     def test_num_replicas_alone_pins_the_count(self):
-        assert McpConfig(num_replicas=2).scaling() == {"num_replicas": 2, "autoscaling_config": None}
+        assert serve_scaling(McpConfig(num_replicas=2)) == {"num_replicas": 2}
 
     def test_the_defaults_survive_a_dump(self):
         assert McpConfig.model_validate(McpConfig().model_dump()) == McpConfig()
@@ -66,14 +66,16 @@ class TestSchema:
         with pytest.raises(ValidationError):
             McpConfig.model_validate(block)
 
-    def test_settings_leave_out_the_replica_fields(self):
-        assert McpConfig(num_replicas=3).settings() == McpConfig().settings()
-        assert McpConfig(max_ongoing_requests=5).settings() != McpConfig().settings()
+    def test_user_config_carries_the_settings_that_need_no_restart(self):
+        assert McpConfig().user_config() == {"allowed_hosts": []}
+        assert McpConfig(allowed_hosts=["B.lan", "a.lan"], max_ongoing_requests=5).user_config() == {
+            "allowed_hosts": ["a.lan", "b.lan"]
+        }
 
-    def test_node_selector_order_leaves_the_settings_alone(self):
+    def test_node_selector_order_leaves_the_block_alone(self):
         one = McpConfig(node_selector={"rack": "r1", "gpu": "fast"})
         other = McpConfig(node_selector={"gpu": "fast", "rack": "r1"})
-        assert one.settings() == other.settings()
+        assert one == other
 
 
 class TestAppName:
@@ -131,6 +133,9 @@ class TestFlags:
     def test_the_whole_block_then_its_keys(self):
         args = _args("--mcp", "{node_selector: {rack: r1}}", "--mcp.num-replicas=2")
         assert args.mcp == {"node_selector": {"rack": "r1"}, "num_replicas": 2}
+
+    def test_allowed_hosts(self):
+        assert _args("--mcp.allowed-hosts", "[ha.lan, b.lan]").mcp == {"allowed_hosts": ["ha.lan", "b.lan"]}
 
     def test_an_autoscaling_key(self):
         args = _args("--mcp.autoscaling-config.max-replicas", "3")
@@ -210,3 +215,8 @@ class TestActorOptions:
     def test_its_node_selector_alone_narrows_it(self):
         opts = build_mcp_deployment_options(McpConfig(node_selector={"modelship/hostname": "head"}), {})
         assert opts["ray_actor_options"]["label_selector"] == {"modelship/hostname": "head"}
+
+    def test_its_settings_go_in_user_config_and_a_response_outlives_a_stop(self):
+        opts = build_mcp_deployment_options(McpConfig(allowed_hosts=["ha.lan"]), {})
+        assert opts["user_config"] == {"allowed_hosts": ["ha.lan"]}
+        assert opts["graceful_shutdown_timeout_s"] == MCP_GRACEFUL_SHUTDOWN_S == 600

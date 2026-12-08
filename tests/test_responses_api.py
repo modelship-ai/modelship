@@ -18,11 +18,12 @@ import pytest
 from fastapi import HTTPException
 
 from modelship.openai.api import ModelshipAPI, _error_response
+from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses import ResponseObject, ResponseOutputMessage, ResponseOutputText, ResponseUsage
 from modelship.openai.utils.responses import ResponsesApiError
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
-from tests.conftest import build_gateway
+from tests.conftest import build_gateway, wire_mcp_app
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 
@@ -183,30 +184,46 @@ class TestResponsesRoute:
         assert body["usage"]["input_tokens"] == 1
 
 
+def _mcp_app(*items):
+    """A ready MCP app's handle whose stream gives *items*."""
+    app = MagicMock()
+
+    async def gen():
+        for item in items:
+            yield item
+
+    app.respond.options.return_value.remote.side_effect = lambda *args: gen()
+    return app
+
+
+_COMPLETED = {
+    "type": "response.completed",
+    "response": ResponseObject(
+        model="m", output=[ResponseOutputMessage(content=[ResponseOutputText(text="via the mcp app")])]
+    ).model_dump(mode="json"),
+}
+_MCP_TOOLS = [{"type": "mcp", "server_label": "s", "server_url": "http://x"}]
+
+
 class TestMcpRouting:
-    """Wiring only — behavior is covered by test_mcp_loop.py. Confirms create_response
-    swaps to mcp_loop.run_mcp_response for mcp tools, leaving handle.respond untouched."""
+    """Wiring only: a request with `mcp` tools goes to the gateway's MCP app, which runs the loop
+    (test_mcp_loop.py, test_mcp_approvals_e2e.py); any other request goes to the model as before."""
 
     @pytest.mark.asyncio
-    async def test_mcp_tool_routes_through_mcp_loop_not_handle_respond(self, api):
+    async def test_mcp_tools_go_to_the_mcp_app_with_the_models_app_name(self, api):
         handle = MagicMock()
+        handle.app_name = "m-a1b2c"
         api.models = {"m": {"m-a1b2c": handle}}
+        app = _mcp_app(McpOutcome(asked=None), _COMPLETED)
+        wire_mcp_app(api, app)
 
-        async def fake_mcp_gen():
-            yield ResponseObject(
-                model="m", output=[ResponseOutputMessage(content=[ResponseOutputText(text="via mcp loop")])]
-            )
+        result = await api.create_response(ResponsesRequest(model="m", input="hi", tools=_MCP_TOOLS), _raw_request())
 
-        request = ResponsesRequest(
-            model="m", input="hi", tools=[{"type": "mcp", "server_label": "s", "server_url": "http://x"}]
-        )
-        with patch("modelship.openai.api.mcp_loop.run_mcp_response", return_value=fake_mcp_gen()) as run_mcp:
-            result = await api.create_response(request, _raw_request())
-
-        run_mcp.assert_called_once()
         handle.respond.options.return_value.remote.assert_not_called()
+        args = app.respond.options.return_value.remote.call_args.args
+        assert args[1] == "m-a1b2c"
         body = json.loads(bytes(result.body))
-        assert body["output"][0]["content"][0]["text"] == "via mcp loop"
+        assert body["output"][0]["content"][0]["text"] == "via the mcp app"
 
     @pytest.mark.asyncio
     async def test_no_mcp_tool_uses_handle_respond_as_before(self, api):
@@ -217,18 +234,53 @@ class TestMcpRouting:
 
         handle.respond.options.return_value.remote.return_value = gen()
         api.models = {"m": {"m-a1b2c": handle}}
+        app = _mcp_app()
+        wire_mcp_app(api, app)
 
-        request = ResponsesRequest(model="m", input="hi")
-        with patch("modelship.openai.api.mcp_loop.run_mcp_response") as run_mcp:
-            await api.create_response(request, _raw_request())
+        await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
 
-        run_mcp.assert_not_called()
+        app.respond.options.return_value.remote.assert_not_called()
         handle.respond.options.return_value.remote.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_request_without_mcp_tools_needs_no_mcp_app(self, api):
+        handle = _wire(api, _response_gen())
+        api.mcp = None
+
+        await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
+
+        handle.respond.options.return_value.remote.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("route", [None, {"app": "gw.mcp", "ready": False}])
+    async def test_mcp_tools_get_503_while_the_app_isnt_ready(self, api, route):
+        _wire(api, _response_gen())
+        api.mcp = route
+
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(ResponsesRequest(model="m", input="hi", tools=_MCP_TOOLS), _raw_request())
+
+        assert (exc.value.status_code, exc.value.detail) == (503, "mcp not ready")
+
+    @pytest.mark.asyncio
+    async def test_503_when_the_apps_handle_cant_be_had(self, api):
+        _wire(api, _response_gen())
+        api.mcp = {"app": "gw.mcp", "ready": True}
+
+        with (
+            patch("modelship.openai.api.serve.get_app_handle", side_effect=KeyError("gw.mcp")),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await api.create_response(ResponsesRequest(model="m", input="hi", tools=_MCP_TOOLS), _raw_request())
+
+        assert exc.value.status_code == 503
 
     @pytest.mark.asyncio
     async def test_the_loop_context_comes_from_the_stored_chain(self, api):
         handle = MagicMock()
         api.models = {"m": {"m-a1b2c": handle}}
+        app = _mcp_app(McpOutcome(asked=None), _COMPLETED)
+        wire_mcp_app(api, app)
         asked = {
             "type": "mcp_approval_request",
             "id": "mcpr_1",
@@ -244,20 +296,10 @@ class TestMcpRouting:
             previous_response_id="resp_1",
             tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
         )
-        captured = {}
 
-        def capture(*args, context, **kwargs):
-            captured["context"] = context
+        await api.create_response(request, _raw_request())
 
-            async def gen():
-                yield ResponseObject(model="m", output=[])
-
-            return gen()
-
-        with patch("modelship.openai.api.mcp_loop.run_mcp_response", side_effect=capture):
-            await api.create_response(request, _raw_request())
-
-        context = captured["context"]
+        context = app.respond.options.return_value.remote.call_args.args[2]
         assert [(a.request["id"], a.approve) for a in context.approvals] == [("mcpr_1", True)]
         assert context.next_state().answered == ["mcpr_1"]
 

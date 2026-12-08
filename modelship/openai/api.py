@@ -36,6 +36,7 @@ from modelship.metrics import (
 from modelship.openai.auth import resolve_identity
 from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.approvals import McpState
+from modelship.openai.mcp.relay import run_on_mcp_app
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
@@ -259,8 +260,10 @@ class ModelshipAPI:
         self.expected_models: list[str] = []
         # pipeline name -> {"config": raw pipeline, "app": its app, "ready": whether it can serve}
         self.pipelines: dict[str, dict] = {}
-        # {"app", "ready"} of the gateway's MCP app; None when it has none
+        # {"app", "ready"} of the gateway's MCP app; None before the first routing snapshot
         self.mcp: dict | None = None
+        # the MCP app's handle, with its name
+        self._mcp_handle: tuple[str, DeploymentHandle] | None = None
         # pipeline app name -> its handle
         self._pipeline_apps: dict[str, DeploymentHandle] = {}
         self._started_at = time.time()
@@ -460,6 +463,22 @@ class ModelshipAPI:
             raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
         # The gateway coordinator's table maps each model to one app.
         return next(reversed(self.models[model_name].values()))
+
+    def _mcp_app(self, tracker: RequestTracker) -> DeploymentHandle:
+        """The handle of the gateway's MCP app, which runs every request with `mcp` tools; 503 while it isn't
+        ready. Ready at zero replicas too: the request then waits for one to start."""
+        route = self.mcp
+        if route is None or not route["ready"]:
+            tracker.finish("error", "mcp_not_ready")
+            raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready")
+        if self._mcp_handle is None or self._mcp_handle[0] != route["app"]:
+            try:
+                self._mcp_handle = (route["app"], serve.get_app_handle(route["app"]))
+            except Exception:
+                logger.warning("MCP app %s isn't reachable yet", route["app"], exc_info=True)
+                tracker.finish("error", "mcp_not_ready")
+                raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready") from None
+        return self._mcp_handle[1]
 
     async def _await_first(self, response_gen, model: str) -> tuple[Any, str | None]:
         """Await *response_gen*'s first item, translating a Ray-boundary failure into
@@ -692,6 +711,7 @@ class ModelshipAPI:
         tracker = RequestTracker(model, "create_response")
         with _recorded(tracker):
             handle = self._get_handle(request.model, tracker)
+            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
             headers = dict(raw_request.headers)
 
             if request.background and request.store is False:
@@ -738,6 +758,7 @@ class ModelshipAPI:
                 task = asyncio.ensure_future(
                     responses_utils.run_background(
                         handle,
+                        mcp_app,
                         request,
                         headers,
                         req_id,
@@ -760,10 +781,8 @@ class ModelshipAPI:
                     )
                 return JSONResponse(content=response_dict, status_code=200)
 
-            if mcp_loop.wants_mcp(request):
-                response_gen = mcp_loop.run_mcp_response(
-                    handle, request, headers, None, req_id, identity, context=context
-                )
+            if mcp_app is not None:
+                response_gen = run_on_mcp_app(mcp_app, handle, request, context, headers, None, req_id, identity)
             else:
                 # Under stream=True the remote() result is an async-iterable
                 # DeploymentResponseGenerator; Ray's stub widens it to a union because it
@@ -887,6 +906,7 @@ class ModelshipAPI:
 
         try:
             handle = self._get_handle(request.model, tracker)
+            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
         except HTTPException as exc:
             err = (
                 exc.err
@@ -936,16 +956,8 @@ class ModelshipAPI:
         err: ErrorResponse | None = None
         terminal_response: dict[str, Any] | None = None
         try:
-            if mcp_loop.wants_mcp(request):
-                response_gen = mcp_loop.run_mcp_response(
-                    handle,
-                    request,
-                    headers,
-                    registry,
-                    req_id,
-                    identity,
-                    context=context,
-                )
+            if mcp_app is not None:
+                response_gen = run_on_mcp_app(mcp_app, handle, request, context, headers, registry, req_id, identity)
             else:
                 response_gen = cast(
                     "DeploymentResponseGenerator[Any]",
