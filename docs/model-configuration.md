@@ -352,7 +352,7 @@ mcp:
 
 How a deploy treats it:
 
-- A request with an `mcp:` block replaces the committed block whole, in any mode: keys it leaves out go back to their defaults. Without one, `mship deploy` and a bare deploy keep the committed block, and `deploy --reconcile` and `mship start` reset it to the defaults. So `mship deploy --mcp.node-selector '{modelship/hostname: head}'` sets the node selector and resets any replica settings sent before.
+- A request with an `mcp:` block replaces the committed block whole, in any mode: keys it leaves out go back to their defaults. Without one, `mship deploy` keeps the committed block, and `deploy --reconcile` and `mship start` with models reset it to the defaults. A request with nothing in it, a bare `mship deploy` or `mship start`, keeps the block, as it keeps the committed models. So `mship deploy --mcp.node-selector '{modelship/hostname: head}'` sets the node selector and resets any replica settings sent before.
 - A change to `num_replicas` or `autoscaling_config` rescales the app in place, as a model's. Any other change re-submits it under the same name, which restarts its running replicas.
 - The app comes up, updates or rescales in step 6, with the pipelines, after the models. A switch doesn't wait for its replicas. A request that fails or is cancelled puts the committed block back.
 
