@@ -178,6 +178,17 @@ def _error_response(result: ErrorResponse) -> JSONResponse:
     return JSONResponse(content=result.model_dump(mode="json"), status_code=result._http_status)
 
 
+def _as_error_response(exc: HTTPException) -> ErrorResponse:
+    """*exc* in OpenAI's error shape, for a transport that sends errors as frames."""
+    if isinstance(exc, responses_utils.ResponsesApiError):
+        return exc.err
+    return create_error_response(
+        str(exc.detail),
+        err_type="invalid_request_error" if exc.status_code < 500 else "api_error",
+        status_code=exc.status_code,
+    )
+
+
 def _stream_error_chunk(endpoint: str, model: str, created_frame: Any, last_frame: Any) -> str:
     """SSE-encode a failure between chunks, after headers are already committed to 200
     — raising would just abort the connection with no body. Message is generic; details
@@ -711,7 +722,6 @@ class ModelshipAPI:
         tracker = RequestTracker(model, "create_response")
         with _recorded(tracker):
             handle = self._get_handle(request.model, tracker)
-            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
             headers = dict(raw_request.headers)
 
             if request.background and request.store is False:
@@ -736,6 +746,8 @@ class ModelshipAPI:
                         history.mcp, input_items_for_turn, mcp_loop.mcp_labels(request)
                     ),
                 )
+            # after every check of the request itself, so the MCP app's readiness never hides a request error
+            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
 
             logger.info(
                 "responses model=%s input_items=%s max_output_tokens=%s stream=%s store=%s previous_response_id=%s"
@@ -920,18 +932,8 @@ class ModelshipAPI:
 
         try:
             handle = self._get_handle(request.model, tracker)
-            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
         except HTTPException as exc:
-            err = (
-                exc.err
-                if isinstance(exc, responses_utils.ResponsesApiError)
-                else create_error_response(
-                    str(exc.detail),
-                    err_type="invalid_request_error" if exc.status_code < 500 else "api_error",
-                    status_code=exc.status_code,
-                )
-            )
-            await websocket.send_text(error_ws_frame(err))
+            await websocket.send_text(error_ws_frame(_as_error_response(exc)))
             return
 
         prev_id = request.previous_response_id
@@ -964,6 +966,12 @@ class ModelshipAPI:
         except responses_utils.ResponsesApiError as exc:
             tracker.finish("error", f"http_{exc.status_code}")
             await websocket.send_text(error_ws_frame(exc.err))
+            return
+        # after every check of the request itself, so the MCP app's readiness never hides a request error
+        try:
+            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
+        except HTTPException as exc:
+            await websocket.send_text(error_ws_frame(_as_error_response(exc)))
             return
 
         status, error_type = "ok", None

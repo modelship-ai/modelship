@@ -389,6 +389,22 @@ class TestMcpBackgroundWiring:
 
 class TestGuards:
     @pytest.mark.asyncio
+    async def test_background_and_store_false_is_400_while_the_mcp_app_isnt_ready(self, api):
+        api.models = {"m": {"m-a1b2c": MagicMock()}}
+        api.mcp = {"app": "gw.mcp", "ready": False}
+        request = ResponsesRequest(
+            model="m",
+            input="hi",
+            background=True,
+            store=False,
+            tools=[{"type": "mcp", "server_label": "d", "server_url": "http://x"}],
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(request, _raw_request())
+        assert exc.value.status_code == 400
+
+    @pytest.mark.asyncio
     async def test_background_and_store_false_is_400(self, api):
         _wire(api, _background_gen_factory())
         request = ResponsesRequest(model="m", input="hi", background=True, store=False)

@@ -104,9 +104,12 @@ class TestNoFirstItem:
     async def test_503_and_cancel_when_the_app_sends_nothing_in_time(self, monkeypatch):
         monkeypatch.setattr(relay, "FIRST_ITEM_TIMEOUT_S", 0.01)
         stream = _Stream(CREATED, hang=True)
-        items, _ = await _run(stream)
-        assert len(items) == 1 and isinstance(items[0], ErrorResponse)
-        assert (items[0]._http_status, items[0].error.message) == (503, "mcp not ready")
+        request = ResponsesRequest(model="m", input="hi", stream=True)
+        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), {}, _registry(), "r", "a")
+        # read as the HTTP caller does: it stops at the error and never resumes or closes the generator
+        first = await gen.__anext__()
+        assert isinstance(first, ErrorResponse)
+        assert (first._http_status, first.error.message) == (503, "mcp not ready")
         assert stream.cancelled
 
 

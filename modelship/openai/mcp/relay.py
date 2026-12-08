@@ -80,6 +80,9 @@ async def run_on_mcp_app(
             first = await asyncio.wait_for(stream.__anext__(), FIRST_ITEM_TIMEOUT_S)
         except TimeoutError:
             logger.warning("MCP app sent nothing in %d s for request %s", FIRST_ITEM_TIMEOUT_S, req_id)
+            # before the yield: a caller that stops at an error never resumes or closes this generator
+            stream.cancel()
+            ended = True
             yield mcp_not_ready()
             return
         except StopAsyncIteration:
