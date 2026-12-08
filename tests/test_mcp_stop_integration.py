@@ -78,7 +78,9 @@ def _generating(server: _SlowServer) -> dict:
 def _stream(body: dict):
     with httpx.stream("POST", f"{OPENAI_API_BASE}/responses", json={**body, "stream": True}, timeout=60) as resp:
         assert resp.status_code == 200, resp.read()
-        next(line for line in resp.iter_lines() if line.startswith("data: "))
+        # held: a dropped iterator closes the connection when it is collected
+        lines = resp.iter_lines()
+        next(line for line in lines if line.startswith("data: "))
         yield
 
 

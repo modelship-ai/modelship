@@ -503,3 +503,27 @@ class TestClient:
 
         assert slow.error == "tool 'wait' on server 'paged' timed out after 0.5s."
         assert (quick.output, quick.error) == ("hi", None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("op", ["list", "call"])
+    async def test_a_cancel_the_connection_turns_into_another_error_stays_a_cancel(self, monkeypatch, op):
+        entered = asyncio.Event()
+
+        @contextlib.asynccontextmanager
+        async def connect(_target, _handshake):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # as the SDK's task group does when its stream is torn down mid-cancel
+                raise ExceptionGroup("unhandled errors in a TaskGroup", [RuntimeError("broken stream")]) from None
+            yield
+
+        monkeypatch.setattr(mcp_client, "_connect", connect)
+        target = ClientTarget(url="http://127.0.0.1:1/mcp")
+        coro = mcp_client.list_tools("s", target) if op == "list" else mcp_client.call_tool("s", target, "t", "{}")
+        task = asyncio.create_task(coro)
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

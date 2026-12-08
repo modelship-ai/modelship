@@ -819,21 +819,28 @@ class ModelshipAPI:
         registry = get_disconnect_registry()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         current_req_id: str | None = None
+        turn: asyncio.Future[None] | None = None
+        client_left = False
 
         async def _reader() -> None:
             # Only one coroutine may call websocket.receive() at a time, so a single
             # reader task queues frames — this also lets it catch a mid-turn disconnect.
-            nonlocal current_req_id
+            nonlocal client_left
             try:
                 while True:
                     raw = await websocket.receive_text()
                     await queue.put(raw)
             except WebSocketDisconnect:
+                client_left = True
                 if current_req_id is not None:
                     try:
                         await registry.set.remote(current_req_id)
                     except RayActorError:
                         logger.warning("Disconnect registry unavailable; lost WS disconnect for %s", current_req_id)
+                # The registry stops a model call; a turn waiting on anything else, an MCP tool call, stops only
+                # when cancelled.
+                if turn is not None:
+                    turn.cancel()
                 await queue.put(None)
 
         reader_task = asyncio.ensure_future(_reader())
@@ -843,10 +850,17 @@ class ModelshipAPI:
                 if raw is None:
                     return
                 current_req_id = random_uuid()
+                turn = asyncio.ensure_future(
+                    self._run_ws_turn(websocket, identity, headers, raw, conn_cache, registry, current_req_id)
+                )
                 try:
-                    await self._run_ws_turn(websocket, identity, headers, raw, conn_cache, registry, current_req_id)
+                    await turn
+                except asyncio.CancelledError:
+                    if not client_left:
+                        raise
+                    return
                 finally:
-                    current_req_id = None
+                    current_req_id, turn = None, None
         finally:
             reader_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

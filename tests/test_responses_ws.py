@@ -585,3 +585,55 @@ class TestClientLeaving:
 
         assert ws.types == ["response.failed"]
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
+
+
+class _ScriptedSocket(_FakeWebSocket):
+    """A socket `responses_ws` reads: the frames given, then whatever `leave()` sends, a disconnect."""
+
+    def __init__(self, *frames: str):
+        super().__init__()
+        self.headers: dict[str, str] = {}
+        self._incoming: asyncio.Queue[str | None] = asyncio.Queue()
+        for frame in frames:
+            self._incoming.put_nowait(frame)
+
+    async def accept(self) -> None:
+        pass
+
+    async def receive_text(self) -> str:
+        frame = await self._incoming.get()
+        if frame is None:
+            self.client_state = WebSocketState.DISCONNECTED
+            raise WebSocketDisconnect(code=1001)
+        return frame
+
+    def leave(self) -> None:
+        self._incoming.put_nowait(None)
+
+
+class TestASocketThatCloses:
+    @pytest.mark.asyncio
+    async def test_cancels_a_turn_that_sends_nothing_and_marks_its_request(self, api):
+        stopped = asyncio.Event()
+
+        async def gen():
+            yield {"type": "response.created", "sequence_number": 0}
+            try:
+                await asyncio.Event().wait()  # an MCP tool call that never answers
+            finally:
+                stopped.set()
+
+        _wire(api, "m", gen())
+        registry = MagicMock()
+        registry.set.remote = AsyncMock()
+        ws = _ScriptedSocket(_frame(store=False))
+        with patch.dict(_ModelshipAPI.responses_ws.__globals__, {"get_disconnect_registry": lambda: registry}):
+            session = asyncio.create_task(api.responses_ws(ws))
+            async with asyncio.timeout(2):
+                while not ws.sent:
+                    await asyncio.sleep(0.01)
+            ws.leave()
+            await asyncio.wait_for(session, 2)
+
+        assert stopped.is_set()
+        registry.set.remote.assert_awaited_once()

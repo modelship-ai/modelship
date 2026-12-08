@@ -426,10 +426,13 @@ def _running_replica_ids(deployment: dict) -> list[str]:
 @pytest.mark.integration
 @pytest.mark.llama_server
 class TestMcpApp:
-    def test_every_deploy_leaves_it_running_at_zero_replicas(self, model_deployer):
+    def test_every_deploy_leaves_it_running_and_scaling_from_zero(self, model_deployer):
         model_deployer.run(*_flags("mcp-gen"), "--reconcile", log_name="mcp-gen")
         deployment = _mcp_deployment()
-        assert (deployment["app_status"], _running_replicas(deployment)) == ("RUNNING", 0)
+        # replicas an earlier MCP request started stay up for Serve's downscale delay, so the settings are checked
+        autoscaling = deployment["deployment_config"]["autoscaling_config"]
+        assert deployment["app_status"] == "RUNNING"
+        assert (autoscaling["min_replicas"], autoscaling["initial_replicas"]) == (0, None)
         model_deployer.forget()
         model_deployer.deploy()
         time.sleep(_PAST_GRACE_S)
