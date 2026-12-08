@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 import uuid
 
-from modelship.utils.home import mship_home
-
 _CONTAINER_CACHE_DIR = "/.cache"
 _CACHE_ID_FILE = ".mship-cache-id"
 
@@ -20,6 +18,12 @@ def resolve_cache_root() -> str:
     home_cache = os.path.expanduser("~/.modelship/cache")
     os.makedirs(home_cache, exist_ok=True)
     return home_cache
+
+
+def mship_home() -> str:
+    """`$MSHIP_HOME`, or `~/.modelship` when unset (the bootstrapper's default, which it doesn't export), as an
+    absolute path."""
+    return os.path.abspath(os.path.expanduser(os.environ.get("MSHIP_HOME") or "~/.modelship"))
 
 
 def resolve_node_cache_root() -> str:

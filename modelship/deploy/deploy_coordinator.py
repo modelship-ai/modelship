@@ -56,6 +56,8 @@ if TYPE_CHECKING:
 
 logger = get_logger("deploy_coordinator")
 
+_NAME_RELEASE_TIMEOUT_S = 30
+
 COORDINATOR_ACTOR_NAME = "modelship-deploy-coordinator"
 COORDINATOR_NAMESPACE = "modelship"
 
@@ -442,6 +444,10 @@ class DeployCoordinator:
         ask, for the secrets their configured servers name."""
         return self._secrets.value(name)
 
+    async def secrets_file(self) -> str:
+        """The path of the secrets file this coordinator reads; `get_or_create_coordinator` compares it."""
+        return self._secrets.path
+
     async def reset_routing(self, gateway_name: str) -> int:
         """Routes the gateway by its committed version again; returns the routing seq."""
         async with self._version_locks[gateway_name]:
@@ -663,7 +669,24 @@ def find_coordinator() -> Any:
 
 
 def get_or_create_coordinator():
-    """Return the cluster-wide deploy coordinator handle, creating it on the head node if absent."""
+    """Return the cluster-wide deploy coordinator handle, creating it on the head node if absent. One kept from an
+    earlier head (a Redis-backed GCS) that reads another secrets file is replaced, since its path came from the
+    runtime_env it was created with, which a restart keeps."""
+    # resolved here, where `mship start --secrets-file` and MSHIP_HOME apply
+    path = secrets_path()
+    handle = _coordinator_actor(path)
+    kept = ray.get(handle.secrets_file.remote())
+    if kept == path:
+        return handle
+    logger.info(
+        "Replacing the deploy coordinator kept from the last head: it reads secrets file %s, not %s", kept, path
+    )
+    _kill(handle)
+    _wait_until_gone()
+    return _coordinator_actor(path)
+
+
+def _coordinator_actor(secrets_file: str):
     return DeployCoordinator.options(
         name=COORDINATOR_ACTOR_NAME,
         namespace=COORDINATOR_NAMESPACE,
@@ -675,8 +698,16 @@ def get_or_create_coordinator():
             "env_vars": build_env_vars(DEPLOY_COORDINATOR_ENV_VARS + GATEWAY_SIZING_ENV_VARS)
             | cluster_env_vars()
             | state_store_env_var()
-            # resolved here, where `mship start --secrets-file` and MSHIP_HOME apply
-            | {SECRETS_FILE_ENV: secrets_path()}
+            | {SECRETS_FILE_ENV: secrets_file}
         },
         **head_node_options(),
     ).remote()
+
+
+def _wait_until_gone() -> None:
+    """Wait for a killed coordinator's name to be released, so the next create makes a new actor."""
+    deadline = time.monotonic() + _NAME_RELEASE_TIMEOUT_S
+    while find_coordinator() is not None:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"The killed deploy coordinator still holds its name after {_NAME_RELEASE_TIMEOUT_S} s")
+        time.sleep(0.1)

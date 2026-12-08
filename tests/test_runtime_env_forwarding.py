@@ -120,7 +120,7 @@ class TestHeadActorCreation:
     @pytest.mark.parametrize(
         ("actor", "create"),
         [
-            (deploy_coordinator.DeployCoordinator, deploy_coordinator.get_or_create_coordinator),
+            (deploy_coordinator.DeployCoordinator, lambda: deploy_coordinator._coordinator_actor("/secrets.yaml")),
             (gateway_coordinator.GatewayCoordinator, gateway_coordinator.get_or_create_gateway_coordinator),
             (worker.DeployWorker, lambda: worker.create_worker("deploy-coordinator")),
             (download_leases.DownloadLeases, download_leases.get_or_create_leases),
@@ -154,7 +154,7 @@ class TestHeadActorCreation:
             patch.dict(os.environ, {"MSHIP_STATE_STORE": "redis://host:6379/0"}, clear=True),
             patch.object(deploy_coordinator.DeployCoordinator, "options") as options,
         ):
-            deploy_coordinator.get_or_create_coordinator()
+            deploy_coordinator._coordinator_actor("/secrets.yaml")
         assert options.call_args.kwargs["runtime_env"]["env_vars"]["MSHIP_STATE_STORE"] == "redis://host:6379/0"
 
     def test_the_deploy_coordinator_is_created_with_the_gateway_sizing(self):
@@ -162,7 +162,7 @@ class TestHeadActorCreation:
             patch.dict(os.environ, {"MSHIP_GATEWAY_MAX_REPLICAS": "8"}, clear=True),
             patch.object(deploy_coordinator.DeployCoordinator, "options") as options,
         ):
-            deploy_coordinator.get_or_create_coordinator()
+            deploy_coordinator._coordinator_actor("/secrets.yaml")
         assert options.call_args.kwargs["runtime_env"]["env_vars"]["MSHIP_GATEWAY_MAX_REPLICAS"] == "8"
 
     def test_the_deploy_worker_is_created_with_the_store_uri(self):

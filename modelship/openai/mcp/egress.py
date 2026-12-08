@@ -49,9 +49,13 @@ def is_metadata_host(hostname: str) -> bool:
     if hostname.lower() in _METADATA_HOSTS:
         return True
     try:
-        return ipaddress.ip_address(hostname) in _METADATA_NETWORK
+        address = ipaddress.ip_address(hostname)
     except ValueError:
         return False
+    # an IPv4-mapped IPv6 address (::ffff:169.254.169.254) reaches the IPv4 host it maps
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address in _METADATA_NETWORK
 
 
 __all__ = ["EgressPolicy", "is_metadata_host"]

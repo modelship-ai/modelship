@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from modelship.logging import get_logger
-from modelship.utils.home import mship_home
+from modelship.utils.cache import mship_home
 
 logger = get_logger("deploy.secrets")
 

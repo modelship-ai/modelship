@@ -33,6 +33,7 @@ class TestMcpServerConfig:
             ("http:///mcp", "http or https"),
             ("http://user:pw@ha.lan/mcp", "user or password"),
             ("http://169.254.169.254/mcp", "metadata"),
+            ("http://[::ffff:169.254.169.254]/mcp", "metadata"),
             ("http://metadata.google.internal/mcp", "metadata"),
         ],
     )
