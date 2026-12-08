@@ -372,7 +372,7 @@ class TestMcpBackgroundWiring:
     @pytest.mark.asyncio
     async def test_503_before_anything_is_stored_while_the_app_isnt_ready(self, api):
         api.models = {"m": {"m-a1b2c": MagicMock()}}
-        api.mcp = {"app": "gw.mcp", "ready": False}
+        api.mcp.update({"app": "gw.mcp", "ready": False})
         request = ResponsesRequest(
             model="m",
             input="hi",
@@ -391,7 +391,7 @@ class TestGuards:
     @pytest.mark.asyncio
     async def test_background_and_store_false_is_400_while_the_mcp_app_isnt_ready(self, api):
         api.models = {"m": {"m-a1b2c": MagicMock()}}
-        api.mcp = {"app": "gw.mcp", "ready": False}
+        api.mcp.update({"app": "gw.mcp", "ready": False})
         request = ResponsesRequest(
             model="m",
             input="hi",

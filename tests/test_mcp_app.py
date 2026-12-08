@@ -1,16 +1,22 @@
-"""The MCP app's replica (`modelship/infer/mcp_deployment.py`): its settings from `user_config` and its `respond`."""
+"""The MCP app's replica (`modelship/infer/mcp_deployment.py`): its settings from `user_config`, its `respond`, and the
+single listings and calls it answers by `ServerRef`."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from modelship.infer import mcp_deployment
 from modelship.infer.mcp_deployment import McpDeployment
+from modelship.openai.mcp.client import McpFailure
 from modelship.openai.mcp.credentials import Credentials
 from modelship.openai.mcp.egress import EgressPolicy
 from modelship.openai.mcp.loop import McpLoopContext
+from modelship.openai.mcp.policy import ToolPolicy
+from modelship.openai.mcp.servers import ClientServerRef, ClientTarget, ConfiguredServerRef
 from modelship.openai.protocol import ErrorResponse, ResponsesRequest
-from modelship.utils.config_schema import McpAppConfig, McpConfig
+from modelship.utils.config_schema import McpAppConfig, McpConfig, McpServerConfig
+from tests.test_mcp_e2e import _serve
 
 _App = McpDeployment.func_or_class
 
@@ -70,3 +76,116 @@ class TestRespond:
             first = replica._model("gw.m-1")
             assert replica._model("gw.m-1") is first
         lookup.assert_called_once_with("gw.m-1")
+
+
+def _recording_bearer(app, bearers: list[str | None]):
+    """*app*, noting each request's Authorization header in *bearers*."""
+
+    async def wrapped(scope, receive, send):
+        if scope["type"] == "http":
+            bearers.append(dict(scope["headers"]).get(b"authorization", b"").decode() or None)
+        await app(scope, receive, send)
+
+    return wrapped
+
+
+@pytest.fixture(scope="module")
+def tools_server():
+    """Tools ``roll`` and ``flip``; yields its URL, the methods it was sent and each request's Authorization."""
+    server = MCPServer("tools")
+
+    @server.tool()
+    def roll(num_dice: int) -> str:
+        """Roll num_dice six-sided dice."""
+        return f"total: {num_dice * 3}"
+
+    @server.tool()
+    def flip() -> str:
+        """Flip a coin."""
+        return "heads"
+
+    seen: list[str] = []
+    bearers: list[str | None] = []
+    with _serve(server, 8939, seen, wrap=lambda app: _recording_bearer(app, bearers)) as url:
+        yield url, seen, bearers
+
+
+@pytest.fixture
+def tools(tools_server):
+    url, seen, bearers = tools_server
+    seen.clear()
+    bearers.clear()
+    return url, seen, bearers
+
+
+def _configured_replica(url: str, **fields) -> object:
+    home = {"name": "home", "url": url, "authorization": {"secret": "ha_token"}, **fields}
+    return _replica(McpAppConfig(servers=[home]))
+
+
+class TestListTools:
+    @pytest.mark.asyncio
+    async def test_a_client_server_outside_allowed_hosts_is_refused(self, tools, plain_http_mcp_servers):
+        url, seen, _ = tools
+        replica = _replica(McpConfig(allowed_hosts=["ha.lan"]))
+        listing = await replica.list_tools(ClientServerRef("s", ClientTarget(url)))
+        assert listing.outcome.error == "mcp server_url host '127.0.0.1' is not in mcp.allowed_hosts."
+        assert seen == []
+
+    @pytest.mark.asyncio
+    async def test_a_plain_http_client_server_is_refused(self, tools):
+        url, seen, _ = tools
+        listing = await _replica().list_tools(ClientServerRef("s", ClientTarget(url)))
+        assert listing.outcome.error is not None and "https" in listing.outcome.error
+        assert seen == []
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_configured_server_is_refused(self):
+        listing = await _replica().list_tools(ConfiguredServerRef("home"))
+        assert listing.outcome.error == "mcp server 'home' isn't configured."
+
+    @pytest.mark.asyncio
+    async def test_a_configured_server_offers_its_tools_less_the_declined_with_its_policy(self, tools):
+        url, _, bearers = tools
+        replica = _configured_replica(url, declined_tools=["flip"], require_approval="never")
+        listing = await replica.list_tools(ConfiguredServerRef("home"))
+        assert [tool.name for tool in listing.outcome.tools] == ["roll"]
+        assert listing.policy == McpServerConfig(name="home", url=url, require_approval="never").policy()
+        assert set(bearers) == {"Bearer token"}
+
+    @pytest.mark.asyncio
+    async def test_a_client_server_offers_its_allowed_tools(self, tools, plain_http_mcp_servers):
+        url, _, _ = tools
+        policy = ToolPolicy.parse(allowed_tools=["flip"])
+        listing = await _replica().list_tools(ClientServerRef("s", ClientTarget(url), policy))
+        assert [tool.name for tool in listing.outcome.tools] == ["flip"]
+        assert listing.policy == policy
+        assert listing.outcome.handshake is not None
+
+
+class TestCallTool:
+    @pytest.mark.asyncio
+    async def test_a_refused_server_is_a_tool_execution_error(self, tools):
+        _, seen, _ = tools
+        outcome = await _replica().call_tool(ConfiguredServerRef("home"), "roll", "{}")
+        message = "mcp server 'home' isn't configured."
+        assert (outcome.error, outcome.failure) == (message, McpFailure("tool_execution_error", message))
+        assert seen == []
+
+    @pytest.mark.asyncio
+    async def test_a_configured_servers_call_carries_its_bearer(self, tools):
+        url, _, bearers = tools
+        outcome = await _configured_replica(url).call_tool(ConfiguredServerRef("home"), "roll", '{"num_dice": 2}')
+        assert (outcome.output, outcome.error) == ("total: 6", None)
+        assert set(bearers) == {"Bearer token"}
+
+    @pytest.mark.asyncio
+    async def test_a_call_given_the_listings_handshake_sends_only_tools_call(self, tools, plain_http_mcp_servers):
+        url, seen, _ = tools
+        replica = _replica()
+        ref = ClientServerRef("s", ClientTarget(url))
+        listing = await replica.list_tools(ref)
+        seen.clear()
+        outcome = await replica.call_tool(ref, "flip", "{}", listing.outcome.handshake)
+        assert outcome.output == "heads"
+        assert seen == ["tools/call"]

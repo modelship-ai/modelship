@@ -50,4 +50,25 @@ class McpServer:
         return [tool for tool in allowed if tool.name not in self.configured.declined]
 
 
-__all__ = ["ClientTarget", "Configured", "McpServer"]
+@dataclass(frozen=True)
+class ClientServerRef:
+    """How a caller outside the MCP app names a server a client gave: its label, where it is (credentials
+    included) and the policy its tools follow."""
+
+    label: str
+    target: ClientTarget
+    policy: ToolPolicy = field(default_factory=ToolPolicy)
+
+
+@dataclass(frozen=True)
+class ConfiguredServerRef:
+    """How a caller outside the MCP app names a server of the operator's ``mcp.servers``: by name only; the app
+    holds its URL, policy and secret."""
+
+    name: str
+
+
+ServerRef = ClientServerRef | ConfiguredServerRef
+
+
+__all__ = ["ClientServerRef", "ClientTarget", "Configured", "ConfiguredServerRef", "McpServer", "ServerRef"]

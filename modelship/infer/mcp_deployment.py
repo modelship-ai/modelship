@@ -1,7 +1,8 @@
 """The MCP app: one Serve deployment per gateway, `<gateway>.mcp`, which runs every `/v1/responses` request with `mcp`
 tools or to a model with `mcp_servers` (`openai/mcp/loop.py`): it lists and calls the MCP servers and calls the
-request's model, and the gateway relays its stream (`openai/mcp/relay.py`). Every gateway has it; it autoscales from
-zero by default, so it holds no replica until an MCP request comes.
+request's model, and the gateway relays its stream (`openai/mcp/relay.py`). A realtime session lists and calls
+through it one request at a time (`list_tools`, `call_tool`), naming each server by a `ServerRef`. Every gateway has
+it; it autoscales from zero by default, so it holds no replica until an MCP request comes.
 
 The configured servers and each model's selection come with `user_config` (`McpAppConfig`), so a change reaches the
 running replicas. A server's bearer is never in it: a replica asks the deploy coordinator for the secret by name the
@@ -21,11 +22,19 @@ from modelship.deploy.deploy_coordinator import find_coordinator
 from modelship.deploy.replica_reports import report_initialised, report_stopping
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import stamp_gateway
+from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
 from modelship.openai.mcp.credentials import Credentials
 from modelship.openai.mcp.egress import EgressPolicy
-from modelship.openai.mcp.executor import LocalExecutor
+from modelship.openai.mcp.executor import LocalExecutor, ServerListing, list_offered
 from modelship.openai.mcp.loop import McpLoopContext, stream_mcp_response
-from modelship.openai.mcp.servers import ClientTarget, Configured, McpServer
+from modelship.openai.mcp.policy import ToolPolicy
+from modelship.openai.mcp.servers import (
+    ClientTarget,
+    Configured,
+    ConfiguredServerRef,
+    McpServer,
+    ServerRef,
+)
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.utils.config_schema import McpConfig, McpServerConfig, parse_mcp_app_name
 
@@ -85,15 +94,52 @@ class McpDeployment:
         ):
             yield item
 
+    async def list_tools(self, ref: ServerRef) -> ServerListing:
+        """The tools the server *ref* names offers, listed as a Responses request lists them."""
+        server = self._server(ref)
+        if isinstance(server, str):
+            return ServerListing(ListOutcome(error=server), ToolPolicy())
+        listing = await list_offered(LocalExecutor(self._credentials), server)
+        if listing.outcome.error is not None:
+            logger.info("mcp server %r: listing failed: %s", server.label, listing.outcome.error)
+        return listing
+
+    async def call_tool(
+        self, ref: ServerRef, name: str, arguments: str, handshake: Handshake | None = None
+    ) -> CallOutcome:
+        """Calls tool *name* of the server *ref* names with the JSON *arguments*; with the *handshake* its listing
+        returned, the call sends only ``tools/call``."""
+        server = self._server(ref)
+        if isinstance(server, str):
+            return CallOutcome(error=server, failure=McpFailure("tool_execution_error", server))
+        handshakes = {server.label: handshake} if handshake is not None else None
+        outcome = await LocalExecutor(self._credentials, handshakes=handshakes).call_tool(server, name, arguments)
+        if outcome.error is not None:
+            logger.info("mcp server %r: %s", server.label, outcome.error)
+        return outcome
+
+    def _server(self, ref: ServerRef) -> McpServer | str:
+        """The server *ref* names, or why it can't be reached: a client's is checked against the egress policy as a
+        Responses request's is."""
+        if isinstance(ref, ConfiguredServerRef):
+            server = self._configured(ref.name)
+            return server if server is not None else f"mcp server {ref.name!r} isn't configured."
+        if (reason := self._egress.check(ref.target.url)) is not None:
+            return reason
+        return McpServer(label=ref.label, target=ref.target, policy=ref.policy)
+
     def _configured_for(self, model: str) -> list[McpServer]:
         """The configured servers *model* selects, in its order."""
         servers = []
         for name in self._selections.get(model, []):
-            if (server := self._servers.get(name)) is not None:
+            if (server := self._configured(name)) is not None:
                 servers.append(server)
             else:
                 logger.warning("model %r selects mcp server %r, which this replica doesn't have", model, name)
         return servers
+
+    def _configured(self, name: str) -> McpServer | None:
+        return self._servers.get(name)
 
     def _model(self, app_name: str) -> DeploymentHandle:
         handle = self._models.get(app_name)

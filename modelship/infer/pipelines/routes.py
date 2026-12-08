@@ -1,6 +1,6 @@
-"""A pipeline replica's view of its gateway's models: the model -> app table the gateway coordinator computes,
-followed the way the gateway's replicas follow it. Each poll reports the routing version the table was built from,
-so a deploy's switch waits for the pipeline's replicas as for the gateway's."""
+"""A pipeline replica's view of its gateway's models: the model -> app table the gateway coordinator computes, and
+its MCP app (`mcp`), followed the way the gateway's replicas follow them. Each poll reports the routing version the
+table was built from, so a deploy's switch waits for the pipeline's replicas as for the gateway's."""
 
 import asyncio
 from typing import Any, Literal, cast
@@ -9,6 +9,7 @@ from ray import serve
 from ray.serve.handle import DeploymentHandle
 
 from modelship.logging import get_logger
+from modelship.openai.mcp.route import McpRoute
 
 logger = get_logger("pipeline")
 
@@ -29,6 +30,7 @@ class ModelRoutes:
         # model -> (app, its handle)
         self._handles: dict[str, tuple[str, DeploymentHandle]] = {}
         self._expected: set[str] = set()
+        self.mcp = McpRoute()
         self._generation = 0
         self._routing: int | None = None
         self._coordinator: Any = None
@@ -82,6 +84,8 @@ class ModelRoutes:
     def _apply(self, snapshot: dict) -> None:
         """Takes *snapshot*'s table; an app that can't be reached yet stays out, and the generation stays where it
         was, so the next poll tries again."""
+        # before the model apps, which raise when one can't be reached yet
+        self.mcp.update(snapshot.get("mcp"))
         handles: dict[str, tuple[str, DeploymentHandle]] = {}
         failed: list[str] = []
         for app, model in snapshot.get("models", {}).items():

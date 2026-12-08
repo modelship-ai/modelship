@@ -72,8 +72,11 @@ def _serve(
     *,
     stall_first_call: bool = False,
     older_protocol: bool = False,
+    wrap=None,
 ):
     app = _recording(server.streamable_http_app(), seen, stall_first_call, older_protocol)
+    if wrap is not None:
+        app = wrap(app)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     uv_server = uvicorn.Server(config)
 

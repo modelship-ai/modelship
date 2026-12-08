@@ -260,6 +260,17 @@ class TestModelRoutes:
         assert routes.state("qwen") == "starting"
         assert (routes._generation, routes._routing) == (0, None)
 
+    def test_it_takes_the_snapshots_mcp_entry_even_while_a_model_app_isnt_reachable(self, monkeypatch):
+        def get_app_handle(app):
+            raise RuntimeError("not yet")
+
+        monkeypatch.setattr(routes_module.serve, "get_app_handle", get_app_handle)
+        routes = ModelRoutes("gw", "p1")
+        mcp = {"app": "gw.mcp", "ready": True, "servers": {"qwen": ["home"]}}
+        with pytest.raises(RuntimeError, match="not reachable yet"):
+            routes._apply({**SNAPSHOT, "mcp": mcp})
+        assert routes.mcp.servers("qwen") == ["home"]
+
 
 class _Base(DeploymentBase):
     def __init__(self) -> None:

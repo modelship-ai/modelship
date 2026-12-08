@@ -36,7 +36,7 @@ from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import Approval, McpState
 from modelship.openai.mcp.egress import EgressPolicy
-from modelship.openai.mcp.executor import LocalExecutor, McpExecutor
+from modelship.openai.mcp.executor import LocalExecutor, McpExecutor, list_offered
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.queue import ApprovedCall, CallQueue, ToolIndex
 from modelship.openai.mcp.servers import McpServer
@@ -100,13 +100,6 @@ def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsT
     except ValidationError:
         return None
     return server.offered(tools)
-
-
-def _warn_declined_unknown(server: McpServer, tools: list[McpListToolsTool]) -> None:
-    if server.configured is None:
-        return
-    if unknown := sorted(server.configured.declined - {tool.name for tool in tools}):
-        logger.warning("mcp server %r offers no tool %s, which declined_tools names", server.label, ", ".join(unknown))
 
 
 @dataclass
@@ -261,7 +254,7 @@ class McpResponse:
                 item = McpListToolsItem(id=f"mcpl_{random_uuid()}", server_label=server.label, tools=[])
                 yield stamp("response.output_item.added", oi, item=item.model_dump(mode="json"))
                 yield stamp("response.mcp_list_tools.in_progress", oi, item_id=item.id)
-                listing = await self._executor.list_tools(server)
+                listing = (await list_offered(self._executor, server)).outcome
                 if listing.error is not None:
                     item = item.model_copy(update={"error": listing.error})
                     self._output.put(oi, item.model_dump(mode="json"))
@@ -271,8 +264,7 @@ class McpResponse:
                         continue
                     self._fail(f"mcp server {server.label!r} discovery failed: {listing.error}", "server_error")
                     return
-                _warn_declined_unknown(server, listing.tools)
-                tools = server.offered(listing.tools)
+                tools = listing.tools
                 item = item.model_copy(update={"tools": tools})
                 self._output.put(oi, item.model_dump(mode="json"))
                 yield stamp("response.mcp_list_tools.completed", oi, item_id=item.id)
