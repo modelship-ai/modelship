@@ -269,15 +269,18 @@ def _send(args, gateway_name: str, coordinator, reconcile: bool) -> dict:
     import ray
 
     from modelship.deploy.actor_options import deploy_env_vars
-    from modelship.deploy.config import resolve_input_models, resolve_input_pipelines
+    from modelship.deploy.config import resolve_input_mcp, resolve_input_models, resolve_input_pipelines
     from modelship.deploy.ledger import DeployRequest
 
     from_job = getattr(args, "config_from_job", False)
-    named = args.config is not None or args.models is not None or getattr(args, "pipelines", None) is not None
+    cli_entries = (getattr(args, name, None) is not None for name in ("models", "pipelines", "mcp"))
+    named = args.config is not None or any(cli_entries)
     bare = not named and not from_job and reconcile
     models = None if bare else resolve_input_models(args)
     pipelines = None if bare else resolve_input_pipelines(args)
-    if models is None and pipelines is not None:
+    mcp = None if bare else resolve_input_mcp(args)
+    # pipelines or an mcp: block alone are a request, with no models of their own
+    if models is None and (pipelines is not None or mcp is not None):
         models = []
     if models is None:
         logger.info("No models given: redeploying gateway %r's committed models that are missing.", gateway_name)
@@ -289,6 +292,7 @@ def _send(args, gateway_name: str, coordinator, reconcile: bool) -> dict:
         models=models,
         env=deploy_env_vars(),
         pipelines=pipelines,
+        mcp=mcp,
     )
 
     receipt: dict = ray.get(coordinator.submit.remote(request))

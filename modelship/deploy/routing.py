@@ -18,6 +18,8 @@ class Routing:
     expected: list[str]
     # pipeline name -> {"config": raw pipeline, "app": its app, "ready": whether that app can serve}
     pipelines: dict[str, dict] = field(default_factory=dict)
+    # {"app": the MCP app, "ready": whether it can serve}; None when the gateway has none
+    mcp: dict | None = None
 
 
 def can_serve(app: ApplicationStatusOverview) -> bool:
@@ -64,14 +66,21 @@ def compute_routing(
     targets: Mapping[str, str],
     apps: Mapping[str, ApplicationStatusOverview],
     pipelines: Mapping[str, dict] | None = None,
+    mcp: dict | None = None,
 ) -> Routing | None:
-    """Each model's app from *targets* (model -> app), while it can serve, and each of *pipelines* (name ->
-    {"config", "app"}) with whether its app can serve. None when *apps* lacks the gateway's own app."""
+    """Each model's app from *targets* (model -> app), while it can serve, each of *pipelines* (name ->
+    {"config", "app"}) and the *mcp* app ({"app"}), each with whether its app can serve. None when *apps* lacks
+    the gateway's own app."""
     if gateway_name not in apps:
         return None
+
+    def ready(service: dict) -> dict:
+        return {**service, "ready": (app := service["app"]) in apps and can_serve(apps[app])}
+
     models = {app: model for model, app in targets.items() if app in apps and can_serve(apps[app])}
-    ready = {
-        name: {**pipeline, "ready": (app := pipeline["app"]) in apps and can_serve(apps[app])}
-        for name, pipeline in (pipelines or {}).items()
-    }
-    return Routing(models=models, expected=list(targets), pipelines=ready)
+    return Routing(
+        models=models,
+        expected=list(targets),
+        pipelines={name: ready(pipeline) for name, pipeline in (pipelines or {}).items()},
+        mcp=ready(mcp) if mcp is not None else None,
+    )

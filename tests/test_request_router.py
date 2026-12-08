@@ -385,7 +385,7 @@ class TestDeploymentRouting:
         submitted = []
         monkeypatch.setattr(strategy.serve, "run_many", lambda targets, **_: submitted.extend(targets))
         strategy._run(MODEL, "gw.m-0123456789", {}, LoggingConfig())
-        strategy._run_pipeline(PIPELINE, "gw.voice-p0123456789", {}, LoggingConfig())
+        strategy._run_service(PIPELINE, "gw.voice-p0123456789", {}, LoggingConfig())
 
         routers = [t.target._bound_deployment._deployment_config.request_router_config for t in submitted]
         assert routers == [

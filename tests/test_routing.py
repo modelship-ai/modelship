@@ -127,3 +127,23 @@ class TestPipelines:
         routing = compute_routing("gw", {}, {"gw": _app()}, pipelines)
         assert routing is not None
         assert routing.pipelines["chat"]["ready"] is False
+
+
+class TestMcp:
+    APP = "gw.mcp"
+
+    def test_the_app_is_ready_once_it_can_serve(self):
+        starting = compute_routing(
+            "gw", {}, {"gw": _app(), self.APP: _app(ApplicationStatus.DEPLOYING, running=0)}, mcp={"app": self.APP}
+        )
+        assert starting is not None and starting.mcp == {"app": self.APP, "ready": False}
+        running = compute_routing("gw", {}, {"gw": _app(), self.APP: _app()}, mcp={"app": self.APP})
+        assert running is not None and running.mcp == {"app": self.APP, "ready": True}
+
+    def test_a_missing_app_is_not_ready(self):
+        routing = compute_routing("gw", {}, {"gw": _app()}, mcp={"app": self.APP})
+        assert routing is not None and routing.mcp == {"app": self.APP, "ready": False}
+
+    def test_none_without_one(self):
+        routing = compute_routing("gw", {}, {"gw": _app()})
+        assert routing is not None and routing.mcp is None

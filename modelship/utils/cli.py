@@ -8,7 +8,16 @@ import re
 import sys
 from pathlib import Path
 
-from modelship.utils.model_flags import MODEL, PIPELINE, Group, add_group_help, group_entry, split_groups
+from modelship.utils.model_flags import (
+    MCP,
+    MODEL,
+    PIPELINE,
+    Group,
+    add_group_help,
+    group_entry,
+    mcp_entry,
+    split_groups,
+)
 from modelship.utils.model_ref import parse_model_ref
 
 # Marks a `--model` path as a file rather than a directory when it doesn't
@@ -161,6 +170,7 @@ def parse_args(command: str, argv: list[str] | None = None) -> argparse.Namespac
     try:
         args.models = _models_from_groups([group for group in groups if group.kind is MODEL])
         args.pipelines = [group_entry(group) for group in groups if group.kind is PIPELINE] or None
+        args.mcp = next((mcp_entry(group) for group in groups if group.kind is MCP), None)
     except ValueError as e:
         parser.error(str(e))
     if command == "join" and not (args.gcs_address or os.environ.get("MSHIP_GCS_ADDRESS")):
@@ -168,9 +178,9 @@ def parse_args(command: str, argv: list[str] | None = None) -> argparse.Namespac
     url = args.ray_dashboard_url or os.environ.get("MSHIP_RAY_DASHBOARD_URL") if command == "deploy" else None
     if url and not re.match(r"https?://", url):
         parser.error(f"--ray-dashboard-url takes a URL, e.g. http://{url}; got {url!r}.")
-    cli_entries = args.models is not None or args.pipelines is not None
+    cli_entries = args.models is not None or args.pipelines is not None or args.mcp is not None
     if command == "deploy" and args.config_from_job and (args.config is not None or cli_entries):
-        parser.error("--config-from-job takes no --config, --model or --pipeline.")
+        parser.error("--config-from-job takes no --config, --model, --pipeline or --mcp.")
     if command == "deploy" and args.cancel is not None:
         _check_cancel_args(parser, args)
     elif command in ("start", "deploy"):
@@ -192,6 +202,8 @@ def _check_cancel_args(parser: argparse.ArgumentParser, args: argparse.Namespace
         given.append("--model")
     if args.pipelines is not None:
         given.append("--pipeline")
+    if args.mcp is not None:
+        given.append("--mcp")
     if given:
         parser.error(f"--cancel takes no model options: {', '.join(given)}.")
 
@@ -210,6 +222,11 @@ def _check_model_args(parser: argparse.ArgumentParser, args: argparse.Namespace)
         parser.error(
             "--pipeline and --config are mutually exclusive: --pipeline deploys the pipelines it opens, "
             "--config deploys those in a models.yaml. Add the pipelines to the file instead."
+        )
+    if args.mcp is not None:
+        parser.error(
+            "--mcp and --config are mutually exclusive: --mcp sets the mcp: block, --config deploys the one in a "
+            "models.yaml. Add the block to the file instead."
         )
 
 

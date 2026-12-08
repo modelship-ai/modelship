@@ -16,14 +16,14 @@ from ray.serve.schema import ApplicationStatus, ApplicationStatusOverview
 
 from modelship.deploy.actor_options import build_cache_env_vars, build_deployment_options, total_gpu_reservation
 from modelship.deploy.config import resolve_all_model_sources
-from modelship.deploy.diff import Diff, Rescale
-from modelship.deploy.ledger import DeployRequest, to_config
-from modelship.deploy.strategy import live_app, rescale_app, submit_app, submit_pipeline_app
+from modelship.deploy.diff import Diff, Rescale, ServiceConfig
+from modelship.deploy.ledger import DeployRequest, Served, to_config
+from modelship.deploy.strategy import live_app, rescale_app, submit_app, submit_service_app
 from modelship.infer.infer_config import ModelshipConfig, ModelshipModelConfig
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.state import state_store_env_var
 from modelship.utils import head_node_options
-from modelship.utils.config_schema import PipelineConfig
+from modelship.utils.config_schema import AppKind, app_kind
 from modelship.utils.runtime_env import cluster_env_vars
 
 logger = get_logger("deploy")
@@ -41,14 +41,9 @@ _STARTS_AS = {
     "replace": "coming up",
     "redeploy": "coming up",
     "rescale": "rescaling",
-    "update": "updated",
+    "update": "coming up",
     "keep": "unchanged",
 }
-
-
-def _result_key(name: str, pipeline: bool) -> str:
-    """A model's or a pipeline's key in a request's results."""
-    return f"pipeline {name}" if pipeline else name
 
 
 class RequestFailedError(Exception):
@@ -119,18 +114,14 @@ class DeployLedger:
     def rollback_diff(self, gateway_name: str) -> Diff | None:
         return self._call("rollback_diff", gateway_name)
 
-    def switch(
-        self, request_id: str, gateway_name: str, models: list[dict], pipelines: list[dict] | None = None
-    ) -> int:
-        return self._call("switch", request_id, gateway_name, models, pipelines)
+    def switch(self, request_id: str, gateway_name: str, served: Served) -> int:
+        return self._call("switch", request_id, gateway_name, served)
 
     def reset_routing(self, gateway_name: str) -> int:
         return self._call("reset_routing", gateway_name)
 
-    def commit(
-        self, request_id: str, gateway_name: str, models: list[dict], pipelines: list[dict] | None = None
-    ) -> int | None:
-        return self._call("commit", request_id, gateway_name, models, pipelines)
+    def commit(self, request_id: str, gateway_name: str, served: Served) -> int | None:
+        return self._call("commit", request_id, gateway_name, served)
 
 
 class GatewayReplicas:
@@ -159,8 +150,8 @@ def roll_back(
     switching: bool,
     switch_timeout: float,
 ) -> list[str]:
-    """Routes the gateway back to its committed version, deletes each of its apps that version doesn't name,
-    then gives the apps it names that version's replica-count fields."""
+    """Routes the gateway back to its committed version, deletes each of its apps that version doesn't name, gives
+    the apps it names that version's replica-count fields, and the MCP app that version's block."""
     routing = ledger.reset_routing(gateway_name)
     if switching and not replicas.wait_switched(gateway_name, routing, switch_timeout):
         logger.warning(
@@ -175,7 +166,8 @@ def roll_back(
     if diff.leftovers:
         logger.info("Rolling back gateway %s: deleting %s", gateway_name, ", ".join(diff.leftovers))
     delete_apps(diff.leftovers, read_until_readable)
-    restore_scaling(gateway_name, diff.scale_downs + diff.scale_ups + diff.pipeline_rescales)
+    restore_scaling(gateway_name, diff.rescales())
+    restore_settings(gateway_name, diff.mcp_steps.updates)
     return diff.leftovers
 
 
@@ -200,9 +192,21 @@ def restore_scaling(gateway_name: str, rescales: list[Rescale]) -> None:
             time.sleep(POLL_SECONDS)
 
 
+def restore_settings(gateway_name: str, updates: list[ServiceConfig]) -> None:
+    """Re-submits each of *updates*, an app the request updated in place, with the committed config; Serve brings it
+    up without a wait here."""
+    for config in updates:
+        try:
+            logger.info("Rolling back gateway %s: updating %s", gateway_name, config.deployment_name(gateway_name))
+            submit_service_app(config, gateway_name, serve_logging_config())
+        except Exception:
+            logger.exception("Could not give %s its committed config", config.deployment_name(gateway_name))
+
+
 @dataclass
 class _Add:
-    config: ModelshipModelConfig | PipelineConfig
+    config: ModelshipModelConfig | ServiceConfig
+    kind: AppKind
     failures: int = 0
     last_error: str = ""
     # set while waiting out the backoff before being submitted again
@@ -246,10 +250,12 @@ class Run:
             logger.exception("Deploy %s failed; rolling back", request.id)
             return self._rolled_back("failed", f"{type(e).__name__}: {e}")
 
-        if request.strategy == "blue_green":
-            delete_apps(diff.retired, read_until_readable)
+        retired = diff.retired if request.strategy == "blue_green" else []
+        delete_apps(retired, read_until_readable)
+        # counted for models only, as `deploy_models_changed_total` documents; a replaced model is an add and a remove
+        removed = sum(app_kind(app) is AppKind.model for app in diff.retired)
         rescaled = sum(action == "rescale" for action in diff.actions.values())
-        for action, count in (("add", len(diff.deploys)), ("remove", len(diff.retired)), ("rescale", rescaled)):
+        for action, count in (("add", len(diff.deploys)), ("remove", removed), ("rescale", rescaled)):
             if count:
                 self._actions[action] = count
         logger.info("Deploy %s succeeded", request.id)
@@ -259,12 +265,11 @@ class Run:
         request = self._request
         diff = self._diff()
         self._lines = diff.lines()
-        for model, action in diff.actions.items():
-            if action != "remove":
-                self._results[model] = _STARTS_AS[action]
-        for pipeline, action in diff.pipeline_actions.items():
-            if action != "remove":
-                self._results[_result_key(pipeline, True)] = _STARTS_AS[action]
+        for kind, actions in self._actions_by_kind(diff):
+            for name, action in actions.items():
+                # every request decides on the MCP app, so it is reported only when changed
+                if action != "remove" and not (kind is AppKind.mcp and action == "keep"):
+                    self._results[kind.label(name)] = _STARTS_AS[action]
         self._log(diff)
 
         if diff.deploys:
@@ -276,20 +281,28 @@ class Run:
         self._rescale(diff.scale_downs)
         if request.strategy == "stop_start":
             delete_apps(diff.retired, self._read)
-        self._bring_up(diff.deploys)
+        self._bring_up(diff.deploys, AppKind.model)
         self._rescale(diff.scale_ups)
-        self._bring_up(diff.pipeline_deploys)
-        self._rescale(diff.pipeline_rescales)
+        self._bring_up(diff.mcp_steps.submits(), AppKind.mcp)
+        self._rescale(diff.mcp_steps.rescales)
+        self._bring_up(diff.pipeline_steps.submits(), AppKind.pipeline)
+        self._rescale(diff.pipeline_steps.rescales)
         if diff.commits:
-            assert diff.models is not None
-            self._switch_and_commit(diff.models, diff.pipelines)
-        for model, action in diff.actions.items():
-            if action == "remove":
-                self._results[model] = "removed"
-        for pipeline, action in diff.pipeline_actions.items():
-            if action == "remove":
-                self._results[_result_key(pipeline, True)] = "removed"
+            assert diff.served is not None
+            self._switch_and_commit(diff.served)
+        for kind, actions in self._actions_by_kind(diff):
+            for name, action in actions.items():
+                if action == "remove":
+                    self._results[kind.label(name)] = "removed"
         return diff
+
+    @staticmethod
+    def _actions_by_kind(diff: Diff) -> list[tuple[AppKind, dict[str, str]]]:
+        return [
+            (AppKind.model, diff.actions),
+            (AppKind.mcp, diff.mcp_steps.actions),
+            (AppKind.pipeline, diff.pipeline_steps.actions),
+        ]
 
     def _diff(self) -> Diff:
         """The request's diff, asked of the deploy coordinator until it can read Serve."""
@@ -309,13 +322,13 @@ class Run:
         logger.info("Deploy %s on gateway %s (%s, %s):", request.id, request.gateway, request.mode, request.strategy)
         for line in self._lines or ["nothing to do"]:
             logger.info("  %s", line)
-        if not diff.models:
+        if diff.served is None or not diff.served.models:
             return
         # Log-only and optimistic: fractions can sum under the GPU total yet not pack.
         demand = sum(
             (m.autoscaling_config.max_replicas if m.autoscaling_config else m.num_replicas)
             * total_gpu_reservation(build_deployment_options(m, request.env))
-            for m in to_config(diff.models).models
+            for m in to_config(diff.served.models).models
         )
         cluster_gpus = ray.cluster_resources().get("GPU", 0)
         if demand > cluster_gpus:
@@ -327,10 +340,10 @@ class Run:
                 cluster_gpus,
             )
 
-    def _bring_up(self, adds: list[ModelshipModelConfig] | list[PipelineConfig]) -> None:
-        """Submits *adds* and polls until every one is RUNNING, retrying a failed deploy."""
+    def _bring_up(self, adds: list[ModelshipModelConfig] | list[ServiceConfig], kind: AppKind) -> None:
+        """Submits *adds*, all of *kind*, and polls until every one is RUNNING, retrying a failed deploy."""
         gateway = self._request.gateway
-        pending = {c.deployment_name(gateway): _Add(c) for c in adds}
+        pending = {c.deployment_name(gateway): _Add(c, kind) for c in adds}
         if not pending:
             return
         self._ledger.forget_deaths(list(pending))
@@ -352,21 +365,19 @@ class Run:
             statuses = read
             crashing = self._ledger.crash_looping(list(pending))
             for name, item in list(pending.items()):
-                pipeline = isinstance(item.config, PipelineConfig)
                 if name in crashing:
-                    self._fail(item.config.name, f"its backend keeps dying: {crashing[name]}", pipeline)
+                    self._fail(item.kind, item.config.name, f"its backend keeps dying: {crashing[name]}")
                 if item.retry_at is not None:
                     continue
                 app = statuses.get(name)
                 if app is None or app.status == ApplicationStatus.DELETING:
                     if item.seen:
-                        self._fail(item.config.name, f"deployment {name} was deleted", pipeline)
+                        self._fail(item.kind, item.config.name, f"deployment {name} was deleted")
                     continue
                 item.seen = True
                 if app.status == ApplicationStatus.RUNNING:
-                    kind = "Pipeline" if pipeline else "Model"
-                    logger.info("%s ready: %s (deployment: %s)", kind, item.config.name, name)
-                    self._results[_result_key(item.config.name, pipeline)] = "up"
+                    logger.info("Ready: %s (deployment: %s)", item.kind.label(item.config.name), name)
+                    self._results[item.kind.label(item.config.name)] = "up"
                     del pending[name]
                 # UNHEALTHY follows RUNNING while Serve replaces a replica, so it stays pending
                 elif app.status == ApplicationStatus.DEPLOY_FAILED:
@@ -388,9 +399,9 @@ class Run:
                 if live is not None:
                     rescale_app(name, live, rescale.scaling, serve_logging_config())
             except Exception as e:
-                self._fail(rescale.model, f"{type(e).__name__}: {e}", rescale.pipeline)
+                self._fail(rescale.kind, rescale.name, f"{type(e).__name__}: {e}")
             if live is None:
-                self._fail(rescale.model, f"deployment {name} was deleted", rescale.pipeline)
+                self._fail(rescale.kind, rescale.name, f"deployment {name} was deleted")
 
         polls = 0
         while pending:
@@ -401,60 +412,59 @@ class Run:
             crashing = self._ledger.crash_looping(list(pending))
             for name, rescale in list(pending.items()):
                 if name in crashing:
-                    self._fail(rescale.model, f"its backend keeps dying: {crashing[name]}", rescale.pipeline)
+                    self._fail(rescale.kind, rescale.name, f"its backend keeps dying: {crashing[name]}")
                 # Serve retries a new replica without limit and never reports DEPLOY_FAILED
                 if (fatal := self._ledger.pop_fatal_error(name)) is not None:
-                    self._fail(rescale.model, fatal, rescale.pipeline)
+                    self._fail(rescale.kind, rescale.name, fatal)
                 app = statuses.get(name)
                 if app is None or app.status == ApplicationStatus.DELETING:
-                    self._fail(rescale.model, f"deployment {name} was deleted", rescale.pipeline)
+                    self._fail(rescale.kind, rescale.name, f"deployment {name} was deleted")
                 if app.status == ApplicationStatus.RUNNING:
-                    kind = "Pipeline" if rescale.pipeline else "Model"
-                    logger.info("%s rescaled: %s (deployment: %s)", kind, rescale.model, name)
+                    key = rescale.kind.label(rescale.name)
+                    logger.info("Rescaled: %s (deployment: %s)", key, name)
                     # a replaced app's rescale leaves its model coming up
-                    key = _result_key(rescale.model, rescale.pipeline)
                     if self._results.get(key) == "rescaling":
                         self._results[key] = "rescaled"
                     del pending[name]
             if pending and (polls == 1 or polls % _PENDING_LOG_EVERY_N_POLLS == 0):
-                _log_pending({name: rescale.model for name, rescale in pending.items()}, statuses)
+                _log_pending({name: rescale.kind.label(rescale.name) for name, rescale in pending.items()}, statuses)
 
     def _submit(self, name: str, item: _Add) -> None:
         request = self._request
         try:
-            if isinstance(item.config, PipelineConfig):
-                submit_pipeline_app(item.config, request.gateway, serve_logging_config(), request.env)
-            else:
+            if isinstance(item.config, ModelshipModelConfig):
                 submit_app(item.config, request.gateway, serve_logging_config(), request.env)
+            else:
+                submit_service_app(item.config, request.gateway, serve_logging_config(), request.env)
         except Exception as e:
             self._failed_attempt(name, item, f"{type(e).__name__}: {e}")
 
     def _failed_attempt(self, name: str, item: _Add, message: str) -> None:
         """Schedules a resubmit after a backoff, or fails the request on a fatal error or the last attempt."""
-        pipeline = isinstance(item.config, PipelineConfig)
         fatal = self._ledger.pop_fatal_error(name)
         if fatal is not None:
-            self._fail(item.config.name, fatal, pipeline)
+            self._fail(item.kind, item.config.name, fatal)
         item.failures += 1
         item.last_error = message
         if item.failures >= _MAX_TRANSIENT_FAILURES:
-            self._fail(item.config.name, f"{item.failures} failed attempts; last: {message}", pipeline)
+            self._fail(item.kind, item.config.name, f"{item.failures} failed attempts; last: {message}")
         logger.warning("Deploy failed for %s (deployment=%s); will retry: %s", item.config.name, name, message)
         item.retry_at = time.monotonic() + _RETRY_SLEEP_S * 2**item.failures
 
-    def _fail(self, name: str, reason: str, pipeline: bool = False) -> NoReturn:
-        self._results[_result_key(name, pipeline)] = f"failed: {reason}"
-        raise RequestFailedError(f"{'pipeline' if pipeline else 'model'} {name!r}: {reason}")
+    def _fail(self, kind: AppKind, name: str, reason: str) -> NoReturn:
+        self._results[kind.label(name)] = f"failed: {reason}"
+        what = "the mcp app" if kind is AppKind.mcp else f"{kind.value} {name!r}"
+        raise RequestFailedError(f"{what}: {reason}")
 
-    def _switch_and_commit(self, proposed: list[dict], pipelines: list[dict]) -> None:
+    def _switch_and_commit(self, served: Served) -> None:
         request = self._request
-        routing = self._ledger.switch(request.id, request.gateway, proposed, pipelines)
+        routing = self._ledger.switch(request.id, request.gateway, served)
         self._switching = True
         if not self._replicas.wait_switched(request.gateway, routing, self._switch_timeout):
             raise RequestFailedError(
                 f"gateway {request.gateway!r} did not switch to the new models within {self._switch_timeout:.0f} s"
             )
-        version = self._ledger.commit(request.id, request.gateway, proposed, pipelines)
+        version = self._ledger.commit(request.id, request.gateway, served)
         if version is None:
             raise RequestCancelledError()
         self._switching = False
@@ -510,13 +520,13 @@ class Run:
 
 
 def _log_pending(pending: dict[str, str], statuses: dict[str, ApplicationStatusOverview]) -> None:
-    """Logs the models of the *pending* apps, each with what Serve says it waits on."""
+    """Logs what the *pending* apps serve, each with what Serve says it waits on."""
     waiting = []
     for name, model in pending.items():
         app = statuses.get(name)
         reason = next((d.message for d in app.deployments.values() if d.message), app.message) if app else ""
         waiting.append(f"{model} ({reason})" if reason else model)
-    logger.info("Waiting on %d model(s): %s", len(pending), ", ".join(waiting))
+    logger.info("Waiting on %d app(s): %s", len(pending), ", ".join(waiting))
 
 
 @ray.remote(num_cpus=0)

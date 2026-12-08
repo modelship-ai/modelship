@@ -1,4 +1,4 @@
-"""Ray Serve actor options for model deployments: GPU allocation and runtime_env."""
+"""Ray Serve actor options for model deployments, pipelines' apps and the MCP app: GPU allocation and runtime_env."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from modelship.deploy.capabilities import deployment_label_selector, runs_on_gpu
 from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig
 from modelship.logging import get_logger
 from modelship.state import state_store_env_var
-from modelship.utils.config_schema import PipelineConfig
+from modelship.utils.config_schema import McpConfig, PipelineConfig
 from modelship.utils.runtime_env import MODEL_ENV_VARS, build_env_vars, cluster_env_vars
 
 logger = get_logger("startup")
@@ -128,15 +128,25 @@ PIPELINE_MAX_ONGOING_REQUESTS = 1000
 def build_pipeline_deployment_options(pipeline: PipelineConfig, env: dict[str, str] | None = None) -> dict:
     """kwargs for a pipeline app's `Deployment.options(**...)`: no CPU or GPU, on a node whose variant runs
     sherpa-onnx, narrowed by its `node_selector`; *env* as for `build_deployment_options`."""
-    env_vars = build_cache_env_vars()
-    env_vars.update(deploy_env_vars() if env is None else env)
-    env_vars.update(cluster_env_vars() | state_store_env_var())
-    return {
-        "ray_actor_options": {
-            "num_gpus": 0,
-            "num_cpus": 0,
-            "runtime_env": {"env_vars": env_vars},
-            "label_selector": deployment_label_selector(PIPELINE_AUDIO_LOADER, 0, pipeline.node_selector),
-        },
-        "max_ongoing_requests": PIPELINE_MAX_ONGOING_REQUESTS,
-    }
+    env_vars = build_cache_env_vars() | _service_env_vars(env)
+    label_selector = deployment_label_selector(PIPELINE_AUDIO_LOADER, 0, pipeline.node_selector)
+    return _service_options(env_vars, label_selector, PIPELINE_MAX_ONGOING_REQUESTS)
+
+
+def build_mcp_deployment_options(mcp: McpConfig, env: dict[str, str] | None = None) -> dict:
+    """kwargs for the MCP app's `Deployment.options(**...)`: no CPU or GPU, so a replica always fits, on any variant,
+    `thin` included, narrowed only by its `node_selector`; *env* as for `build_deployment_options`."""
+    return _service_options(_service_env_vars(env), mcp.node_selector, mcp.max_ongoing_requests)
+
+
+def _service_env_vars(env: dict[str, str] | None) -> dict[str, str]:
+    """The env of an app that serves no model: the deploy's settings, the cluster's and the state store."""
+    return (deploy_env_vars() if env is None else env) | cluster_env_vars() | state_store_env_var()
+
+
+def _service_options(env_vars: dict[str, str], label_selector: dict[str, str], max_ongoing_requests: int) -> dict:
+    """The options of an app that serves no model, which reserves no CPU or GPU."""
+    actor_options: dict = {"num_gpus": 0, "num_cpus": 0, "runtime_env": {"env_vars": env_vars}}
+    if label_selector:
+        actor_options["label_selector"] = label_selector
+    return {"ray_actor_options": actor_options, "max_ongoing_requests": max_ongoing_requests}

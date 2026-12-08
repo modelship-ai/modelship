@@ -26,6 +26,10 @@ FINGERPRINT_LEN = 10
 _DEPLOYMENT_NAME_RE = re.compile(rf"([^.]+)\.(.+)-[0-9a-f]{{{FINGERPRINT_LEN}}}")
 # `{gateway}.{pipeline}-p{fingerprint}`, a pipeline's app; the `p` means neither pattern matches the other's names.
 _PIPELINE_APP_NAME_RE = re.compile(rf"([^.]+)\.(.+)-p[0-9a-f]{{{FINGERPRINT_LEN}}}")
+# the MCP app's name in its gateway's app names
+MCP_APP_NAME = "mcp"
+# `{gateway}.mcp`, the MCP app; a model's or pipeline's app always ends in a fingerprint, so neither is taken for it
+_MCP_APP_NAME_RE = re.compile(rf"([^.]+)\.{MCP_APP_NAME}")
 
 # Excluded from the fingerprint: `name` is already in the deployment name, and the
 # replica-count fields are applied to the app while it runs.
@@ -562,8 +566,43 @@ def parse_pipeline_app_name(app_name: str) -> tuple[str, str] | None:
     return (match[1], match[2]) if match else None
 
 
+def parse_mcp_app_name(app_name: str) -> str | None:
+    """The gateway of an app named by `mcp_app_name`, else None."""
+    match = _MCP_APP_NAME_RE.fullmatch(app_name)
+    return match[1] if match else None
+
+
+class AppKind(StrEnum):
+    """What a gateway's app serves."""
+
+    model = "model"
+    pipeline = "pipeline"
+    mcp = "mcp"
+
+    def label(self, name: str) -> str:
+        """How a deploy's results and steps name the app of *name*: a model by its name, the others by kind too."""
+        if self is AppKind.model:
+            return name
+        if self is AppKind.mcp:
+            return "mcp app"
+        return f"{self.value} {name}"
+
+
+def app_kind(app_name: str) -> AppKind | None:
+    """The kind of a gateway's app, from its name; None for any other app."""
+    if parse_pipeline_app_name(app_name) is not None:
+        return AppKind.pipeline
+    if parse_mcp_app_name(app_name) is not None:
+        return AppKind.mcp
+    if parse_deployment_name(app_name) is not None:
+        return AppKind.model
+    return None
+
+
 def parse_gateway_app_name(app_name: str) -> tuple[str, str] | None:
-    """(gateway, model or pipeline name) of a model app or a pipeline's app, else None."""
+    """(gateway, model or pipeline name, or `MCP_APP_NAME`) of a gateway's app, else None."""
+    if (gateway := parse_mcp_app_name(app_name)) is not None:
+        return gateway, MCP_APP_NAME
     return parse_deployment_name(app_name) or parse_pipeline_app_name(app_name)
 
 
@@ -778,9 +817,68 @@ def parse_pipeline(raw: Any) -> PipelineConfig:
     return _PIPELINE_ADAPTER.validate_python(raw)
 
 
+class McpConfig(_StrictModel):
+    """The `mcp:` block: the gateway's MCP app, which runs its MCP clients. Every gateway has the app, under this
+    block's defaults when it has none. Experimental; the gateway doesn't call it yet."""
+
+    # Serve's two replica settings, as a model takes them, one at a time; neither means MCP_DEFAULT_AUTOSCALING
+    num_replicas: int | None = Field(default=None, ge=1)
+    autoscaling_config: AutoscalingConfig | None = None
+    max_ongoing_requests: int = Field(default=1000, ge=1)
+    # Ray label selector of the app's replicas; it runs on every variant, so nothing is merged under it
+    node_selector: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def default_to_autoscaling(self):
+        if self.num_replicas is not None and self.autoscaling_config is not None:
+            raise ValueError(
+                "mcp: set either num_replicas or autoscaling_config, not both. num_replicas pins a fixed replica "
+                "count; autoscaling_config scales between min_replicas and max_replicas on load."
+            )
+        if self.num_replicas is None and self.autoscaling_config is None:
+            self.autoscaling_config = MCP_DEFAULT_AUTOSCALING.model_copy()
+        return self
+
+    @field_validator("node_selector")
+    @classmethod
+    def sort_node_selector(cls, value: dict[str, str]) -> dict[str, str]:
+        return sorted_node_selector(value)
+
+    @property
+    def name(self) -> str:
+        return MCP_APP_NAME
+
+    def deployment_name(self, gateway_name: str) -> str:
+        """Its app's name, which no setting changes: the app is updated in place."""
+        return mcp_app_name(gateway_name)
+
+    def scaling(self) -> dict:
+        return {"num_replicas": self.num_replicas, "autoscaling_config": self.autoscaling_config}
+
+    def settings(self) -> dict:
+        """Every setting but the replica ones: a change to one is an update of the app, not a rescale."""
+        return self.model_dump(mode="json", exclude={"num_replicas", "autoscaling_config"})
+
+
+# no replica until an MCP call comes, then one, which goes again after Serve's idle delay (600 s)
+MCP_DEFAULT_AUTOSCALING = AutoscalingConfig(min_replicas=0, max_replicas=1)
+
+
+def mcp_app_name(gateway_name: str) -> str:
+    """The name of the gateway's MCP app."""
+    return f"{gateway_name}.{MCP_APP_NAME}"
+
+
 class ModelshipConfig(_StrictModel):
     models: list[ModelshipModelConfig]
     pipelines: list[AnyPipelineConfig] = Field(default_factory=list)
+    # the defaults without an `mcp:` block, or with an empty one
+    mcp: McpConfig = Field(default_factory=McpConfig)
+
+    @field_validator("mcp", mode="before")
+    @classmethod
+    def no_block_is_the_defaults(cls, value):
+        return {} if value is None else value
 
     @model_validator(mode="after")
     def check_unique_pipeline_names(self):

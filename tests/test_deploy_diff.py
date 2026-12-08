@@ -2,10 +2,10 @@ import pytest
 from ray.serve.schema import ApplicationStatus
 
 from modelship.deploy.diff import Rescale, build_diff
-from modelship.deploy.ledger import DeployRequest
+from modelship.deploy.ledger import DeployRequest, Served
 from modelship.deploy.strategy import ServeApp, serve_scaling
 from modelship.infer.infer_config import ModelshipModelConfig
-from modelship.utils.config_schema import PipelineConfig, parse_pipeline
+from modelship.utils.config_schema import AppKind, McpConfig, PipelineConfig, mcp_app_name, parse_pipeline
 
 
 def _raw(name: str, **overrides) -> dict:
@@ -24,8 +24,16 @@ def _held(*raws: dict, status: ApplicationStatus = ApplicationStatus.RUNNING, ga
     return {_app_name(raw, gateway): ServeApp(status, serve_scaling(_config(raw))) for raw in raws}
 
 
+def _held_mcp(config: McpConfig | None = None, status=ApplicationStatus.RUNNING) -> dict:
+    """The gateway's MCP app as Serve holds it, running *config* (the defaults when None)."""
+    config = config or McpConfig()
+    return {mcp_app_name("gw"): ServeApp(status, serve_scaling(config), config)}
+
+
 def _diff(models, committed=None, apps=None, mode="additive", strategy="blue_green"):
-    return build_diff(DeployRequest("gw", mode, strategy, models, {}), committed, apps or {})
+    """A diff on a gateway whose MCP app runs the defaults, unless *apps* says otherwise; `TestMcpApp` covers it."""
+    served = Served(committed) if committed is not None else None
+    return build_diff(DeployRequest("gw", mode, strategy, models, {}), served, _held_mcp() | (apps or {}))
 
 
 A, A2, B = _raw("a", num_cpus=1), _raw("a", num_cpus=2), _raw("b")
@@ -150,28 +158,28 @@ class TestLeftovers:
 class TestCommits:
     def test_reconcile_commits_the_request(self):
         diff = _diff([B], [A], mode="reconcile")
-        assert (diff.commits, diff.models) == (True, [B])
+        assert (diff.commits, diff.served.models) == (True, [B])
 
     def test_additive_commits_the_request_merged_into_the_committed_version(self):
         diff = _diff([A2], [A, B])
-        assert (diff.commits, diff.models) == (True, [B, A2])
+        assert (diff.commits, diff.served.models) == (True, [B, A2])
 
     def test_a_first_request_commits_its_models(self):
         diff = _diff([A])
-        assert (diff.commits, diff.models) == (True, [A])
+        assert (diff.commits, diff.served.models) == (True, [A])
 
     def test_a_request_that_changes_no_app_commits_nothing(self):
         diff = _diff([A], [A, B], _held(A, B))
-        assert (diff.commits, diff.models) == (False, [A, B])
+        assert (diff.commits, diff.served.models) == (False, [A, B])
 
     @pytest.mark.parametrize("wanted", [C2, C_AUTO])
     def test_a_replica_field_change_is_committed(self, wanted):
         diff = _diff([wanted], [C, B], _held(C, B))
-        assert (diff.commits, diff.models) == (True, [wanted, B])
+        assert (diff.commits, diff.served.models) == (True, [wanted, B])
 
     def test_a_bare_request_commits_nothing(self):
         diff = _diff(None, [A], mode="bare")
-        assert (diff.commits, diff.models) == (False, [A])
+        assert (diff.commits, diff.served.models) == (False, [A])
 
 
 class TestLines:
@@ -222,67 +230,70 @@ def _held_pipeline(raw: dict, status: ApplicationStatus = ApplicationStatus.RUNN
 
 def _pdiff(models, pipelines, committed=None, committed_pipelines=None, apps=None, mode="additive"):
     request = DeployRequest("gw", mode, "blue_green", models, {}, pipelines=pipelines)
-    return build_diff(request, committed, apps or {}, committed_pipelines)
+    served = Served(committed, committed_pipelines or []) if committed is not None else None
+    return build_diff(request, served, _held_mcp() | (apps or {}))
 
 
 class TestPipelines:
     def test_a_new_pipeline_gets_its_app_after_the_models(self):
         diff = _pdiff([A], [VOICE])
-        assert diff.pipeline_actions == {"voice": "add"}
-        assert diff.pipeline_deploys == [_pipeline(VOICE)]
-        assert diff.pipelines == [VOICE]
+        assert diff.pipeline_steps.actions == {"voice": "add"}
+        assert diff.pipeline_steps.deploys == [_pipeline(VOICE)]
+        assert diff.served.pipelines == [VOICE]
         assert diff.lines() == ["4. add a", "6. add pipeline voice", "7. switch the gateway and commit"]
 
     def test_a_pipeline_without_stt_has_an_app_too(self):
         diff = _pdiff([], [CHAT], [A], apps=_held(A))
-        assert diff.pipeline_actions == {"chat": "add"}
-        assert diff.pipeline_deploys == [_pipeline(CHAT)]
+        assert diff.pipeline_steps.actions == {"chat": "add"}
+        assert diff.pipeline_steps.deploys == [_pipeline(CHAT)]
         assert diff.commits
 
     def test_a_changed_setting_replaces_the_app(self):
         changed = {**VOICE, "assistant_config": {"stt": "a", "llm": "b"}}
         diff = _pdiff([], [changed], [A], [VOICE], _held(A) | _held_pipeline(VOICE))
-        assert diff.pipeline_actions == {"voice": "replace"}
-        assert (diff.pipeline_deploys, diff.retired) == ([_pipeline(changed)], [_pipeline_app(VOICE)])
+        assert diff.pipeline_steps.actions == {"voice": "replace"}
+        assert (diff.pipeline_steps.deploys, diff.retired) == ([_pipeline(changed)], [_pipeline_app(VOICE)])
         assert diff.commits
-        assert diff.pipelines == [changed]
+        assert diff.served.pipelines == [changed]
         assert diff.lines()[0] == "6. replace pipeline voice: assistant_config.llm: None -> b"
 
     def test_an_unchanged_pipeline_is_kept_and_commits_nothing(self):
         diff = _pdiff([], [VOICE], [A], [VOICE], _held(A) | _held_pipeline(VOICE))
-        assert diff.pipeline_actions == {"voice": "keep"}
+        assert diff.pipeline_steps.actions == {"voice": "keep"}
         assert not diff.commits
 
     def test_num_replicas_rescales_the_app_in_place(self):
         diff = _pdiff([], [VOICE3], [A], [VOICE], _held(A) | _held_pipeline(VOICE))
-        assert diff.pipeline_actions == {"voice": "rescale"}
-        assert diff.pipeline_rescales == [Rescale("voice", _pipeline_app(VOICE), {"num_replicas": 3}, pipeline=True)]
+        assert diff.pipeline_steps.actions == {"voice": "rescale"}
+        assert diff.pipeline_steps.rescales == [
+            Rescale("voice", _pipeline_app(VOICE), {"num_replicas": 3}, AppKind.pipeline)
+        ]
 
     def test_a_missing_app_is_redeployed(self):
         diff = _pdiff([], [VOICE], [A], [VOICE], _held(A))
-        assert diff.pipeline_actions == {"voice": "redeploy"}
-        assert diff.pipeline_deploys == [_pipeline(VOICE)]
+        assert diff.pipeline_steps.actions == {"voice": "redeploy"}
+        assert diff.pipeline_steps.deploys == [_pipeline(VOICE)]
 
     def test_dropping_stt_replaces_the_app(self):
         diff = _pdiff([], [CHAT | {"name": "voice"}], [A], [VOICE], _held(A) | _held_pipeline(VOICE))
-        assert diff.pipeline_actions == {"voice": "replace"}
+        assert diff.pipeline_steps.actions == {"voice": "replace"}
         assert diff.retired == [_pipeline_app(VOICE)]
 
     def test_additive_keeps_the_pipelines_not_in_the_request(self):
         diff = _pdiff([], [CHAT], [A], [VOICE], _held(A) | _held_pipeline(VOICE))
-        assert diff.pipelines == [VOICE, CHAT]
-        assert "voice" not in diff.pipeline_actions
+        assert diff.served.pipelines == [VOICE, CHAT]
+        assert "voice" not in diff.pipeline_steps.actions
 
     def test_reconcile_removes_the_pipelines_not_in_the_request(self):
         diff = _pdiff([A], [], [A], [VOICE], _held(A) | _held_pipeline(VOICE), mode="reconcile")
-        assert diff.pipeline_actions == {"voice": "remove"}
+        assert diff.pipeline_steps.actions == {"voice": "remove"}
         assert diff.retired == [_pipeline_app(VOICE)]
-        assert diff.pipelines == []
+        assert diff.served.pipelines == []
 
     def test_a_bare_request_redeploys_a_missing_committed_app(self):
         request = DeployRequest("gw", "bare", "blue_green", None, {})
-        diff = build_diff(request, [A], _held(A), [VOICE])
-        assert diff.pipeline_actions == {"voice": "redeploy"}
+        diff = build_diff(request, Served([A], [VOICE]), _held_mcp() | _held(A))
+        assert diff.pipeline_steps.actions == {"voice": "redeploy"}
         assert not diff.commits
 
     def test_a_pipeline_app_the_version_does_not_name_is_a_leftover(self):
@@ -295,7 +306,7 @@ class TestPipelines:
 
     def test_a_pipeline_naming_a_model_the_gateway_lacks_still_deploys(self):
         diff = _pdiff([], [{**VOICE, "assistant_config": {"stt": "missing"}}], [A], apps=_held(A))
-        assert diff.pipeline_actions == {"voice": "add"}
+        assert diff.pipeline_steps.actions == {"voice": "add"}
 
 
 class TestTouchedApps:
@@ -311,3 +322,120 @@ class TestTouchedApps:
     def test_pipeline_deploys_and_rescales(self):
         diff = _pdiff([], [VOICE3, CHAT], [A], [VOICE], _held(A) | _held_pipeline(VOICE))
         assert diff.touched_apps() == {_pipeline_app(VOICE), _pipeline_app(CHAT)}
+
+
+MCP_APP = mcp_app_name("gw")
+RACK = {"node_selector": {"rack": "r1"}}
+
+
+def _mdiff(models, mcp=None, committed=None, committed_mcp=None, apps=None, mode="additive", strategy="blue_green"):
+    """A diff with *apps* as Serve holds them, the MCP app only if they name it."""
+    request = DeployRequest("gw", mode, strategy, models, {}, mcp=mcp)
+    served = Served(committed, [], committed_mcp or {}) if committed is not None else None
+    return build_diff(request, served, apps or {})
+
+
+class TestMcpApp:
+    def test_a_gateways_first_request_adds_it_after_the_models(self):
+        diff = _mdiff([A])
+        assert diff.mcp_steps.actions == {"mcp": "add"}
+        assert diff.mcp_steps.deploys == [McpConfig()]
+        assert diff.lines() == ["4. add a", "6. add mcp app", "7. switch the gateway and commit"]
+
+    def test_a_request_with_no_models_adds_it_too(self):
+        diff = _mdiff([])
+        assert diff.mcp_steps.actions == {"mcp": "add"}
+        assert diff.commits
+
+    def test_serve_missing_it_adds_it_back_even_on_a_bare_request(self):
+        diff = _mdiff(None, committed=[A], apps=_held(A), mode="bare")
+        assert diff.mcp_steps.actions == {"mcp": "add"}
+        assert not diff.commits
+
+    def test_a_failed_app_is_redeployed(self):
+        diff = _mdiff([A], committed=[A], apps=_held(A) | _held_mcp(status=ApplicationStatus.DEPLOY_FAILED))
+        assert diff.mcp_steps.actions == {"mcp": "redeploy"}
+        assert diff.mcp_steps.deploys == [McpConfig()]
+
+    @pytest.mark.parametrize(
+        ("block", "change"),
+        [(RACK, "node_selector.rack: None -> r1"), ({"max_ongoing_requests": 50}, "max_ongoing_requests: 1000 -> 50")],
+    )
+    def test_another_setting_updates_it_in_place(self, block, change):
+        diff = _mdiff([], block, [A], apps=_held(A) | _held_mcp())
+        assert diff.mcp_steps.actions == {"mcp": "update"}
+        assert (diff.mcp_steps.deploys, diff.mcp_steps.updates) == ([], [McpConfig.model_validate(block)])
+        assert diff.retired == []
+        assert diff.commits
+        assert diff.served.mcp == block
+        assert f"6. update mcp app: {change}" in diff.lines()
+
+    @pytest.mark.parametrize(
+        ("block", "scaling"),
+        [
+            ({"num_replicas": 2}, {"num_replicas": 2, "autoscaling_config": None}),
+            (
+                {"autoscaling_config": {"min_replicas": 0, "max_replicas": 3}},
+                {
+                    "num_replicas": None,
+                    "autoscaling_config": McpConfig.model_validate(
+                        {"autoscaling_config": {"min_replicas": 0, "max_replicas": 3}}
+                    ).autoscaling_config,
+                },
+            ),
+        ],
+    )
+    def test_a_replica_change_rescales_it(self, block, scaling):
+        diff = _mdiff([], block, [A], apps=_held(A) | _held_mcp())
+        assert diff.mcp_steps.actions == {"mcp": "rescale"}
+        assert diff.mcp_steps.rescales == [Rescale("mcp", MCP_APP, scaling, AppKind.mcp)]
+        assert diff.commits
+
+    def test_an_unchanged_app_is_kept_and_commits_nothing(self):
+        diff = _mdiff([A], committed=[A], apps=_held(A) | _held_mcp())
+        assert diff.mcp_steps.actions == {"mcp": "keep"}
+        assert not diff.commits
+        assert MCP_APP not in diff.touched_apps()
+
+    def test_a_block_spelling_out_the_defaults_changes_nothing(self):
+        block = {"autoscaling_config": {"min_replicas": 0, "max_replicas": 1}, "max_ongoing_requests": 1000}
+        diff = _mdiff([A], block, [A], apps=_held(A) | _held_mcp())
+        assert diff.mcp_steps.actions == {"mcp": "keep"}
+        assert not diff.commits
+
+    def test_an_additive_request_without_a_block_keeps_the_committed_one(self):
+        diff = _mdiff([B], committed=[A], committed_mcp=RACK, apps=_held(A) | _held_mcp(McpConfig(**RACK)))
+        assert diff.mcp_steps.actions == {"mcp": "keep"}
+        assert diff.served.mcp == RACK
+
+    def test_a_reconcile_without_a_block_goes_back_to_the_defaults(self):
+        apps = _held(A) | _held_mcp(McpConfig(**RACK))
+        diff = _mdiff([A], committed=[A], committed_mcp=RACK, apps=apps, mode="reconcile")
+        assert diff.mcp_steps.updates == [McpConfig()]
+        assert diff.served.mcp == {}
+
+    def test_it_is_never_removed_or_a_leftover(self):
+        diff = _mdiff([], committed=[A], apps=_held(A) | _held_mcp(), mode="reconcile")
+        assert diff.mcp_steps.actions == {"mcp": "keep"}
+        assert MCP_APP not in (*diff.retired, *diff.leftovers)
+
+    def test_a_config_serve_cannot_tell_is_updated(self):
+        apps = _held(A) | {MCP_APP: ServeApp(ApplicationStatus.RUNNING, serve_scaling(McpConfig()))}
+        diff = _mdiff([A], committed=[A], apps=apps)
+        assert diff.mcp_steps.updates == [McpConfig()]
+        assert "6. update mcp app: settings unknown" in diff.lines()
+
+
+class TestMcpRollback:
+    def _rollback(self, committed_mcp: dict, live: McpConfig):
+        request = DeployRequest("gw", "bare", "blue_green", None, {})
+        return build_diff(request, Served([A], [], committed_mcp), _held(A) | _held_mcp(live))
+
+    def test_it_puts_the_committed_block_back(self):
+        diff = self._rollback({}, McpConfig(**RACK))
+        assert diff.mcp_steps.updates == [McpConfig()]
+        assert diff.touched_apps() == {MCP_APP}
+
+    def test_it_puts_the_committed_replica_fields_back(self):
+        diff = self._rollback({}, McpConfig(num_replicas=3))
+        assert diff.rescales() == [Rescale("mcp", MCP_APP, McpConfig().scaling(), AppKind.mcp)]

@@ -35,7 +35,8 @@ def load_raw_models(path: str) -> list[dict]:
         return parse_raw_models(f.read())
 
 
-_TOP_LEVEL_KEYS = ("models", "pipelines")
+_LIST_KEYS = ("models", "pipelines")
+_TOP_LEVEL_KEYS = (*_LIST_KEYS, "mcp")
 
 
 def _parse_document(text: str) -> dict:
@@ -44,9 +45,11 @@ def _parse_document(text: str) -> dict:
         raise ValueError("models.yaml: top-level document must be a mapping with a 'models' key.")
     if unknown := [key for key in data if key not in _TOP_LEVEL_KEYS]:
         raise ValueError(f"models.yaml: unknown top-level key {unknown[0]!r}; expected {', '.join(_TOP_LEVEL_KEYS)}.")
-    for key in _TOP_LEVEL_KEYS:
+    for key in _LIST_KEYS:
         if not isinstance(data.get(key, []), list):
             raise ValueError(f"models.yaml: {key!r} must be a list.")
+    if not isinstance(data.get("mcp", {}), dict | None):
+        raise ValueError("models.yaml: 'mcp' must be a mapping.")
     return data
 
 
@@ -65,6 +68,18 @@ def load_raw_pipelines(path: str) -> list[dict]:
         raise FileNotFoundError(f"--config {path} not found.")
     with open(path) as f:
         return parse_raw_pipelines(f.read())
+
+
+def parse_raw_mcp(text: str) -> dict | None:
+    """models.yaml text's `mcp:` block as a raw, pre-validation dict; None without one."""
+    return _parse_document(text).get("mcp")
+
+
+def load_raw_mcp(path: str) -> dict | None:
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"--config {path} not found.")
+    with open(path) as f:
+        return parse_raw_mcp(f.read())
 
 
 WHISPERCPP_REPO = "ggerganov/whisper.cpp"
@@ -172,10 +187,12 @@ def _check_companion_gguf(model_name: str, label: str, ref: str, trust_remote_co
     return pinned
 
 
-def validate_models(raw_models: list[dict], raw_pipelines: list[dict] | None = None) -> ModelshipConfig:
-    """Validate raw model and pipeline dicts into a ModelshipConfig. Both models.yaml
-    and the ``--model``/``--pipeline`` flags land here."""
-    return ModelshipConfig.model_validate({"models": raw_models, "pipelines": raw_pipelines or []})
+def validate_models(
+    raw_models: list[dict], raw_pipelines: list[dict] | None = None, raw_mcp: dict | None = None
+) -> ModelshipConfig:
+    """Validate raw model and pipeline dicts and the raw `mcp:` block into a ModelshipConfig. Both models.yaml
+    and the ``--model``/``--pipeline``/``--mcp`` flags land here."""
+    return ModelshipConfig.model_validate({"models": raw_models, "pipelines": raw_pipelines or [], "mcp": raw_mcp})
 
 
 def resolve_input_models(args: argparse.Namespace) -> list[dict] | None:
@@ -215,3 +232,18 @@ def resolve_input_pipelines(args: argparse.Namespace) -> list[dict] | None:
     if args.config is None:
         return None
     return load_raw_pipelines(args.config) or None
+
+
+def resolve_input_mcp(args: argparse.Namespace) -> dict | None:
+    """The raw `mcp:` block this invocation asks for, or None when it names none: the ``--mcp`` flags, else the
+    ``--config`` file's ``mcp:``."""
+    cli_mcp = getattr(args, "mcp", None)
+    if cli_mcp is not None:
+        return cli_mcp
+    if getattr(args, "config_from_job", False):
+        from modelship.remote import job_models_yaml
+
+        return parse_raw_mcp(job_models_yaml())
+    if args.config is None:
+        return None
+    return load_raw_mcp(args.config)

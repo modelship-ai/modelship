@@ -19,7 +19,7 @@ from ray.serve.schema import (
 
 from modelship.deploy import gateway_coordinator
 from modelship.deploy.gateway_coordinator import GatewayCoordinator
-from modelship.deploy.ledger import Version
+from modelship.deploy.ledger import Served
 from modelship.infer.infer_config import ModelshipModelConfig
 from tests.conftest import serve_details
 
@@ -84,7 +84,7 @@ class _Cluster:
     def configure(self, *raws: dict, gateway: str = "gw") -> int:
         """Routes *gateway* by *raws* under a new seq, which it returns."""
         self._seq += 1
-        self.versions[gateway] = {"seq": self._seq, "apps": Version(0, list(raws)).apps(gateway)}
+        self.versions[gateway] = {"seq": self._seq, "apps": Served(list(raws)).apps(gateway)}
         return self._seq
 
 
@@ -621,4 +621,35 @@ class TestPipelines:
         await coord.wait_for_change("gw", 0, timeout=0.01, replica_id="r1", routing=seq)
         assert not await coord.wait_switched("gw", seq, 0.05)
         await coord.wait_for_change("gw", 0, timeout=0.01, replica_id="p1", routing=seq)
+        assert await coord.wait_switched("gw", seq, 0.05)
+
+
+class TestMcp:
+    APP = "gw.mcp"
+
+    @pytest.mark.asyncio
+    async def test_get_routing_carries_the_mcp_app_and_a_change_bumps_the_generation(self, cluster):
+        cluster.configure(NEW)
+        cluster.apps[self.APP] = _app()
+        coord = _coordinator("gw")
+        await _pass(coord)
+        before = await coord.get_routing("gw")
+        assert before["mcp"] is None
+        cluster.versions["gw"] = {**cluster.versions["gw"], "mcp": {"app": self.APP}}
+        await _pass(coord)
+        routing = await coord.get_routing("gw")
+        assert routing["mcp"] == {"app": self.APP, "ready": True}
+        assert routing["generation"] > before["generation"]
+
+    @pytest.mark.asyncio
+    async def test_a_switch_does_not_wait_for_its_replicas(self, cluster):
+        cluster.apps["gw"] = _app(running=1)
+        cluster.running["gw"] = {"r1"}
+        cluster.apps[self.APP] = _app(running=1)
+        cluster.running[self.APP] = {"m1"}
+        seq = cluster.configure(NEW)
+        cluster.versions["gw"] = {**cluster.versions["gw"], "mcp": {"app": self.APP}}
+        coord = _coordinator("gw")
+        await _pass(coord)
+        await coord.wait_for_change("gw", 0, timeout=0.01, replica_id="r1", routing=seq)
         assert await coord.wait_switched("gw", seq, 0.05)

@@ -5,11 +5,14 @@ from ray.serve.schema import ApplicationStatus
 
 from modelship.deploy.config import load_raw_models
 from modelship.deploy.ledger import (
+    DeployRequest,
+    Served,
     Version,
     commit_version,
     merge,
+    merge_mcp,
     merge_pipelines,
-    pipeline_apps,
+    merge_request,
     read_versions,
     to_config,
 )
@@ -87,29 +90,29 @@ class TestVersions:
 
     def test_the_first_commit_is_version_1_with_no_previous(self):
         store = _MemoryStore()
-        assert commit_version(store, "g", [_model("a")]) == Version(1, [_model("a")])
-        assert read_versions(store, "g") == (Version(1, [_model("a")]), None)
+        assert commit_version(store, "g", Served([_model("a")])) == Version(1, Served([_model("a")]))
+        assert read_versions(store, "g") == (Version(1, Served([_model("a")])), None)
 
     def test_a_commit_keeps_only_the_version_before_it(self):
         store = _MemoryStore()
         for name in ("a", "b", "c"):
-            commit_version(store, "g", [_model(name)])
-        assert read_versions(store, "g") == (Version(3, [_model("c")]), Version(2, [_model("b")]))
+            commit_version(store, "g", Served([_model(name)]))
+        assert read_versions(store, "g") == (Version(3, Served([_model("c")])), Version(2, Served([_model("b")])))
         assert "previous" not in store.get("effective/g")["previous"]
 
     def test_versions_are_per_gateway(self):
         store = _MemoryStore()
-        commit_version(store, "g", [_model("a")])
+        commit_version(store, "g", Served([_model("a")]))
         assert read_versions(store, "other") == (None, None)
 
     def test_an_emptied_gateway_has_a_committed_empty_version(self):
         store = _MemoryStore()
-        commit_version(store, "g", [_model("a")])
-        commit_version(store, "g", [])
-        assert read_versions(store, "g")[0] == Version(2, [])
+        commit_version(store, "g", Served([_model("a")]))
+        commit_version(store, "g", Served([]))
+        assert read_versions(store, "g")[0] == Version(2, Served([]))
 
     def test_apps_maps_each_model_to_its_app(self):
-        assert Version(1, [_model("a")]).apps("g") == {"a": _dep("a")}
+        assert Served([_model("a")]).apps("g") == {"a": _dep("a")}
 
 
 class TestRawRoundTrip:
@@ -119,11 +122,11 @@ class TestRawRoundTrip:
     def test_multi_gpu_vllm_survives_store_roundtrip(self):
         raw = {"name": "x", "model": "org/x", "usecase": "generate", "loader": "vllm", "num_gpus": 2}
         store = _MemoryStore()
-        commit_version(store, "g", [raw])
+        commit_version(store, "g", Served([raw]))
 
         committed, _ = read_versions(store, "g")
         assert committed is not None
-        cfg = to_config(committed.models)  # must not raise on the normalized-but-reloaded config
+        cfg = to_config(committed.served.models)  # must not raise on the normalized-but-reloaded config
         m = cfg.models[0]
         assert m.num_gpus == 1.0
         assert m.vllm_engine_kwargs.tensor_parallel_size == 2
@@ -134,7 +137,7 @@ class TestRawRoundTrip:
         # The persisted value keeps the user's num_gpus=2, not the normalized 1.0.
         raw = {"name": "x", "model": "org/x", "usecase": "generate", "loader": "vllm", "num_gpus": 2}
         store = _MemoryStore()
-        commit_version(store, "g", [raw])
+        commit_version(store, "g", Served([raw]))
         assert store.get("effective/g")["models"][0]["num_gpus"] == 2
 
 
@@ -209,16 +212,16 @@ CHAT = {"name": "chat", "type": "assistant", "assistant_config": {"llm": "a"}}
 class TestPipelines:
     def test_a_version_keeps_its_pipelines_and_the_previous_ones(self):
         store = _MemoryStore()
-        commit_version(store, "g", [_model("a")], [VOICE])
-        commit_version(store, "g", [_model("a")], [CHAT])
+        commit_version(store, "g", Served([_model("a")], [VOICE]))
+        commit_version(store, "g", Served([_model("a")], [CHAT]))
         committed, previous = read_versions(store, "g")
-        assert committed == Version(2, [_model("a")], [CHAT])
-        assert previous == Version(1, [_model("a")], [VOICE])
+        assert committed == Version(2, Served([_model("a")], [CHAT]))
+        assert previous == Version(1, Served([_model("a")], [VOICE]))
 
-    def test_a_version_stored_without_pipelines_has_none(self):
+    def test_a_version_stored_without_pipelines_or_mcp_has_none_and_the_default_block(self):
         store = _MemoryStore()
         store.set("effective/g", {"version": 3, "models": [_model("a")]})
-        assert read_versions(store, "g")[0] == Version(3, [_model("a")], [])
+        assert read_versions(store, "g")[0] == Version(3, Served([_model("a")], [], {}))
 
     def test_additive_replaces_by_name_and_keeps_the_rest(self):
         changed = {**VOICE, "assistant_config": {"stt": "a", "llm": "a"}}
@@ -228,7 +231,40 @@ class TestPipelines:
         assert merge_pipelines([VOICE, CHAT], [CHAT], "reconcile") == [CHAT]
 
     def test_every_pipeline_has_an_app(self):
-        apps = pipeline_apps([VOICE, CHAT], "g")
+        apps = Served([], [VOICE, CHAT]).pipeline_apps("g")
         assert apps == {
             name: parse_pipeline(raw).deployment_name("g") for name, raw in (("voice", VOICE), ("chat", CHAT))
         }
+
+
+RACK = {"node_selector": {"rack": "r1"}}
+ONE = {"num_replicas": 1}
+
+
+class TestMcp:
+    def test_a_version_keeps_its_block_and_the_previous_one(self):
+        store = _MemoryStore()
+        commit_version(store, "g", Served([_model("a")], mcp=RACK))
+        commit_version(store, "g", Served([_model("a")]))
+        committed, previous = read_versions(store, "g")
+        assert committed == Version(2, Served([_model("a")]))
+        assert previous == Version(1, Served([_model("a")], mcp=RACK))
+
+    @pytest.mark.parametrize(
+        ("committed", "requested", "mode", "merged"),
+        [
+            # a block sent replaces the committed one whole, in any mode
+            (RACK, ONE, "additive", ONE),
+            (RACK, ONE, "reconcile", ONE),
+            # none sent: additive keeps the committed block, reconcile goes back to the defaults
+            (RACK, None, "additive", RACK),
+            (RACK, None, "reconcile", {}),
+        ],
+    )
+    def test_merge(self, committed, requested, mode, merged):
+        assert merge_mcp(committed, requested, mode) == merged
+
+    def test_a_request_merges_models_pipelines_and_block_together(self):
+        request = DeployRequest("g", "additive", "blue_green", [_model("b")], {}, [CHAT], ONE)
+        merged = merge_request(Served([_model("a")], [VOICE], RACK), request)
+        assert merged == Served([_model("a"), _model("b")], [VOICE, CHAT], ONE)

@@ -404,3 +404,40 @@ class TestRemoteRefusals:
         result = _deploy_remote(_GCS, empty_config, cluster_env())
         assert result.returncode == 3
         assert "not the GCS address `mship join` takes" in result.stderr
+
+
+def _mcp_deployment(gateway: str = "modelship") -> dict:
+    """The deployment of the gateway's MCP app as Serve's REST API reports it, with its app's status; the test fails
+    when Serve has no such app."""
+    app = serve_apps().get(f"{gateway}.mcp")
+    assert app is not None, "Serve has no MCP app"
+    (deployment,) = app["deployments"].values()
+    return {**deployment, "app_status": app["status"]}
+
+
+def _running_replicas(deployment: dict) -> int:
+    return sum(replica["state"] == "RUNNING" for replica in deployment["replicas"])
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestMcpApp:
+    def test_every_deploy_leaves_it_running_at_zero_replicas(self, model_deployer):
+        model_deployer.run(*_flags("mcp-gen"), "--reconcile", log_name="mcp-gen")
+        deployment = _mcp_deployment()
+        assert (deployment["app_status"], _running_replicas(deployment)) == ("RUNNING", 0)
+        model_deployer.forget()
+        model_deployer.deploy()
+        time.sleep(_PAST_GRACE_S)
+        assert _mcp_deployment()["app_status"] == "RUNNING", "a reconcile to no models took the MCP app away"
+
+    def test_a_block_change_updates_it_in_place(self, model_deployer):
+        model_deployer.run("--mcp.num-replicas", "1", "--mcp.max-ongoing-requests", "50", log_name="mcp-block")
+        deployment = _mcp_deployment()
+        assert deployment["app_status"] == "RUNNING"
+        assert deployment["deployment_config"]["max_ongoing_requests"] == 50
+        assert _running_replicas(deployment) == 1
+        model_deployer.forget()
+        model_deployer.deploy()
+        deployment = _mcp_deployment()
+        assert deployment["deployment_config"]["max_ongoing_requests"] == 1000

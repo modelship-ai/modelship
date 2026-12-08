@@ -1,6 +1,6 @@
 # Model Configuration
 
-Reference for `models.yaml`, the file `--config` takes. Each entry under `models:` defines one deployment; an optional [`pipelines:`](#pipelines-experimental) list sits beside it, and any other top-level key is an error. Unknown keys are rejected: a typo like `n_ctxx` is a validation error, not a silently ignored setting — in the file and in the [CLI flags](#deploying-from-the-command-line-no-config-file) alike.
+Reference for `models.yaml`, the file `--config` takes. Each entry under `models:` defines one deployment; an optional [`pipelines:`](#pipelines-experimental) list and an optional [`mcp:`](#the-mcp-app-experimental) block sit beside it, and any other top-level key is an error. Unknown keys are rejected: a typo like `n_ctxx` is a validation error, not a silently ignored setting — in the file and in the [CLI flags](#deploying-from-the-command-line-no-config-file) alike.
 
 ## CLI Options
 
@@ -169,7 +169,7 @@ The actions run in a fixed order, so that what frees room runs before what needs
 3. `stop_start` only: the old deployments of replaced and removed models are deleted.
 4. New deployments come up (`add`, `replace`, `redeploy`).
 5. Rescales that raise a replica limit.
-6. [Pipelines](#pipelines-experimental): their deployments come up or rescale, after every model.
+6. The [MCP app](#the-mcp-app-experimental) and the [pipelines](#pipelines-experimental): their deployments come up, update or rescale, after every model.
 7. The gateway switches to the new models and pipelines, and the version is committed.
 8. `blue_green` only: the old deployments of replaced and removed models and pipelines are deleted.
 
@@ -179,7 +179,7 @@ The head's log lists the request's actions by step, and `--wait` prints them wit
 Deploy 3f2a9c1d04be's diff:
   2. rescale whisper: num_replicas: 2 -> 1
   4. replace qwen: llama_server_config.n_ctx: 4096 -> 8192
-  6. switch the gateway and commit
+  7. switch the gateway and commit
   keep: kokoro
   kokoro: unchanged
   qwen: up
@@ -326,6 +326,49 @@ A pipeline deploys with the models, through the same request:
 - A session on a pipeline with `stt` asks that model once, as it opens, what it can do as speech to text (whether it detects the spoken language), and keeps the answer for the session. A model that doesn't transcribe, or doesn't answer, refuses the session with an error naming it.
 - A pipeline can't take a model's name: `/v1/models` lists both, and a pipeline's card has `owned_by: "modelship-pipeline"`. A pipeline is listed once its deployment is up.
 - No model takes the `realtime` usecase: it's an assistant's.
+
+## The MCP app (experimental)
+
+> **Experimental.** The MCP app deploys, but nothing calls it yet: `/v1/responses` still runs its MCP clients in the gateway. A later release moves them into it.
+
+Every gateway has one MCP app, a deployment named `<gateway>.mcp`. The deploy path brings it up with the gateway's first deploy and never removes it. It reserves no CPU or GPU, and by default it autoscales between 0 and 1 replicas, so it holds no replica until its first call: Serve starts one then, and stops it after Serve's idle delay. The `mcp:` block sets its deployment; every key is optional:
+
+```yaml
+mcp:
+  autoscaling_config:    # default: min_replicas 0, max_replicas 1
+    min_replicas: 1
+    max_replicas: 2
+  max_ongoing_requests: 500
+  node_selector:         # Ray labels a node needs to run it; default any node
+    modelship/hostname: "head"
+```
+
+| Field | Default | Description |
+|---|---|---|
+| `num_replicas` | — | A fixed number of replicas, in place of autoscaling. Set it or `autoscaling_config`, not both |
+| `autoscaling_config` | `{min_replicas: 0, max_replicas: 1}` | Serve's autoscaling, as a model's `autoscaling_config`. The default sets no `initial_replicas`, so a deploy starts no replica |
+| `max_ongoing_requests` | `1000` | Calls one replica runs at once |
+| `node_selector` | — | Ray labels a node must carry to run it, as a model's `node_selector`. Unset, it runs on any node, a `thin` one included |
+
+How a deploy treats it:
+
+- A request with an `mcp:` block replaces the committed block whole, in any mode: keys it leaves out go back to their defaults. Without one, `mship deploy` keeps the committed block, and `deploy --reconcile` and `mship start` with models reset it to the defaults. A request with nothing in it, a bare `mship deploy` or `mship start`, keeps the block, as it keeps the committed models. So `mship deploy --mcp.node-selector '{modelship/hostname: head}'` sets the node selector and resets any replica settings sent before.
+- A change to `num_replicas` or `autoscaling_config` rescales the app in place, as a model's. Any other change re-submits it under the same name, which restarts its running replicas.
+- The app comes up, updates or rescales in step 6, with the pipelines, after the models. A switch doesn't wait for its replicas. A request that fails or is cancelled puts the committed block back.
+
+From the command line, `--mcp MAP` sets the whole block and `--mcp.<key>` flags set its keys, anywhere on the line, on `mship start` and `mship deploy` alike; they and `--config` are mutually exclusive. The flags describe the whole block, which replaces the committed one:
+
+```bash
+mship deploy --mcp.num-replicas 2 --mcp.node-selector '{modelship/hostname: head}'
+```
+
+| Flag | Sets |
+|---|---|
+| `--mcp MAP` | the whole block, as a YAML mapping (`--mcp '{}'` for the defaults) |
+| `--mcp.num-replicas N` | `num_replicas` |
+| `--mcp.autoscaling-config MAP` | `autoscaling_config`; `--mcp.autoscaling-config.<key>` sets one of its keys |
+| `--mcp.max-ongoing-requests N` | `max_ongoing_requests` |
+| `--mcp.node-selector MAP` | `node_selector` |
 
 ## Trusted Identity Header
 
