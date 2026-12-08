@@ -46,7 +46,9 @@ class EgressPolicy:
 
 def is_metadata_host(hostname: str) -> bool:
     """Whether *hostname* is a cloud metadata endpoint, which no MCP server, client-named or configured, may be."""
-    if hostname.lower() in _METADATA_HOSTS:
+    # a trailing root dot (`metadata.google.internal.`) names the same host
+    hostname = hostname.lower().rstrip(".")
+    if hostname in _METADATA_HOSTS:
         return True
     try:
         address = ipaddress.ip_address(hostname)

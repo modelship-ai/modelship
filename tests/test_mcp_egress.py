@@ -27,6 +27,8 @@ class TestRefused:
             ("https://169.254.169.254/mcp", "cloud metadata"),
             ("https://169.254.1.1/mcp", "cloud metadata"),
             ("https://[::ffff:169.254.169.254]/mcp", "cloud metadata"),
+            ("https://169.254.169.254./mcp", "cloud metadata"),
+            ("https://metadata.google.internal./mcp", "cloud metadata"),
             ("https://metadata.google.internal/mcp", "cloud metadata"),
         ],
     )
