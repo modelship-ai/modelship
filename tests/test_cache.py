@@ -8,6 +8,7 @@ import requests
 from modelship.deploy.actor_options import build_cache_env_vars
 from modelship.utils import cache_dir, download
 from modelship.utils.cache import (
+    HomeError,
     reject_unset_cache_roots,
     resolve_cache_root,
     resolve_node_cache_root,
@@ -75,34 +76,13 @@ class TestResolveCacheRoot:
         with mock.patch.dict(os.environ, {"MSHIP_CACHE_DIR": "/custom/cache"}, clear=True):
             assert resolve_cache_root() == "/custom/cache"
 
-    def test_writable_container_cache_dir_used(self):
-        with (
-            mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch("os.path.isdir", return_value=True),
-            mock.patch("os.access", return_value=True),
-        ):
-            assert resolve_cache_root() == "/.cache"
+    def test_defaults_under_mship_home(self):
+        with mock.patch.dict(os.environ, {"MSHIP_HOME": "/opt/mship"}, clear=True):
+            assert resolve_cache_root() == "/opt/mship/cache"
 
-    def test_present_but_unwritable_container_cache_dir_falls_back(self):
-        with (
-            mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch("os.path.isdir", return_value=True),
-            mock.patch("os.access", return_value=False),
-            mock.patch("os.path.expanduser", return_value="/home/user/.modelship/cache"),
-            mock.patch("os.makedirs") as mock_makedirs,
-        ):
-            assert resolve_cache_root() == "/home/user/.modelship/cache"
-        mock_makedirs.assert_called_once_with("/home/user/.modelship/cache", exist_ok=True)
-
-    def test_absent_container_cache_dir_falls_back(self):
-        with (
-            mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch("os.path.isdir", return_value=False),
-            mock.patch("os.path.expanduser", return_value="/home/user/.modelship/cache"),
-            mock.patch("os.makedirs") as mock_makedirs,
-        ):
-            assert resolve_cache_root() == "/home/user/.modelship/cache"
-        mock_makedirs.assert_called_once_with("/home/user/.modelship/cache", exist_ok=True)
+    def test_neither_set_is_refused_naming_mship_home(self):
+        with mock.patch.dict(os.environ, {}, clear=True), pytest.raises(HomeError, match="MSHIP_HOME is not set"):
+            resolve_cache_root()
 
 
 class TestResolveNodeCacheRoot:
@@ -115,13 +95,9 @@ class TestResolveNodeCacheRoot:
         with mock.patch.dict(os.environ, {"MSHIP_HOME": "/opt/mship", "MSHIP_CACHE_DIR": "/mnt/shared"}, clear=True):
             assert resolve_node_cache_root() == "/opt/mship/node-cache"
 
-    def test_defaults_under_home_dir(self):
-        with (
-            mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch("os.path.expanduser", return_value="/home/user/.modelship") as mock_expand,
-        ):
-            assert resolve_node_cache_root() == "/home/user/.modelship/node-cache"
-        mock_expand.assert_called_once_with("~/.modelship")
+    def test_neither_set_is_refused_naming_mship_home(self):
+        with mock.patch.dict(os.environ, {}, clear=True), pytest.raises(HomeError, match="MSHIP_HOME is not set"):
+            resolve_node_cache_root()
 
 
 class TestRejectUnsetCacheRoots:

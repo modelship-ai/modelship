@@ -186,7 +186,11 @@ class TestAdvertisesNoCapacity:
 class TestCmdRun:
     def _run(self, command, argv, env=None):
         with (
-            patch.dict(os.environ, {"MSHIP_VARIANT": "cpu"} if env is None else env, clear=True),
+            patch.dict(
+                os.environ,
+                {"MSHIP_HOME": "/opt/mship", **({"MSHIP_VARIANT": "cpu"} if env is None else env)},
+                clear=True,
+            ),
             patch.object(launcher, "_validate_config", return_value=MagicMock(models=[])) as mock_validate,
             patch.object(launcher, "_check_capabilities") as mock_gate,
             patch.object(launcher, "_guard_python_version") as mock_guard,
@@ -231,6 +235,11 @@ class TestCmdRun:
     def test_a_node_needs_a_variant(self, command):
         with pytest.raises(SystemExit, match="MSHIP_VARIANT is not set"):
             self._run(command, ["--gcs-address", "h:1"] if command == "join" else [], env={})
+
+    @pytest.mark.parametrize("command", ["start", "join"])
+    def test_a_node_needs_mship_home(self, command):
+        with pytest.raises(SystemExit, match="MSHIP_HOME is not set"):
+            self._run(command, ["--gcs-address", "h:1"] if command == "join" else [], env={"MSHIP_HOME": ""})
 
     @pytest.mark.parametrize("command", ["start", "join"])
     def test_a_node_refuses_a_reserved_label(self, command):

@@ -136,21 +136,20 @@ class TestEngineEnvironment:
         cli.main(["deploy", "--thin"])
         assert provisioned.call_args[0][2]["MSHIP_NODE_NUM_CPUS"] == "4"
 
-    def test_cache_dir_defaults_under_mship_home(self, provisioned, tmp_path, monkeypatch):
-        # The dev container exports one, and setdefault would keep it.
-        monkeypatch.delenv("MSHIP_CACHE_DIR", raising=False)
+    def test_mship_home_is_passed_resolved(self, provisioned, tmp_path):
         cli.main(["deploy", "--cpu"])
-        assert provisioned.call_args[0][2]["MSHIP_CACHE_DIR"] == os.path.join(str(tmp_path), "cache")
+        assert provisioned.call_args[0][2]["MSHIP_HOME"] == str(tmp_path)
+
+    def test_the_default_mship_home_is_passed_resolved(self, provisioned, monkeypatch):
+        monkeypatch.delenv("MSHIP_HOME")
+        monkeypatch.setenv("HOME", "/home/someone")
+        cli.main(["deploy", "--cpu"])
+        assert provisioned.call_args[0][2]["MSHIP_HOME"] == "/home/someone/.modelship"
 
     def test_explicit_cache_dir_is_preserved(self, provisioned, monkeypatch):
         monkeypatch.setenv("MSHIP_CACHE_DIR", "/mnt/shared/models")
         cli.main(["deploy", "--cpu"])
         assert provisioned.call_args[0][2]["MSHIP_CACHE_DIR"] == "/mnt/shared/models"
-
-    def test_node_cache_dir_defaults_under_mship_home(self, provisioned, tmp_path, monkeypatch):
-        monkeypatch.delenv("MSHIP_NODE_CACHE_DIR", raising=False)
-        cli.main(["deploy", "--cpu"])
-        assert provisioned.call_args[0][2]["MSHIP_NODE_CACHE_DIR"] == os.path.join(str(tmp_path), "node-cache")
 
     def test_explicit_node_cache_dir_is_preserved(self, provisioned, monkeypatch):
         monkeypatch.setenv("MSHIP_NODE_CACHE_DIR", "/scratch/node-cache")

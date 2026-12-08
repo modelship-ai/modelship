@@ -94,8 +94,8 @@ def _engine_env(variant) -> dict[str, str]:
     env["MSHIP_VARIANT"] = variant.name
     # The env's own tools (ninja, which flashinfer's JIT runs) come before the system's.
     env["PATH"] = os.pathsep.join(p for p in (os.path.dirname(paths.venv_python(variant.name)), env.get("PATH")) if p)
-    env.setdefault("MSHIP_CACHE_DIR", os.path.join(paths.home(), "cache"))
-    env.setdefault("MSHIP_NODE_CACHE_DIR", os.path.join(paths.home(), "node-cache"))
+    # The engine has no default of its own: its cache dirs and secrets file default under it.
+    env["MSHIP_HOME"] = paths.home()
     if variant.name == "cuda":
         env.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 

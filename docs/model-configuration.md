@@ -39,7 +39,7 @@ marked for it (env vars work as fallbacks; CLI wins over env):
 | `--cancel` | deploy | — | — | Cancel the deploy request with this id, as `mship deploy` printed it, instead of sending one; takes no model options. A queued request is dropped; a running one is rolled back, models already up included. A request that has committed, or that failed and is already rolling back, can't be cancelled |
 | `--ray-dashboard-url` | deploy | `MSHIP_RAY_DASHBOARD_URL` | — | Send the deploy (or `--cancel`) to the cluster whose Ray dashboard answers at this URL, e.g. `http://head:8265`, instead of the one on this machine. It runs as a Ray job on that cluster's head, with the head's env. Needs `MSHIP_RAY_AUTH_TOKEN` when the cluster runs with `--enable-ray-auth`. See [Deploy from another machine](multi-node-docker.md#deploy-from-another-machine) |
 | `--timeout` | stop | — | `90` | Seconds a node may take to shut down before `mship stop` kills it and every process it started |
-| `--cache-dir` | start, join | `MSHIP_CACHE_DIR` | `/.cache` | Base cache directory for model weights; may be shared storage |
+| `--cache-dir` | start, join | `MSHIP_CACHE_DIR` | `$MSHIP_HOME/cache` (`/.cache` in the images) | Base cache directory for model weights; may be shared storage |
 | `--node-cache-dir` | start, join | `MSHIP_NODE_CACHE_DIR` | `$MSHIP_HOME/node-cache` | Node-local compile/JIT cache directory (vLLM, Triton, FlashInfer). Must not be shared storage |
 | `--state-store` | start | `MSHIP_STATE_STORE` | `memory://` | Connection URI for the gateways' deploy versions + `/v1/responses` state (see [State store](#state-store-mship_state_store)) |
 | `--secrets-file` | start | `MSHIP_SECRETS_FILE` | `$MSHIP_HOME/secrets.yaml` | The head's secrets file, which `{secret: name}` in a config refers to (see [Secrets](#secrets)) |
@@ -120,7 +120,7 @@ Inference is deterministic, so re-running the same command is idempotent. It als
 
 ### Cache directory structure
 
-Under `MSHIP_CACHE_DIR` (default `/.cache`; may be shared storage):
+Under `MSHIP_CACHE_DIR` (default `$MSHIP_HOME/cache`, `/.cache` in the images; may be shared storage):
 
 | Subdir | Contents | Env var |
 |---|---|---|

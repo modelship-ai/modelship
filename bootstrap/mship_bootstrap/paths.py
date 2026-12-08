@@ -1,6 +1,6 @@
 """Filesystem layout owned by the bootstrapper, rooted at MSHIP_HOME.
 
-MSHIP_HOME must stay node-local; MSHIP_CACHE_DIR is engine-owned, may point at
+MSHIP_HOME must stay node-local, and the engine gets it resolved; MSHIP_CACHE_DIR is engine-owned, may point at
 shared storage, and is not read here.
 """
 

@@ -5,29 +5,31 @@ from __future__ import annotations
 import os
 import uuid
 
-_CONTAINER_CACHE_DIR = "/.cache"
 _CACHE_ID_FILE = ".mship-cache-id"
 
 
-def resolve_cache_root() -> str:
-    """MSHIP_CACHE_DIR if set -> writable `/.cache` -> else `~/.modelship/cache`."""
-    if env_dir := os.environ.get("MSHIP_CACHE_DIR"):
-        return env_dir
-    if os.path.isdir(_CONTAINER_CACHE_DIR) and os.access(_CONTAINER_CACHE_DIR, os.W_OK):
-        return _CONTAINER_CACHE_DIR
-    home_cache = os.path.expanduser("~/.modelship/cache")
-    os.makedirs(home_cache, exist_ok=True)
-    return home_cache
+class HomeError(RuntimeError):
+    pass
 
 
 def mship_home() -> str:
-    """`$MSHIP_HOME`, or `~/.modelship` when unset (the bootstrapper's default, which it doesn't export), as an
-    absolute path."""
-    return os.path.abspath(os.path.expanduser(os.environ.get("MSHIP_HOME") or "~/.modelship"))
+    """`$MSHIP_HOME`, which the mship bootstrapper and the images set; the engine has no default of its own."""
+    if home := os.environ.get("MSHIP_HOME"):
+        return home
+    raise HomeError(
+        "MSHIP_HOME is not set. The mship bootstrapper sets it; set it yourself to run the engine from source."
+    )
+
+
+def resolve_cache_root() -> str:
+    """MSHIP_CACHE_DIR if set -> else `$MSHIP_HOME/cache`. May be shared storage."""
+    if env_dir := os.environ.get("MSHIP_CACHE_DIR"):
+        return env_dir
+    return os.path.join(mship_home(), "cache")
 
 
 def resolve_node_cache_root() -> str:
-    """MSHIP_NODE_CACHE_DIR if set -> else `${MSHIP_HOME:-~/.modelship}/node-cache`. Must stay node-local."""
+    """MSHIP_NODE_CACHE_DIR if set -> else `$MSHIP_HOME/node-cache`. Must stay node-local."""
     if env_dir := os.environ.get("MSHIP_NODE_CACHE_DIR"):
         return env_dir
     return os.path.join(mship_home(), "node-cache")

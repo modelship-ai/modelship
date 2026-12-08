@@ -43,6 +43,13 @@ RAY_TMP_PARENT = "/tmp"
 
 
 @pytest.fixture(autouse=True)
+def mship_home(monkeypatch, tmp_path_factory):
+    """Every engine process has MSHIP_HOME, from the bootstrapper or the image; an integration run's own is kept."""
+    if not os.environ.get("MSHIP_HOME"):
+        monkeypatch.setenv("MSHIP_HOME", str(tmp_path_factory.getbasetemp() / "mship-home"))
+
+
+@pytest.fixture(autouse=True)
 def stub_disconnect_registry():
     with patch.object(infer_config, "get_disconnect_registry", return_value=MagicMock()):
         yield

@@ -255,7 +255,7 @@ class TestDriverCacheEnv:
         from modelship.driver import run
 
         with (
-            patch.dict(os.environ, env, clear=True),
+            patch.dict(os.environ, {"MSHIP_HOME": "/opt/mship", **env}, clear=True),
             patch("modelship.driver.resolve_cache_root", return_value="/tmp/mship-test-cache"),
             patch("modelship.driver.resolve_ray_auth_env", side_effect=_capture_env),
             pytest.raises(_StopError),
