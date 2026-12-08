@@ -135,18 +135,32 @@ def submit_service_app(
 
 def rescale_app(app_name: str, live: LiveApp, scaling: dict, serve_logging_config: LoggingConfig) -> None:
     """Re-submits the live app with *scaling* as its replica-count fields; its running replicas stay."""
-    if isinstance(live.config, PipelineConfig | McpConfig):
-        service = live.config.model_copy(update=scaling)
-        deploy_opts = _service_options(service, {})
-        deploy_opts["ray_actor_options"]["runtime_env"] = live.runtime_env
-        logger.info("Rescaling %s (deployment: %s)", _describe(service), app_name)
-        _run_service(service, app_name, deploy_opts, serve_logging_config, live.version)
+    if isinstance(live.config, PipelineConfig):
+        pipeline = live.config.model_copy(update=scaling)
+        logger.info("Rescaling %s (deployment: %s)", _describe(pipeline), app_name)
+        _run_service(pipeline, app_name, _live_options(pipeline, live), serve_logging_config, live.version)
         return
+    assert isinstance(live.config, ModelshipModelConfig)
     config = live.config.model_copy(update=scaling)
     deploy_opts = build_deployment_options(config, {})
     deploy_opts["ray_actor_options"]["runtime_env"] = live.runtime_env
     logger.info("Rescaling model: %s (deployment: %s)", config.name, app_name)
     _run(config, app_name, deploy_opts, serve_logging_config, live.version)
+
+
+def update_mcp_app(app_name: str, live: LiveApp, config: McpConfig, serve_logging_config: LoggingConfig) -> None:
+    """Re-submits the live MCP app with *config* under its version: Serve applies the replica fields,
+    `max_ongoing_requests` and `user_config` to the running replicas, and restarts them only for a `node_selector`
+    change, which is in their actor options."""
+    logger.info("Updating the MCP app (deployment: %s)", app_name)
+    _run_service(config, app_name, _live_options(config, live), serve_logging_config, live.version)
+
+
+def _live_options(config: PipelineConfig | McpConfig, live: LiveApp) -> dict:
+    """*config*'s options, with the runtime_env the live app was submitted with."""
+    deploy_opts = _service_options(config, {})
+    deploy_opts["ray_actor_options"]["runtime_env"] = live.runtime_env
+    return deploy_opts
 
 
 def _run(

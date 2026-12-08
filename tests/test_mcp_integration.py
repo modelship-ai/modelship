@@ -4,8 +4,10 @@ deployed model (via the `mship_cluster`/`model_deployer` fixtures) hits
 streamable HTTP. No mocking in this file."""
 
 import asyncio
+import contextlib
 import threading
 import time
+from collections.abc import Iterator
 
 import httpx
 import pytest
@@ -29,6 +31,26 @@ def _poll_until_terminal(client, response_id: str, *, timeout_s: float = 60.0, i
     raise AssertionError(f"response {response_id} did not reach a terminal status within {timeout_s}s")
 
 
+@contextlib.contextmanager
+def serve_mcp(server: MCPServer, port: int) -> Iterator[str]:
+    """Runs *server* over streamable HTTP on 127.0.0.1:*port* in a thread; yields its URL."""
+    uv_server = uvicorn.Server(
+        uvicorn.Config(server.streamable_http_app(), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=lambda: asyncio.run(uv_server.serve()), daemon=True)
+    thread.start()
+    for _ in range(100):
+        if uv_server.started:
+            break
+        threading.Event().wait(0.05)
+    assert uv_server.started, "test MCP server failed to start"
+    try:
+        yield f"http://127.0.0.1:{port}/mcp"
+    finally:
+        uv_server.should_exit = True
+        thread.join(timeout=5)
+
+
 @pytest.fixture(scope="module")
 def dice_server():
     server = MCPServer("dice")
@@ -38,23 +60,8 @@ def dice_server():
         """Roll num_dice six-sided dice and return the total."""
         return f"total: {num_dice * 3}"
 
-    app = server.streamable_http_app()
-    config = uvicorn.Config(app, host="127.0.0.1", port=_PORT, log_level="warning")
-    uv_server = uvicorn.Server(config)
-
-    def run():
-        asyncio.run(uv_server.serve())
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    for _ in range(100):
-        if uv_server.started:
-            break
-        threading.Event().wait(0.05)
-    assert uv_server.started, "test MCP server failed to start"
-    yield f"http://127.0.0.1:{_PORT}/mcp"
-    uv_server.should_exit = True
-    thread.join(timeout=5)
+    with serve_mcp(server, _PORT) as url:
+        yield url
 
 
 def _mcp_tool(dice_server, **overrides):

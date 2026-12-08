@@ -818,8 +818,8 @@ def parse_pipeline(raw: Any) -> PipelineConfig:
 
 
 class McpConfig(_StrictModel):
-    """The `mcp:` block: the gateway's MCP app, which runs its MCP clients. Every gateway has the app, under this
-    block's defaults when it has none. Experimental; the gateway doesn't call it yet."""
+    """The `mcp:` block: the gateway's MCP app, which runs every `/v1/responses` request with `mcp` tools. Every
+    gateway has the app, under this block's defaults when it has none."""
 
     # Serve's two replica settings, as a model takes them, one at a time; neither means MCP_DEFAULT_AUTOSCALING
     num_replicas: int | None = Field(default=None, ge=1)
@@ -827,6 +827,8 @@ class McpConfig(_StrictModel):
     max_ongoing_requests: int = Field(default=1000, ge=1)
     # Ray label selector of the app's replicas; it runs on every variant, so nothing is merged under it
     node_selector: dict[str, str] = Field(default_factory=dict)
+    # the only hosts a client-named MCP server may be on; empty allows any host but a cloud metadata endpoint
+    allowed_hosts: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def default_to_autoscaling(self):
@@ -844,6 +846,14 @@ class McpConfig(_StrictModel):
     def sort_node_selector(cls, value: dict[str, str]) -> dict[str, str]:
         return sorted_node_selector(value)
 
+    @field_validator("allowed_hosts")
+    @classmethod
+    def normalise_hosts(cls, value: list[str]) -> list[str]:
+        hosts = {host.strip().lower() for host in value}
+        if "" in hosts:
+            raise ValueError("mcp.allowed_hosts: a host can't be empty")
+        return sorted(hosts)
+
     @property
     def name(self) -> str:
         return MCP_APP_NAME
@@ -852,16 +862,15 @@ class McpConfig(_StrictModel):
         """Its app's name, which no setting changes: the app is updated in place."""
         return mcp_app_name(gateway_name)
 
-    def scaling(self) -> dict:
-        return {"num_replicas": self.num_replicas, "autoscaling_config": self.autoscaling_config}
-
-    def settings(self) -> dict:
-        """Every setting but the replica ones: a change to one is an update of the app, not a rescale."""
-        return self.model_dump(mode="json", exclude={"num_replicas", "autoscaling_config"})
+    def user_config(self) -> dict:
+        """What the app's replicas get through Serve's `user_config`, which reaches running replicas without a
+        restart."""
+        return {"allowed_hosts": self.allowed_hosts}
 
 
-# no replica until an MCP call comes, then one, which goes again after Serve's idle delay (600 s)
-MCP_DEFAULT_AUTOSCALING = AutoscalingConfig(min_replicas=0, max_replicas=1)
+# No replica until an MCP request comes, then up to as many as a gateway's default; idle ones go after Serve's
+# downscale delay (600 s).
+MCP_DEFAULT_AUTOSCALING = AutoscalingConfig(min_replicas=0, max_replicas=4)
 
 
 def mcp_app_name(gateway_name: str) -> str:

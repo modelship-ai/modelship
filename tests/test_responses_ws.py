@@ -18,10 +18,11 @@ from starlette.websockets import WebSocketState
 
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.mcp.client import CallOutcome, ListOutcome
+from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.state import MemoryStoreActor
-from tests.conftest import build_gateway
+from tests.conftest import InProcessMcpApp, build_gateway, wire_mcp_app
 from tests.test_mcp_loop import _created, _in_progress, _message_events, _tool_call_events
 from tests.test_mcp_loop import _terminal as _inner_terminal
 
@@ -65,6 +66,7 @@ def _wire(api, model: str, gen):
     handle = MagicMock()
     handle.respond.options.return_value.remote.return_value = gen
     api.models = {model: {f"{model}-a1b2c": handle}}
+    wire_mcp_app(api, InProcessMcpApp(handle))
     return handle
 
 
@@ -163,21 +165,33 @@ class TestWsTurns:
         assert ws.types == ["response.completed"]
 
     @pytest.mark.asyncio
-    async def test_mcp_tool_routes_through_mcp_loop_not_handle_respond(self, api):
+    async def test_mcp_tool_routes_through_the_mcp_app_not_handle_respond(self, api):
         handle = _wire(api, "m", _events())  # unused if wiring is correct
+        app = MagicMock()
+        app.respond.options.return_value.remote.side_effect = lambda *args: _events(
+            {"type": "response.created", "sequence_number": 0}, McpOutcome(asked=None), _terminal("resp_mcp")
+        )
+        wire_mcp_app(api, app)
         ws = _FakeWebSocket()
 
-        async def fake_mcp_gen(*args, **kwargs):
-            yield {"type": "response.created", "sequence_number": 0}
-            yield _terminal("resp_mcp")
-
         frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "http://x"}], store=False)
-        with patch("modelship.openai.api.mcp_loop.run_mcp_response", side_effect=fake_mcp_gen) as run_mcp:
-            await api._run_ws_turn(ws, "unscoped", {}, frame, {}, MagicMock(), "req-1")
+        await api._run_ws_turn(ws, "unscoped", {}, frame, {}, MagicMock(), "req-1")
 
-        run_mcp.assert_called_once()
+        app.respond.options.return_value.remote.assert_called_once()
         handle.respond.options.return_value.remote.assert_not_called()
         assert ws.types == ["response.created", "response.completed"]
+
+    @pytest.mark.asyncio
+    async def test_mcp_tools_get_an_error_frame_while_the_app_isnt_ready(self, api):
+        _wire(api, "m", _events())
+        api.mcp = {"app": "gw.mcp", "ready": False}
+        ws = _FakeWebSocket()
+
+        frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "http://x"}], store=False)
+        await api._run_ws_turn(ws, "unscoped", {}, frame, {}, MagicMock(), "req-1")
+
+        assert ws.types == ["error"]
+        assert (ws.events[0]["status"], ws.events[0]["error"]["message"]) == (503, "mcp not ready")
 
 
 class TestFrameValidation:
@@ -357,18 +371,20 @@ class TestPreviousResponseIdResolution:
         listing = {"type": "mcp_list_tools", "server_label": "dice", "tools": [{"name": "roll", "input_schema": {}}]}
         received = []
 
-        def run_mcp_response(*args, context, **kwargs):
+        def respond(request, model_app, context, *args):
             received.append(context.mcp_listings)
             output = [listing] if len(received) == 1 else []
-            return _events(_terminal(f"resp_{len(received)}", output=output, tools=[tool]))
+            return _events(McpOutcome(asked=None), _terminal(f"resp_{len(received)}", output=output, tools=[tool]))
 
         _wire(api, "m", _events())
+        app = MagicMock()
+        app.respond.options.return_value.remote.side_effect = respond
+        wire_mcp_app(api, app)
         ws = _FakeWebSocket()
         conn_cache: dict = {}
-        with patch("modelship.openai.api.mcp_loop.run_mcp_response", side_effect=run_mcp_response):
-            for n, previous in enumerate([None, "resp_1", "resp_2"]):
-                frame = _frame(store=False, tools=[tool], previous_response_id=previous)
-                await api._run_ws_turn(ws, "unscoped", {}, frame, conn_cache, MagicMock(), f"req-{n}")
+        for n, previous in enumerate([None, "resp_1", "resp_2"]):
+            frame = _frame(store=False, tools=[tool], previous_response_id=previous)
+            await api._run_ws_turn(ws, "unscoped", {}, frame, conn_cache, MagicMock(), f"req-{n}")
 
         stored = {"dice": {"server_url": "http://dice/mcp", "allowed_tools": None, "tools": listing["tools"]}}
         assert received == [{}, stored, stored]
@@ -569,3 +585,55 @@ class TestClientLeaving:
 
         assert ws.types == ["response.failed"]
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
+
+
+class _ScriptedSocket(_FakeWebSocket):
+    """A socket `responses_ws` reads: the frames given, then whatever `leave()` sends, a disconnect."""
+
+    def __init__(self, *frames: str):
+        super().__init__()
+        self.headers: dict[str, str] = {}
+        self._incoming: asyncio.Queue[str | None] = asyncio.Queue()
+        for frame in frames:
+            self._incoming.put_nowait(frame)
+
+    async def accept(self) -> None:
+        pass
+
+    async def receive_text(self) -> str:
+        frame = await self._incoming.get()
+        if frame is None:
+            self.client_state = WebSocketState.DISCONNECTED
+            raise WebSocketDisconnect(code=1001)
+        return frame
+
+    def leave(self) -> None:
+        self._incoming.put_nowait(None)
+
+
+class TestASocketThatCloses:
+    @pytest.mark.asyncio
+    async def test_cancels_a_turn_that_sends_nothing_and_marks_its_request(self, api):
+        stopped = asyncio.Event()
+
+        async def gen():
+            yield {"type": "response.created", "sequence_number": 0}
+            try:
+                await asyncio.Event().wait()  # an MCP tool call that never answers
+            finally:
+                stopped.set()
+
+        _wire(api, "m", gen())
+        registry = MagicMock()
+        registry.set.remote = AsyncMock()
+        ws = _ScriptedSocket(_frame(store=False))
+        with patch.dict(_ModelshipAPI.responses_ws.__globals__, {"get_disconnect_registry": lambda: registry}):
+            session = asyncio.create_task(api.responses_ws(ws))
+            async with asyncio.timeout(2):
+                while not ws.sent:
+                    await asyncio.sleep(0.01)
+            ws.leave()
+            await asyncio.wait_for(session, 2)
+
+        assert stopped.is_set()
+        registry.set.remote.assert_awaited_once()

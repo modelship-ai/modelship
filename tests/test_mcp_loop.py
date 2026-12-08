@@ -18,6 +18,7 @@ from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool, ResponseObject, ResponsesRequest
 from modelship.openai.utils import affinity
+from tests.conftest import run_mcp_in_process
 
 
 def _created(inner_id: str):
@@ -209,7 +210,7 @@ _executor = FakeExecutor()
 
 async def _run(handle, request, **kwargs) -> list:
     kwargs.setdefault("executor", _executor)
-    return [e async for e in mcp_loop.run_mcp_response(handle, request, {}, None, "req_1", "unscoped", **kwargs)]
+    return [e async for e in run_mcp_in_process(handle, request, {}, None, "req_1", "unscoped", **kwargs)]
 
 
 def _ask(request_id: str, *, name: str = "roll", server_label: str = "dice", arguments: str = "{}") -> dict:

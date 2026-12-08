@@ -416,16 +416,23 @@ def _mcp_deployment(gateway: str = "modelship") -> dict:
 
 
 def _running_replicas(deployment: dict) -> int:
-    return sum(replica["state"] == "RUNNING" for replica in deployment["replicas"])
+    return len(_running_replica_ids(deployment))
+
+
+def _running_replica_ids(deployment: dict) -> list[str]:
+    return [replica["replica_id"] for replica in deployment["replicas"] if replica["state"] == "RUNNING"]
 
 
 @pytest.mark.integration
 @pytest.mark.llama_server
 class TestMcpApp:
-    def test_every_deploy_leaves_it_running_at_zero_replicas(self, model_deployer):
+    def test_every_deploy_leaves_it_running_and_scaling_from_zero(self, model_deployer):
         model_deployer.run(*_flags("mcp-gen"), "--reconcile", log_name="mcp-gen")
         deployment = _mcp_deployment()
-        assert (deployment["app_status"], _running_replicas(deployment)) == ("RUNNING", 0)
+        # replicas an earlier MCP request started stay up for Serve's downscale delay, so the settings are checked
+        autoscaling = deployment["deployment_config"]["autoscaling_config"]
+        assert deployment["app_status"] == "RUNNING"
+        assert (autoscaling["min_replicas"], autoscaling["initial_replicas"]) == (0, None)
         model_deployer.forget()
         model_deployer.deploy()
         time.sleep(_PAST_GRACE_S)
@@ -441,3 +448,19 @@ class TestMcpApp:
         model_deployer.deploy()
         deployment = _mcp_deployment()
         assert deployment["deployment_config"]["max_ongoing_requests"] == 1000
+
+    def test_an_allowed_hosts_change_reaches_its_running_replica(self, model_deployer):
+        model_deployer.run(*_flags("mcp-hosts"), "--mcp.num-replicas", "1", "--reconcile", log_name="mcp-hosts")
+        (before,) = _running_replica_ids(_mcp_deployment())
+        model_deployer.run("--mcp.num-replicas", "1", "--mcp.allowed-hosts", "[ha.lan]", log_name="mcp-hosts-set")
+        deployment = _mcp_deployment()
+        assert deployment["deployment_config"]["user_config"] == {"allowed_hosts": ["ha.lan"]}
+        assert _running_replica_ids(deployment) == [before], "the change restarted the MCP app's replica"
+        tool = {"type": "mcp", "server_label": "s", "server_url": "http://127.0.0.1:1/mcp"}
+        resp = httpx.post(
+            f"{OPENAI_API_BASE}/responses", json={"model": "mcp-hosts", "input": "hi", "tools": [tool]}, timeout=60
+        )
+        assert resp.status_code == 400, resp.text
+        assert "not in mcp.allowed_hosts" in resp.json()["error"]["message"]
+        model_deployer.forget()
+        model_deployer.deploy()

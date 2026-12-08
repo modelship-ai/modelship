@@ -171,10 +171,11 @@ _HELP = {
         "Pipeline name clients pass as /v1/realtime?model=NAME. Repeat it for several pipelines",
     ),
     MCP: (
-        "Experimental: the `mcp:` block of the gateway's MCP app, with no config file. --mcp MAP and the "
-        "--mcp.<key> flags, anywhere on the line, describe the whole block, which replaces the committed one: a key "
-        "left out takes its default. Without --mcp.num-replicas or --mcp.autoscaling-config the app autoscales from 0 to 1 "
-        "replica. The gateway doesn't call the MCP app yet.",
+        "The `mcp:` block of the gateway's MCP app, which runs every /v1/responses request with mcp tools, with no "
+        "config file. --mcp MAP and the --mcp.<key> flags, anywhere on the line, describe the whole block, which "
+        "replaces the committed one: a key left out takes its default. Without --mcp.num-replicas or "
+        "--mcp.autoscaling-config the app autoscales from 0 to 4 replicas; without --mcp.allowed-hosts a request may "
+        "name any MCP server host.",
         "The whole mcp: block, as a YAML mapping",
     ),
 }

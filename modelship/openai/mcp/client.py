@@ -105,6 +105,7 @@ async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
     except MCPError as exc:
         return ListOutcome(error=f"server {label!r}: tools/list failed: {exc.message}")
     except Exception as exc:
+        _raise_if_cancelled()
         logger.warning("server %r: tools/list failed: %r", label, exc)
         return ListOutcome(error=f"server {label!r}: tools/list failed.")
 
@@ -129,6 +130,7 @@ async def call_tool(
     except MCPError as exc:
         return CallOutcome(error=f"tool {name!r} on server {label!r} failed: {exc.message}")
     except Exception as exc:
+        _raise_if_cancelled()
         logger.warning("tool %r on server %r failed: %r", name, label, exc)
         return CallOutcome(error=f"tool {name!r} on server {label!r} failed.")
 
@@ -139,6 +141,14 @@ async def call_tool(
         error = f"tool {name!r} on server {label!r} output exceeds {_MAX_OUTPUT_BYTES} bytes."
         return CallOutcome(error=error, handshake=handshake)
     return CallOutcome(output=output, handshake=handshake)
+
+
+def _raise_if_cancelled() -> None:
+    """Raises CancelledError while the running task is being cancelled: a cancel that reaches the SDK's task group
+    can come out of it as another exception, which would otherwise read as the server's failure."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
 
 
 def _listed(tool: Any) -> McpListToolsTool:

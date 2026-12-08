@@ -1,72 +1,64 @@
-"""Tests for modelship.openai.mcp.egress: outbound MCP server URL policy."""
+"""Tests for modelship.openai.mcp.egress: which MCP server URLs a client may name."""
 
 import pytest
 
-from modelship.openai.mcp.egress import validate_server_url
-from modelship.openai.utils.responses import ResponsesApiError
+from modelship.openai.mcp.egress import EgressPolicy
+from modelship.utils.config_schema import McpConfig
+
+ANY = EgressPolicy()
 
 
 class TestPermissiveDefaults:
-    def test_localhost_http_allowed(self):
-        validate_server_url("http://localhost:3000/mcp")
-
-    def test_private_ip_allowed(self):
-        validate_server_url("http://192.168.1.5:8000/mcp")
-
-    def test_public_https_allowed(self):
-        validate_server_url("https://example.com/mcp")
+    @pytest.mark.parametrize(
+        "url", ["http://localhost:3000/mcp", "http://192.168.1.5:8000/mcp", "https://example.com/mcp"]
+    )
+    def test_allowed(self, url):
+        assert ANY.check(url) is None
 
 
-class TestSchemeValidation:
-    def test_non_http_scheme_rejected(self):
-        with pytest.raises(ResponsesApiError, match="http or https"):
-            validate_server_url("ftp://example.com/mcp")
+class TestRefused:
+    @pytest.mark.parametrize(
+        ("url", "reason"),
+        [
+            ("ftp://example.com/mcp", "http or https"),
+            ("http:///mcp", "missing a hostname"),
+            ("http://169.254.169.254/mcp", "cloud metadata"),
+            ("http://169.254.1.1/mcp", "cloud metadata"),
+            ("http://metadata.google.internal/mcp", "cloud metadata"),
+        ],
+    )
+    def test_reason(self, url, reason):
+        assert reason in (ANY.check(url) or "")
 
-    def test_require_https_env_rejects_plain_http(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_MCP_REQUIRE_HTTPS", "true")
-        with pytest.raises(ResponsesApiError, match="https"):
-            validate_server_url("http://example.com/mcp")
-
-    def test_require_https_env_allows_https(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_MCP_REQUIRE_HTTPS", "true")
-        validate_server_url("https://example.com/mcp")
-
-
-class TestHostnameRequired:
-    def test_missing_hostname_rejected(self):
-        with pytest.raises(ResponsesApiError, match="hostname"):
-            validate_server_url("http:///mcp")
-
-
-class TestMetadataBlock:
-    def test_literal_metadata_ip_blocked(self):
-        with pytest.raises(ResponsesApiError, match="metadata"):
-            validate_server_url("http://169.254.169.254/mcp")
-
-    def test_other_link_local_ip_blocked(self):
-        with pytest.raises(ResponsesApiError, match="metadata"):
-            validate_server_url("http://169.254.1.1/mcp")
-
-    def test_google_metadata_hostname_blocked(self):
-        with pytest.raises(ResponsesApiError, match="metadata"):
-            validate_server_url("http://metadata.google.internal/mcp")
-
-    def test_metadata_block_applies_even_with_allowed_hosts(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_MCP_ALLOWED_HOSTS", "169.254.169.254")
-        with pytest.raises(ResponsesApiError, match="metadata"):
-            validate_server_url("http://169.254.169.254/mcp")
+    def test_allowed_hosts_cannot_unblock_metadata(self):
+        policy = EgressPolicy(frozenset({"169.254.169.254"}))
+        assert "cloud metadata" in (policy.check("http://169.254.169.254/x") or "")
 
 
 class TestAllowedHosts:
-    def test_allowed_host_passes(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_MCP_ALLOWED_HOSTS", "example.com,other.com")
-        validate_server_url("https://example.com/mcp")
+    POLICY = EgressPolicy(frozenset({"example.com", "other.com"}))
 
-    def test_non_allowed_host_rejected(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_MCP_ALLOWED_HOSTS", "example.com")
-        with pytest.raises(ResponsesApiError, match="MSHIP_MCP_ALLOWED_HOSTS"):
-            validate_server_url("https://evil.com/mcp")
+    def test_a_listed_host_passes(self):
+        assert self.POLICY.check("https://example.com/mcp") is None
 
-    def test_allowlist_is_case_insensitive(self, monkeypatch):
-        monkeypatch.setenv("MSHIP_MCP_ALLOWED_HOSTS", "Example.COM")
-        validate_server_url("https://example.com/mcp")
+    def test_another_is_refused_naming_the_key(self):
+        assert (
+            self.POLICY.check("https://evil.com/mcp") == "mcp server_url host 'evil.com' is not in mcp.allowed_hosts."
+        )
+
+    def test_the_url_host_is_compared_case_blind(self):
+        assert self.POLICY.check("https://Example.COM/mcp") is None
+
+
+class TestFromTheBlock:
+    def test_the_block_normalises_and_the_policy_reads_its_user_config(self):
+        config = McpConfig(allowed_hosts=[" Example.COM", "example.com", "b.lan"])
+        assert config.allowed_hosts == ["b.lan", "example.com"]
+        assert EgressPolicy.from_user_config(config.user_config()) == EgressPolicy(frozenset({"b.lan", "example.com"}))
+
+    def test_an_empty_host_is_refused(self):
+        with pytest.raises(ValueError, match="can't be empty"):
+            McpConfig(allowed_hosts=[" "])
+
+    def test_no_block_allows_any_host(self):
+        assert EgressPolicy.from_user_config(McpConfig().user_config()) == ANY

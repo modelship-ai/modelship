@@ -18,12 +18,12 @@ from modelship.deploy.actor_options import build_cache_env_vars, build_deploymen
 from modelship.deploy.config import resolve_all_model_sources
 from modelship.deploy.diff import Diff, Rescale, ServiceConfig
 from modelship.deploy.ledger import DeployRequest, Served, to_config
-from modelship.deploy.strategy import live_app, rescale_app, submit_app, submit_service_app
+from modelship.deploy.strategy import LiveApp, live_app, rescale_app, submit_app, submit_service_app, update_mcp_app
 from modelship.infer.infer_config import ModelshipConfig, ModelshipModelConfig
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.state import state_store_env_var
 from modelship.utils import head_node_options
-from modelship.utils.config_schema import AppKind, app_kind
+from modelship.utils.config_schema import AppKind, McpConfig, app_kind
 from modelship.utils.runtime_env import cluster_env_vars
 
 logger = get_logger("deploy")
@@ -41,7 +41,7 @@ _STARTS_AS = {
     "replace": "coming up",
     "redeploy": "coming up",
     "rescale": "rescaling",
-    "update": "coming up",
+    "update": "updating",
     "keep": "unchanged",
 }
 
@@ -166,41 +166,67 @@ def roll_back(
     if diff.leftovers:
         logger.info("Rolling back gateway %s: deleting %s", gateway_name, ", ".join(diff.leftovers))
     delete_apps(diff.leftovers, read_until_readable)
-    restore_scaling(gateway_name, diff.rescales())
-    restore_settings(gateway_name, diff.mcp_steps.updates)
+    restore_live(gateway_name, _live_changes(gateway_name, diff.rescales(), diff.mcp_steps.updates))
     return diff.leftovers
 
 
-def restore_scaling(gateway_name: str, rescales: list[Rescale]) -> None:
-    """Re-submits each of *rescales*' apps with its replica-count fields; an app that keeps failing is given
-    up on after `_UNREADABLE_LIMIT_S`."""
-    left = {rescale.app: rescale for rescale in rescales}
+@dataclass(frozen=True)
+class _LiveChange:
+    """A re-submit of a live app under its version, which keeps its running replicas: a rescale, or an update of
+    the MCP app's block."""
+
+    kind: AppKind
+    name: str
+    app: str
+    apply: Callable[[LiveApp], None]
+    # the result a done change leaves
+    done: str
+
+
+def _live_changes(gateway_name: str, rescales: list[Rescale], updates: list[McpConfig]) -> list[_LiveChange]:
+    changes = [
+        _LiveChange(
+            r.kind,
+            r.name,
+            r.app,
+            lambda live, r=r: rescale_app(r.app, live, r.scaling, serve_logging_config()),
+            "rescaled",
+        )
+        for r in rescales
+    ]
+    for config in updates:
+        app = config.deployment_name(gateway_name)
+        changes.append(
+            _LiveChange(
+                AppKind.mcp,
+                config.name,
+                app,
+                lambda live, app=app, config=config: update_mcp_app(app, live, config, serve_logging_config()),
+                "updated",
+            )
+        )
+    return changes
+
+
+def restore_live(gateway_name: str, changes: list[_LiveChange]) -> None:
+    """Applies each of *changes*, which give live apps their committed replica-count fields or block; an app that
+    keeps failing is given up on after `_UNREADABLE_LIMIT_S`."""
+    left = {change.app: change for change in changes}
     deadline = time.monotonic() + _UNREADABLE_LIMIT_S
     while left:
-        for name, rescale in list(left.items()):
+        for name, change in list(left.items()):
             try:
                 live = live_app(name)
                 if live is not None:
-                    logger.info("Rolling back gateway %s: rescaling %s", gateway_name, name)
-                    rescale_app(name, live, rescale.scaling, serve_logging_config())
+                    logger.info("Rolling back gateway %s: re-submitting %s", gateway_name, name)
+                    change.apply(live)
             except Exception:
                 if time.monotonic() < deadline:
                     continue
-                logger.exception("Could not give %s its committed replica-count fields", name)
+                logger.exception("Could not give %s its committed config", name)
             del left[name]
         if left:
             time.sleep(POLL_SECONDS)
-
-
-def restore_settings(gateway_name: str, updates: list[ServiceConfig]) -> None:
-    """Re-submits each of *updates*, an app the request updated in place, with the committed config; Serve brings it
-    up without a wait here."""
-    for config in updates:
-        try:
-            logger.info("Rolling back gateway %s: updating %s", gateway_name, config.deployment_name(gateway_name))
-            submit_service_app(config, gateway_name, serve_logging_config())
-        except Exception:
-            logger.exception("Could not give %s its committed config", config.deployment_name(gateway_name))
 
 
 @dataclass
@@ -283,9 +309,9 @@ class Run:
             delete_apps(diff.retired, self._read)
         self._bring_up(diff.deploys, AppKind.model)
         self._rescale(diff.scale_ups)
-        self._bring_up(diff.mcp_steps.submits(), AppKind.mcp)
-        self._rescale(diff.mcp_steps.rescales)
-        self._bring_up(diff.pipeline_steps.submits(), AppKind.pipeline)
+        self._bring_up(diff.mcp_steps.deploys, AppKind.mcp)
+        self._change_live(_live_changes(request.gateway, [], diff.mcp_steps.updates))
+        self._bring_up(diff.pipeline_steps.deploys, AppKind.pipeline)
         self._rescale(diff.pipeline_steps.rescales)
         if diff.commits:
             assert diff.served is not None
@@ -387,21 +413,25 @@ class Run:
 
     def _rescale(self, rescales: list[Rescale]) -> None:
         """Re-submits each live app with its new replica-count fields and polls until every one is RUNNING."""
-        pending = {rescale.app: rescale for rescale in rescales}
+        self._change_live(_live_changes(self._request.gateway, rescales, []))
+
+    def _change_live(self, changes: list[_LiveChange]) -> None:
+        """Applies each of *changes* to its live app and polls until every one is RUNNING."""
+        pending = {change.app: change for change in changes}
         if not pending:
             return
         self._ledger.forget_deaths(list(pending))
-        for name, rescale in pending.items():
+        for name, change in pending.items():
             # one left by a replica that failed before this request
             self._ledger.pop_fatal_error(name)
             try:
                 live = live_app(name)
                 if live is not None:
-                    rescale_app(name, live, rescale.scaling, serve_logging_config())
+                    change.apply(live)
             except Exception as e:
-                self._fail(rescale.kind, rescale.name, f"{type(e).__name__}: {e}")
+                self._fail(change.kind, change.name, f"{type(e).__name__}: {e}")
             if live is None:
-                self._fail(rescale.kind, rescale.name, f"deployment {name} was deleted")
+                self._fail(change.kind, change.name, f"deployment {name} was deleted")
 
         polls = 0
         while pending:
@@ -410,24 +440,24 @@ class Run:
             if (statuses := self._try_read()) is None:
                 continue
             crashing = self._ledger.crash_looping(list(pending))
-            for name, rescale in list(pending.items()):
+            for name, change in list(pending.items()):
                 if name in crashing:
-                    self._fail(rescale.kind, rescale.name, f"its backend keeps dying: {crashing[name]}")
+                    self._fail(change.kind, change.name, f"its backend keeps dying: {crashing[name]}")
                 # Serve retries a new replica without limit and never reports DEPLOY_FAILED
                 if (fatal := self._ledger.pop_fatal_error(name)) is not None:
-                    self._fail(rescale.kind, rescale.name, fatal)
+                    self._fail(change.kind, change.name, fatal)
                 app = statuses.get(name)
                 if app is None or app.status == ApplicationStatus.DELETING:
-                    self._fail(rescale.kind, rescale.name, f"deployment {name} was deleted")
+                    self._fail(change.kind, change.name, f"deployment {name} was deleted")
                 if app.status == ApplicationStatus.RUNNING:
-                    key = rescale.kind.label(rescale.name)
-                    logger.info("Rescaled: %s (deployment: %s)", key, name)
+                    key = change.kind.label(change.name)
+                    logger.info("%s: %s (deployment: %s)", change.done.capitalize(), key, name)
                     # a replaced app's rescale leaves its model coming up
-                    if self._results.get(key) == "rescaling":
-                        self._results[key] = "rescaled"
+                    if self._results.get(key) in ("rescaling", "updating"):
+                        self._results[key] = change.done
                     del pending[name]
             if pending and (polls == 1 or polls % _PENDING_LOG_EVERY_N_POLLS == 0):
-                _log_pending({name: rescale.kind.label(rescale.name) for name, rescale in pending.items()}, statuses)
+                _log_pending({name: change.kind.label(change.name) for name, change in pending.items()}, statuses)
 
     def _submit(self, name: str, item: _Add) -> None:
         request = self._request
@@ -503,7 +533,7 @@ class Run:
         roll_back(self._ledger, self._replicas, request.gateway, self._switching, self._switch_timeout)
         logger.info("Deploy %s rolled back", request.id)
         for model, result in self._results.items():
-            if result in ("up", "coming up", "rescaled", "rescaling"):
+            if result in ("up", "coming up", "rescaled", "rescaling", "updated", "updating"):
                 self._results[model] = "rolled back"
         return self._outcome(state, reason)
 

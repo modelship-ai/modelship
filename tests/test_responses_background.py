@@ -11,12 +11,13 @@ from fastapi import HTTPException
 from ray.exceptions import RayTaskError
 
 from modelship.openai.api import ModelshipAPI
+from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import ResponsesRequest
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
 from modelship.openai.utils.responses import _StreamBuffer
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
-from tests.conftest import build_gateway
+from tests.conftest import build_gateway, wire_mcp_app
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -277,37 +278,48 @@ class TestBackgroundCreate:
         assert request_outcomes() == [("m", "create_response", "error", "validation_error")]
 
 
+def _mcp_app(output: list | None = None, seen: dict | None = None):
+    """A ready MCP app's handle whose stream completes the response with *output*; *seen* gets each call's args."""
+    app = MagicMock()
+
+    async def respond(request, model_app, context, headers, registry, req_id, identity, response_id=None):
+        if seen is not None:
+            seen.update(context=context, response_id=response_id)
+        yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
+        yield McpOutcome(asked=None)
+        yield {
+            "type": "response.completed",
+            "sequence_number": 1,
+            "response": {
+                "id": response_id,
+                "object": "response",
+                "status": "completed",
+                "background": True,
+                "output": output or [],
+            },
+        }
+
+    app.respond.options.return_value.remote.side_effect = respond
+    return app
+
+
 class TestMcpBackgroundWiring:
-    """Wiring only — behavior covered by test_mcp_loop.py. Confirms run_background
-    routes through mcp_loop.run_mcp_response and persists an mcp_approval_request."""
+    """Wiring only: run_background sends a request with `mcp` tools to the MCP app, whose loop is covered by
+    test_mcp_loop.py and test_mcp_approvals_e2e.py."""
 
     @pytest.mark.asyncio
-    async def test_background_mcp_routes_through_loop_and_persists_approval_request(self, api):
+    async def test_background_mcp_goes_to_the_app_and_persists_its_output(self, api):
         handle = MagicMock()
         api.models = {"m": {"m-a1b2c": handle}}
-
-        async def fake_mcp_gen(*args, **kwargs):
-            response_id = kwargs.get("response_id")
-            yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
-            yield {
-                "type": "response.completed",
-                "sequence_number": 1,
-                "response": {
-                    "id": response_id,
-                    "object": "response",
-                    "status": "completed",
-                    "background": True,
-                    "output": [
-                        {
-                            "type": "mcp_approval_request",
-                            "id": "mcpr_1",
-                            "name": "roll",
-                            "arguments": "{}",
-                            "server_label": "dice",
-                        }
-                    ],
-                },
-            }
+        asked = {
+            "type": "mcp_approval_request",
+            "id": "mcpr_1",
+            "name": "roll",
+            "arguments": "{}",
+            "server_label": "dice",
+        }
+        seen: dict = {}
+        wire_mcp_app(api, _mcp_app([asked], seen))
 
         request = ResponsesRequest(
             model="m",
@@ -315,15 +327,12 @@ class TestMcpBackgroundWiring:
             background=True,
             tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
         )
-        with patch("modelship.openai.mcp.loop.run_mcp_response", side_effect=fake_mcp_gen) as run_mcp:
-            result = await api.create_response(request, _raw_request())
-            response_id = json.loads(bytes(result.body))["id"]
-            await _drain_background_tasks(api)
+        result = await api.create_response(request, _raw_request())
+        response_id = json.loads(bytes(result.body))["id"]
+        await _drain_background_tasks(api)
 
-        run_mcp.assert_called_once()
-        assert run_mcp.call_args.kwargs["response_id"] == response_id
+        assert seen["response_id"] == response_id
         handle.respond.options.return_value.remote.assert_not_called()
-
         get_result = await api.get_response(response_id, _raw_request())
         body = json.loads(bytes(get_result.body))
         assert body["status"] == "completed"
@@ -334,6 +343,8 @@ class TestMcpBackgroundWiring:
     async def test_the_loop_context_comes_from_the_stored_chain(self, api):
         handle = MagicMock()
         api.models = {"m": {"m-a1b2c": handle}}
+        seen: dict = {}
+        wire_mcp_app(api, _mcp_app(seen=seen))
         asked = {
             "type": "mcp_approval_request",
             "id": "mcpr_1",
@@ -350,34 +361,49 @@ class TestMcpBackgroundWiring:
             background=True,
             tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
         )
-        captured = {}
 
-        async def fake_mcp_gen(*args, **kwargs):
-            captured["context"] = kwargs.get("context")
-            response_id = kwargs.get("response_id")
-            yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
-            yield {
-                "type": "response.completed",
-                "sequence_number": 1,
-                "response": {
-                    "id": response_id,
-                    "object": "response",
-                    "status": "completed",
-                    "background": True,
-                    "output": [],
-                },
-            }
+        await api.create_response(request, _raw_request())
+        await _drain_background_tasks(api)
 
-        with patch("modelship.openai.mcp.loop.run_mcp_response", side_effect=fake_mcp_gen):
-            await api.create_response(request, _raw_request())
-            await _drain_background_tasks(api)
-
-        context = captured["context"]
+        context = seen["context"]
         assert [(a.request["id"], a.approve) for a in context.approvals] == [("mcpr_1", True)]
         assert context.next_state().answered == ["mcpr_1"]
 
+    @pytest.mark.asyncio
+    async def test_503_before_anything_is_stored_while_the_app_isnt_ready(self, api):
+        api.models = {"m": {"m-a1b2c": MagicMock()}}
+        api.mcp = {"app": "gw.mcp", "ready": False}
+        request = ResponsesRequest(
+            model="m",
+            input="hi",
+            background=True,
+            tools=[{"type": "mcp", "server_label": "d", "server_url": "http://x"}],
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(request, _raw_request())
+
+        assert exc.value.status_code == 503
+        assert api._background_tasks == set()
+
 
 class TestGuards:
+    @pytest.mark.asyncio
+    async def test_background_and_store_false_is_400_while_the_mcp_app_isnt_ready(self, api):
+        api.models = {"m": {"m-a1b2c": MagicMock()}}
+        api.mcp = {"app": "gw.mcp", "ready": False}
+        request = ResponsesRequest(
+            model="m",
+            input="hi",
+            background=True,
+            store=False,
+            tools=[{"type": "mcp", "server_label": "d", "server_url": "http://x"}],
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(request, _raw_request())
+        assert exc.value.status_code == 400
+
     @pytest.mark.asyncio
     async def test_background_and_store_false_is_400(self, api):
         _wire(api, _background_gen_factory())

@@ -12,7 +12,7 @@ from modelship.infer.model_deployment import ModelDeployment
 from modelship.openai.api import ModelshipAPI, app
 from modelship.openai.protocol import create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
-from tests.conftest import build_gateway
+from tests.conftest import InProcessMcpApp, build_gateway, wire_mcp_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
 
 MARKER = "secret-internal-detail-7f3a"
@@ -61,6 +61,8 @@ class _FakeInfer:
 
 
 class _FakeHandle:
+    app_name = "m-a1b2c"
+
     def __init__(self, deployment):
         self._deployment = deployment
         self.crash: Exception | None = None
@@ -116,7 +118,7 @@ def gateway():
         api.expected_models = ["m"]
         ctx.return_value.servable_object = api
         with TestClient(app) as client:
-            yield SimpleNamespace(client=client, infer=infer, handle=handle)
+            yield SimpleNamespace(client=client, infer=infer, handle=handle, api=api)
 
 
 def _reply(status):
@@ -338,10 +340,8 @@ def test_a_background_client_failure_keeps_its_text(gateway, result):
 
 def test_an_mcp_server_failure_reaches_the_client_without_its_text(gateway, caplog):
     tool = {"type": "mcp", "server_label": "s", "server_url": "https://mcp.example.com/mcp"}
-    with (
-        patch("modelship.openai.mcp.loop.validate_server_url"),
-        patch("modelship.openai.mcp.client._connect", side_effect=RuntimeError(MARKER)),
-    ):
+    wire_mcp_app(gateway.api, InProcessMcpApp(gateway.handle))
+    with patch("modelship.openai.mcp.client._connect", side_effect=RuntimeError(MARKER)):
         resp = gateway.client.post("/v1/responses", json={"model": "m", "input": "hi", "tools": [tool]})
 
     assert resp.json()["error"]["code"] == "server_error"

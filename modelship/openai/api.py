@@ -36,6 +36,7 @@ from modelship.metrics import (
 from modelship.openai.auth import resolve_identity
 from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.approvals import McpState
+from modelship.openai.mcp.relay import run_on_mcp_app
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
@@ -177,6 +178,17 @@ def _error_response(result: ErrorResponse) -> JSONResponse:
     return JSONResponse(content=result.model_dump(mode="json"), status_code=result._http_status)
 
 
+def _as_error_response(exc: HTTPException) -> ErrorResponse:
+    """*exc* in OpenAI's error shape, for a transport that sends errors as frames."""
+    if isinstance(exc, responses_utils.ResponsesApiError):
+        return exc.err
+    return create_error_response(
+        str(exc.detail),
+        err_type="invalid_request_error" if exc.status_code < 500 else "api_error",
+        status_code=exc.status_code,
+    )
+
+
 def _stream_error_chunk(endpoint: str, model: str, created_frame: Any, last_frame: Any) -> str:
     """SSE-encode a failure between chunks, after headers are already committed to 200
     — raising would just abort the connection with no body. Message is generic; details
@@ -259,8 +271,10 @@ class ModelshipAPI:
         self.expected_models: list[str] = []
         # pipeline name -> {"config": raw pipeline, "app": its app, "ready": whether it can serve}
         self.pipelines: dict[str, dict] = {}
-        # {"app", "ready"} of the gateway's MCP app; None when it has none
+        # {"app", "ready"} of the gateway's MCP app; None before the first routing snapshot
         self.mcp: dict | None = None
+        # the MCP app's handle, with its name
+        self._mcp_handle: tuple[str, DeploymentHandle] | None = None
         # pipeline app name -> its handle
         self._pipeline_apps: dict[str, DeploymentHandle] = {}
         self._started_at = time.time()
@@ -460,6 +474,22 @@ class ModelshipAPI:
             raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
         # The gateway coordinator's table maps each model to one app.
         return next(reversed(self.models[model_name].values()))
+
+    def _mcp_app(self, tracker: RequestTracker) -> DeploymentHandle:
+        """The handle of the gateway's MCP app, which runs every request with `mcp` tools; 503 while it isn't
+        ready. Ready at zero replicas too: the request then waits for one to start."""
+        route = self.mcp
+        if route is None or not route["ready"]:
+            tracker.finish("error", "mcp_not_ready")
+            raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready")
+        if self._mcp_handle is None or self._mcp_handle[0] != route["app"]:
+            try:
+                self._mcp_handle = (route["app"], serve.get_app_handle(route["app"]))
+            except Exception:
+                logger.warning("MCP app %s isn't reachable yet", route["app"], exc_info=True)
+                tracker.finish("error", "mcp_not_ready")
+                raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready") from None
+        return self._mcp_handle[1]
 
     async def _await_first(self, response_gen, model: str) -> tuple[Any, str | None]:
         """Await *response_gen*'s first item, translating a Ray-boundary failure into
@@ -716,6 +746,8 @@ class ModelshipAPI:
                         history.mcp, input_items_for_turn, mcp_loop.mcp_labels(request)
                     ),
                 )
+            # after every check of the request itself, so the MCP app's readiness never hides a request error
+            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
 
             logger.info(
                 "responses model=%s input_items=%s max_output_tokens=%s stream=%s store=%s previous_response_id=%s"
@@ -738,6 +770,7 @@ class ModelshipAPI:
                 task = asyncio.ensure_future(
                     responses_utils.run_background(
                         handle,
+                        mcp_app,
                         request,
                         headers,
                         req_id,
@@ -760,10 +793,8 @@ class ModelshipAPI:
                     )
                 return JSONResponse(content=response_dict, status_code=200)
 
-            if mcp_loop.wants_mcp(request):
-                response_gen = mcp_loop.run_mcp_response(
-                    handle, request, headers, None, req_id, identity, context=context
-                )
+            if mcp_app is not None:
+                response_gen = run_on_mcp_app(mcp_app, handle, request, context, headers, None, req_id, identity)
             else:
                 # Under stream=True the remote() result is an async-iterable
                 # DeploymentResponseGenerator; Ray's stub widens it to a union because it
@@ -800,21 +831,28 @@ class ModelshipAPI:
         registry = get_disconnect_registry()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         current_req_id: str | None = None
+        turn: asyncio.Future[None] | None = None
+        client_left = False
 
         async def _reader() -> None:
             # Only one coroutine may call websocket.receive() at a time, so a single
             # reader task queues frames — this also lets it catch a mid-turn disconnect.
-            nonlocal current_req_id
+            nonlocal client_left
             try:
                 while True:
                     raw = await websocket.receive_text()
                     await queue.put(raw)
             except WebSocketDisconnect:
+                client_left = True
                 if current_req_id is not None:
                     try:
                         await registry.set.remote(current_req_id)
                     except RayActorError:
                         logger.warning("Disconnect registry unavailable; lost WS disconnect for %s", current_req_id)
+                # The registry stops a model call; a turn waiting on anything else, an MCP tool call, stops only
+                # when cancelled.
+                if turn is not None:
+                    turn.cancel()
                 await queue.put(None)
 
         reader_task = asyncio.ensure_future(_reader())
@@ -824,10 +862,17 @@ class ModelshipAPI:
                 if raw is None:
                     return
                 current_req_id = random_uuid()
+                turn = asyncio.ensure_future(
+                    self._run_ws_turn(websocket, identity, headers, raw, conn_cache, registry, current_req_id)
+                )
                 try:
-                    await self._run_ws_turn(websocket, identity, headers, raw, conn_cache, registry, current_req_id)
+                    await turn
+                except asyncio.CancelledError:
+                    if not client_left:
+                        raise
+                    return
                 finally:
-                    current_req_id = None
+                    current_req_id, turn = None, None
         finally:
             reader_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -888,16 +933,7 @@ class ModelshipAPI:
         try:
             handle = self._get_handle(request.model, tracker)
         except HTTPException as exc:
-            err = (
-                exc.err
-                if isinstance(exc, responses_utils.ResponsesApiError)
-                else create_error_response(
-                    str(exc.detail),
-                    err_type="invalid_request_error" if exc.status_code < 500 else "api_error",
-                    status_code=exc.status_code,
-                )
-            )
-            await websocket.send_text(error_ws_frame(err))
+            await websocket.send_text(error_ws_frame(_as_error_response(exc)))
             return
 
         prev_id = request.previous_response_id
@@ -931,21 +967,19 @@ class ModelshipAPI:
             tracker.finish("error", f"http_{exc.status_code}")
             await websocket.send_text(error_ws_frame(exc.err))
             return
+        # after every check of the request itself, so the MCP app's readiness never hides a request error
+        try:
+            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
+        except HTTPException as exc:
+            await websocket.send_text(error_ws_frame(_as_error_response(exc)))
+            return
 
         status, error_type = "ok", None
         err: ErrorResponse | None = None
         terminal_response: dict[str, Any] | None = None
         try:
-            if mcp_loop.wants_mcp(request):
-                response_gen = mcp_loop.run_mcp_response(
-                    handle,
-                    request,
-                    headers,
-                    registry,
-                    req_id,
-                    identity,
-                    context=context,
-                )
+            if mcp_app is not None:
+                response_gen = run_on_mcp_app(mcp_app, handle, request, context, headers, registry, req_id, identity)
             else:
                 response_gen = cast(
                     "DeploymentResponseGenerator[Any]",

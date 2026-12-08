@@ -1,23 +1,23 @@
-"""Server-side MCP tool execution for ``/v1/responses``.
+"""Server-side MCP tool execution for ``/v1/responses``, run by the gateway's MCP app
+(``infer/mcp_deployment.py``).
 
 Discovers a request's ``mcp`` tool servers, drives the tool-call loop against the
-loader, and stitches the resulting model turns into one logical outer response:
+model's app, and stitches the resulting model turns into one logical outer response:
 one ``response.created``, one monotonic ``sequence_number`` series, one
 ``output_index`` series, one terminal event. The loader never sees an ``mcp``
-tool — it is expanded into plain ``function`` tools before each inner Ray hop, so
-this is loader-agnostic and runs entirely at the gateway.
+tool: it is expanded into plain ``function`` tools before each model call, so
+this is loader-agnostic.
 
 :class:`McpResponse` runs one response phase by phase; ``mcp/stitch.py``
 renumbers a model turn's events, ``mcp/queue.py`` handles its calls in the
 model's order, and ``mcp/output.py`` holds the response being built.
 
-Public surface: :func:`wants_mcp` (gate), :func:`mcp_labels`,
+Public surface: :func:`wants_mcp` and :func:`mcp_labels`, which the gateway reads;
 :class:`McpLoopContext` (what a request brings from its conversation, and the
-approval state it leaves) and :func:`run_mcp_response`, a drop-in generator
-source for ``handle.respond.options(stream=True).remote(...)`` at every gateway
-call site (HTTP, background, WebSocket) — it yields exactly what that call
-yields today: event dicts when ``request.stream`` is truthy, a single
-``ResponseObject`` when falsy, ``ErrorResponse`` passthrough on failure.
+approval state it leaves); :func:`stream_mcp_response`, what the app streams back:
+event dicts, an :class:`McpOutcome` just before the terminal event, or an
+``ErrorResponse`` first for a request it refuses. The gateway's relay
+(``mcp/relay.py``) turns that into what a model's stream gives.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from pydantic import ValidationError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.openai.mcp.approvals import Approval, McpState
-from modelship.openai.mcp.egress import validate_server_url
+from modelship.openai.mcp.egress import EgressPolicy
 from modelship.openai.mcp.executor import LocalExecutor, McpExecutor
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.queue import ApprovedCall, CallQueue, ToolIndex
@@ -42,19 +42,12 @@ from modelship.openai.mcp.spec import check_collisions, split_mcp_tools
 from modelship.openai.mcp.stitch import Stitcher, TurnResult
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.base import random_uuid
-from modelship.openai.protocol.responses.schemas import (
-    McpListToolsItem,
-    McpListToolsTool,
-    ResponseObject,
-    ResponsesRequest,
-)
+from modelship.openai.protocol.responses.schemas import McpListToolsItem, McpListToolsTool, ResponsesRequest
 from modelship.openai.utils import affinity
 from modelship.openai.utils.responses import ResponsesApiError, as_input_items
 
 # Loader turns per response; matches LocalAI's agent.max_iterations default.
 DEFAULT_TURN_CAP = 10
-
-_TERMINAL_TYPES = ("response.completed", "response.incomplete", "response.failed")
 
 
 def wants_mcp(request: ResponsesRequest) -> bool:
@@ -118,6 +111,14 @@ class McpLoopContext:
         return self.state.after(self.approvals, self.asked)
 
 
+@dataclass(frozen=True)
+class McpOutcome:
+    """What the gateway needs of a response the MCP app ran, streamed just before its terminal event and never sent
+    to the client: the approval request it ended with, if any, which the gateway stores with the response."""
+
+    asked: dict[str, Any] | None
+
+
 class TurnOutcome(enum.Enum):
     """How a model turn left the response."""
 
@@ -145,8 +146,10 @@ class McpResponse:
         response_id: str,
         executor: McpExecutor,
         context: McpLoopContext,
+        egress: EgressPolicy,
     ) -> None:
         self._handle = handle
+        self._egress = egress
         self._request = request
         self._call_args = (*call_args, identity)
         self._response_id = response_id
@@ -165,7 +168,7 @@ class McpResponse:
         self._incomplete_reason: str | None = None
         self.outcome = TurnOutcome.FAILED  # set by each model_turn
 
-    async def run(self) -> AsyncGenerator[dict[str, Any] | ErrorResponse, None]:
+    async def run(self) -> AsyncGenerator[dict[str, Any] | McpOutcome | ErrorResponse, None]:
         error = self.check()
         if error is not None:
             yield error
@@ -181,17 +184,17 @@ class McpResponse:
                 yield event
             async for event in self._turns():
                 yield event
-        if self._failure is not None:
-            yield self._failure
-            return
-        yield self.finish()
+        final = self._failure if self._failure is not None else self.finish()
+        yield McpOutcome(asked=self._context.asked)
+        yield final
 
     def check(self) -> ErrorResponse | None:
         """Refuse a request the loop can't run, before ``response.created``."""
         try:
             self._servers, self._other_tools = split_mcp_tools(self._request.tools)
             for server in self._servers:
-                validate_server_url(server.target.url)
+                if (reason := self._egress.check(server.target.url)) is not None:
+                    raise _mcp_error(reason)
             tool_choice = self._request.tool_choice
             if isinstance(tool_choice, dict) and tool_choice.get("type") == "mcp":
                 raise _mcp_error("tool_choice forcing a specific mcp tool is not supported.")
@@ -360,47 +363,44 @@ class McpResponse:
         self._failure = self._stamper.stamp("response.failed", response=response)
 
 
-async def run_mcp_response(
+async def stream_mcp_response(
     handle: DeploymentHandle,
     request: ResponsesRequest,
-    headers: dict[str, str],
-    registry: Any,
-    req_id: str,
+    call_args: tuple[Any, ...],
     identity: str,
     *,
+    egress: EgressPolicy,
+    context: McpLoopContext,
     response_id: str | None = None,
-    context: McpLoopContext | None = None,
     executor: McpExecutor | None = None,
-) -> AsyncGenerator[Any, None]:
+) -> AsyncGenerator[dict[str, Any] | McpOutcome | ErrorResponse, None]:
+    """The events of one MCP response against the model behind *handle*, streamed whatever ``request.stream`` says;
+    *call_args* are the headers, the disconnect registry and the request id every model call passes."""
     gen = McpResponse(
         handle,
         request,
-        (headers, registry, req_id),
+        call_args,
         identity,
         response_id or f"resp_{random_uuid()}",
         executor if executor is not None else LocalExecutor(),
-        context if context is not None else McpLoopContext(),
+        context,
+        egress,
     ).run()
     try:
-        if request.stream:
-            async for event in gen:
-                yield event
-            return
-
-        terminal_response: dict[str, Any] | None = None
-        async for event in gen:
-            if isinstance(event, ErrorResponse):
-                yield event
-                return
-            if isinstance(event, dict) and event.get("type") in _TERMINAL_TYPES:
-                terminal_response = event.get("response")
-        if terminal_response is not None:
-            yield ResponseObject.model_validate(terminal_response)
+        async for item in gen:
+            yield item
     finally:
-        # Explicitly close rather than relying on GC, so a model turn's own finally
-        # (which cancels the in-flight inner Ray generator) runs deterministically.
+        # Closed rather than left to GC, so a model turn's own finally (which cancels its model call) runs now.
         with contextlib.suppress(Exception):
             await gen.aclose()
 
 
-__all__ = ["DEFAULT_TURN_CAP", "McpLoopContext", "McpResponse", "run_mcp_response", "wants_mcp"]
+__all__ = [
+    "DEFAULT_TURN_CAP",
+    "McpLoopContext",
+    "McpOutcome",
+    "McpResponse",
+    "mcp_labels",
+    "stream_mcp_response",
+    "wants_mcp",
+]

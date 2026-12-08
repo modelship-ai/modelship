@@ -21,6 +21,7 @@ from modelship.openai.mcp import client as mcp_client
 from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.servers import ClientTarget
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
+from tests.conftest import run_mcp_in_process
 
 _PORT = 8933
 
@@ -324,7 +325,7 @@ class TestRealMcpServer:
             tools=[{"type": "mcp", "server_label": "dice", "server_url": dice_server, "require_approval": "never"}],
         )
 
-        events = [e async for e in mcp_loop.run_mcp_response(handle, request, {}, None, "req_1", "unscoped")]
+        events = [e async for e in run_mcp_in_process(handle, request, {}, None, "req_1", "unscoped")]
 
         seqs = [e["sequence_number"] for e in events]
         assert seqs == list(range(len(seqs)))
@@ -353,7 +354,7 @@ class TestRealMcpServer:
             tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://127.0.0.1:1/mcp"}],
         )
 
-        events = [e async for e in mcp_loop.run_mcp_response(handle, request, {}, None, "req_1", "unscoped")]
+        events = [e async for e in run_mcp_in_process(handle, request, {}, None, "req_1", "unscoped")]
 
         failed = [e for e in events if e["type"] == "response.failed"]
         assert len(failed) == 1
@@ -389,7 +390,7 @@ def _context(server_url: str, overrides: dict | None = None) -> mcp_loop.McpLoop
 
 
 async def _output(handle: FakeHandle, request: ResponsesRequest, **kwargs) -> list[dict]:
-    events = [e async for e in mcp_loop.run_mcp_response(handle, request, {}, None, "req_1", "unscoped", **kwargs)]
+    events = [e async for e in run_mcp_in_process(handle, request, {}, None, "req_1", "unscoped", **kwargs)]
     return next(e for e in events if e["type"] == "response.completed")["response"]["output"]
 
 
@@ -502,3 +503,27 @@ class TestClient:
 
         assert slow.error == "tool 'wait' on server 'paged' timed out after 0.5s."
         assert (quick.output, quick.error) == ("hi", None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("op", ["list", "call"])
+    async def test_a_cancel_the_connection_turns_into_another_error_stays_a_cancel(self, monkeypatch, op):
+        entered = asyncio.Event()
+
+        @contextlib.asynccontextmanager
+        async def connect(_target, _handshake):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # as the SDK's task group does when its stream is torn down mid-cancel
+                raise ExceptionGroup("unhandled errors in a TaskGroup", [RuntimeError("broken stream")]) from None
+            yield
+
+        monkeypatch.setattr(mcp_client, "_connect", connect)
+        target = ClientTarget(url="http://127.0.0.1:1/mcp")
+        coro = mcp_client.list_tools("s", target) if op == "list" else mcp_client.call_tool("s", target, "t", "{}")
+        task = asyncio.create_task(coro)
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

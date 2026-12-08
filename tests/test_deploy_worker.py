@@ -124,6 +124,13 @@ class _Serve:
         self.running[app_name] = self.scripts.setdefault(live.config.name, [RUNNING])
         self.apps[app_name] = DEPLOYING
 
+    def update_mcp(self, app_name: str, live: LiveApp, config: McpConfig, serve_logging_config) -> None:
+        assert live.version == "v1"
+        self.events.append(("update", app_name))
+        self.configs[app_name] = config
+        self.running[app_name] = self.scripts.setdefault(config.name, [RUNNING])
+        self.apps[app_name] = DEPLOYING
+
 
 class _Ledger:
     def __init__(self, serve: _Serve):
@@ -222,6 +229,7 @@ def cluster(monkeypatch):
     monkeypatch.setattr(worker, "submit_service_app", serve.submit)
     monkeypatch.setattr(worker, "live_app", serve.live)
     monkeypatch.setattr(worker, "rescale_app", serve.rescale)
+    monkeypatch.setattr(worker, "update_mcp_app", serve.update_mcp)
     monkeypatch.setattr(worker.time, "sleep", clock.sleep)
     monkeypatch.setattr(worker.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(worker.ray, "cluster_resources", lambda: {})
@@ -580,7 +588,7 @@ class TestRollBack:
         monkeypatch.setattr(worker, "live_app", unreadable)
         roll_back(cluster.ledger, cluster.replicas, "gw", False, 60.0)
         assert cluster.clock.now >= 30
-        assert f"Could not give {_app_name(C)} its committed replica-count fields" in caplog.messages
+        assert f"Could not give {_app_name(C)} its committed config" in caplog.messages
 
     def test_without_a_committed_version_every_model_app_goes(self, cluster):
         _existing(cluster, A, B)
@@ -679,14 +687,53 @@ class TestSubmitApp:
         # @DeveloperAPI: the only public way to deploy without blocking on RUNNING.
         assert "wait_for_applications_running" in inspect.signature(serve.run_many).parameters
 
-    def test_the_mcp_app_takes_its_replica_fields_and_concurrency_from_its_block(self, monkeypatch):
+    def test_the_mcp_app_takes_its_replica_fields_concurrency_and_settings_from_its_block(self, monkeypatch):
         targets = []
         monkeypatch.setattr(strategy.serve, "run_many", lambda submitted, **kwargs: targets.extend(submitted))
-        strategy.submit_service_app(McpConfig(max_ongoing_requests=50), "gw", LoggingConfig(), {})
+        block = McpConfig(max_ongoing_requests=50, allowed_hosts=["ha.lan"])
+        strategy.submit_service_app(block, "gw", LoggingConfig(), {})
         config = targets[0].target._bound_deployment._deployment_config
-        assert (config.autoscaling_config.min_replicas, config.autoscaling_config.max_replicas) == (0, 1)
+        assert (config.autoscaling_config.min_replicas, config.autoscaling_config.max_replicas) == (0, 4)
         assert config.max_ongoing_requests == 50
+        assert config.user_config == {"allowed_hosts": ["ha.lan"]}
+        assert config.graceful_shutdown_timeout_s == 600
         assert targets[0].name == MCP_APP
+
+    @pytest.mark.parametrize(
+        ("change", "restarts"),
+        [
+            ({"allowed_hosts": ["ha.lan"]}, False),
+            ({"max_ongoing_requests": 50}, False),
+            ({"num_replicas": 3}, False),
+            ({"node_selector": {"modelship/hostname": "head"}}, True),
+        ],
+    )
+    def test_serve_restarts_the_mcp_app_only_for_a_node_selector_change(self, monkeypatch, change, restarts):
+        """D32 rests on Serve's own rule (`DeploymentVersion.requires_actor_restart`): under one version, only a
+        change to the actor options restarts a replica; this fails loudly if a Ray bump changes it."""
+        from ray.serve._private.version import DeploymentVersion
+
+        def version(block: McpConfig) -> DeploymentVersion:
+            targets = []
+            monkeypatch.setattr(strategy.serve, "run_many", lambda submitted, **kwargs: targets.extend(submitted))
+            strategy.update_mcp_app(MCP_APP, LiveApp(McpConfig(), {}, "v1"), block, LoggingConfig())
+            deployment = targets[0].target._bound_deployment
+            return DeploymentVersion("v1", deployment._deployment_config, deployment._replica_config.ray_actor_options)
+
+        before, after = version(McpConfig()), version(McpConfig(**change))
+        assert before.requires_actor_restart(after) is restarts
+        # what doesn't restart reaches the running replicas
+        assert restarts or before.requires_actor_reconfigure(after)
+
+    def test_an_mcp_update_keeps_the_live_version_and_runtime_env(self, monkeypatch):
+        targets = []
+        monkeypatch.setattr(strategy.serve, "run_many", lambda submitted, **kwargs: targets.extend(submitted))
+        live = LiveApp(McpConfig(), {"env_vars": {"K": "v"}}, "v7")
+        strategy.update_mcp_app(MCP_APP, live, McpConfig(allowed_hosts=["ha.lan"]), LoggingConfig())
+        deployment = targets[0].target._bound_deployment
+        assert deployment._version == "v7"
+        assert deployment._deployment_config.user_config == {"allowed_hosts": ["ha.lan"]}
+        assert deployment._replica_config.ray_actor_options["runtime_env"] == {"env_vars": {"K": "v"}}
 
     def test_leaves_the_version_to_serve(self, monkeypatch):
         targets = []
@@ -813,12 +860,12 @@ class TestMcp:
         assert outcome["models"]["a"] == "rolled back"
         assert cluster.ledger.commits == []
 
-    def test_a_block_change_updates_it_in_place(self, cluster):
+    def test_a_block_change_updates_it_in_place_under_its_live_version(self, cluster):
         _existing(cluster, A)
         outcome = _run(cluster, [], committed=[A], mcp=RACK)
         assert outcome["state"] == "succeeded"
-        assert cluster.serve.events == [("submit", MCP_APP), ("switch", "1"), ("commit", "1")]
-        assert outcome["models"] == {"mcp app": "up"}
+        assert cluster.serve.events == [("update", MCP_APP), ("switch", "1"), ("commit", "1")]
+        assert outcome["models"] == {"mcp app": "updated"}
         assert cluster.serve.configs[MCP_APP] == McpConfig(**RACK)
         assert cluster.ledger.committed_mcp == RACK
 
@@ -828,14 +875,14 @@ class TestMcp:
         outcome = _run(cluster, [], committed=[A], pipelines=[VOICE], mcp=RACK)
         assert outcome["state"] == "failed"
         assert outcome["models"]["mcp app"] == "rolled back"
-        assert cluster.serve.events.count(("submit", MCP_APP)) == 2
+        assert cluster.serve.events.count(("update", MCP_APP)) == 2
         assert cluster.serve.configs[MCP_APP] == McpConfig()
 
-    def test_a_replica_change_rescales_it(self, cluster):
+    def test_a_replica_change_updates_it_too(self, cluster):
         _existing(cluster, A)
         outcome = _run(cluster, [], committed=[A], mcp={"num_replicas": 2})
         assert outcome["state"] == "succeeded"
-        assert cluster.serve.events == [("rescale", MCP_APP), ("switch", "1"), ("commit", "1")]
+        assert cluster.serve.events == [("update", MCP_APP), ("switch", "1"), ("commit", "1")]
         assert cluster.serve.configs[MCP_APP].num_replicas == 2
 
     def test_a_reconcile_to_nothing_keeps_it(self, cluster):
@@ -851,6 +898,6 @@ class TestMcp:
         cluster.serve.configs[_pipeline_app(VOICE)] = parse_pipeline(VOICE)
         outcome = _run(cluster, [B], committed=[A], mode="reconcile", committed_pipelines=[VOICE], mcp=RACK)
         assert outcome["state"] == "succeeded"
-        assert outcome["models"]["mcp app"] == "up"
+        assert outcome["models"]["mcp app"] == "updated"
         assert outcome["models"]["pipeline voice"] == "removed"
         assert outcome["actions"] == {"add": 1, "remove": 1}

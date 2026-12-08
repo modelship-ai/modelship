@@ -64,6 +64,85 @@ def request_outcomes():
         yield outcomes
 
 
+def run_mcp_in_process(
+    handle, request, headers, registry, req_id, identity, *, context=None, executor=None, response_id=None, egress=None
+):
+    """An MCP response run in this process: the app's stream (`stream_mcp_response`) through the gateway's relay
+    (`relay_events`), what a client gets."""
+    from modelship.openai.mcp.egress import EgressPolicy
+    from modelship.openai.mcp.loop import McpLoopContext, stream_mcp_response
+    from modelship.openai.mcp.relay import relay_events
+
+    context = context if context is not None else McpLoopContext()
+    stream = stream_mcp_response(
+        handle,
+        request,
+        (headers, registry, req_id),
+        identity,
+        egress=egress if egress is not None else EgressPolicy(),
+        context=context,
+        response_id=response_id,
+        executor=executor,
+    )
+    return relay_events(stream, request, context)
+
+
+class InProcessMcpApp:
+    """Stands in for the MCP app's handle: `respond.options(stream=True).remote(...)` runs the app's loop in this
+    process against *model*, given a copy of the context as Ray would give the app."""
+
+    def __init__(self, model, egress=None):
+        self.model = model
+        self.egress = egress
+        self.respond = self
+        self.calls: list[dict] = []
+
+    def options(self, **_):
+        return self
+
+    def remote(self, request, model_app, context, headers, registry, req_id, identity, response_id=None):
+        import copy
+
+        from modelship.openai.mcp.egress import EgressPolicy
+        from modelship.openai.mcp.loop import stream_mcp_response
+
+        self.calls.append({"request": request, "model_app": model_app, "context": context, "registry": registry})
+        return _CancellableStream(
+            stream_mcp_response(
+                self.model,
+                request,
+                (headers, registry, req_id),
+                identity,
+                egress=self.egress if self.egress is not None else EgressPolicy(),
+                context=copy.deepcopy(context),
+                response_id=response_id,
+            )
+        )
+
+
+class _CancellableStream:
+    """An async generator with a handle stream's `cancel()`."""
+
+    def __init__(self, gen):
+        self._gen = gen
+        self.cancelled = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self._gen.__anext__()
+
+    def cancel(self):
+        self.cancelled = True
+
+
+def wire_mcp_app(gateway, app, name: str = "gw.mcp") -> None:
+    """Routes *gateway*'s MCP requests to *app*, a ready MCP app."""
+    gateway.mcp = {"app": name, "ready": True}
+    gateway._mcp_handle = (name, app)
+
+
 def build_gateway(gateway_name: str):
     """A ModelshipAPI instance outside Serve, whose ingress wrapper makes __init__ a coroutine."""
     from modelship.openai.api import ModelshipAPI

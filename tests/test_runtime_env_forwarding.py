@@ -34,8 +34,6 @@ class TestForwardedEnvVars:
         gateway_only = {
             "MSHIP_TRUSTED_IDENTITY_HEADER",
             "MSHIP_MAX_REQUEST_BODY_BYTES",
-            "MSHIP_MCP_ALLOWED_HOSTS",
-            "MSHIP_MCP_REQUIRE_HTTPS",
             "MSHIP_RESPONSES_STALE_S",
         }
         assert gateway_only <= set(GATEWAY_ENV_VARS)

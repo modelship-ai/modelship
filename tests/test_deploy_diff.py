@@ -359,9 +359,18 @@ class TestMcpApp:
 
     @pytest.mark.parametrize(
         ("block", "change"),
-        [(RACK, "node_selector.rack: None -> r1"), ({"max_ongoing_requests": 50}, "max_ongoing_requests: 1000 -> 50")],
+        [
+            (RACK, "node_selector.rack: None -> r1"),
+            ({"max_ongoing_requests": 50}, "max_ongoing_requests: 1000 -> 50"),
+            ({"allowed_hosts": ["ha.lan"]}, "allowed_hosts: [] -> ['ha.lan']"),
+            (
+                {"num_replicas": 2},
+                "autoscaling_config.max_replicas: 4 -> None, autoscaling_config.min_replicas: 0 -> None, "
+                "num_replicas: None -> 2",
+            ),
+        ],
     )
-    def test_another_setting_updates_it_in_place(self, block, change):
+    def test_any_change_updates_it_in_place(self, block, change):
         diff = _mdiff([], block, [A], apps=_held(A) | _held_mcp())
         assert diff.mcp_steps.actions == {"mcp": "update"}
         assert (diff.mcp_steps.deploys, diff.mcp_steps.updates) == ([], [McpConfig.model_validate(block)])
@@ -370,26 +379,11 @@ class TestMcpApp:
         assert diff.served.mcp == block
         assert f"6. update mcp app: {change}" in diff.lines()
 
-    @pytest.mark.parametrize(
-        ("block", "scaling"),
-        [
-            ({"num_replicas": 2}, {"num_replicas": 2, "autoscaling_config": None}),
-            (
-                {"autoscaling_config": {"min_replicas": 0, "max_replicas": 3}},
-                {
-                    "num_replicas": None,
-                    "autoscaling_config": McpConfig.model_validate(
-                        {"autoscaling_config": {"min_replicas": 0, "max_replicas": 3}}
-                    ).autoscaling_config,
-                },
-            ),
-        ],
-    )
-    def test_a_replica_change_rescales_it(self, block, scaling):
-        diff = _mdiff([], block, [A], apps=_held(A) | _held_mcp())
-        assert diff.mcp_steps.actions == {"mcp": "rescale"}
-        assert diff.mcp_steps.rescales == [Rescale("mcp", MCP_APP, scaling, AppKind.mcp)]
-        assert diff.commits
+    def test_serves_replica_fields_drifting_from_the_block_update_it(self):
+        apps = _held(A) | {MCP_APP: ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 2}, McpConfig())}
+        diff = _mdiff([A], committed=[A], apps=apps)
+        assert diff.mcp_steps.updates == [McpConfig()]
+        assert "6. update mcp app: num_replicas 2 -> autoscaling_config 0..4" in diff.lines()
 
     def test_an_unchanged_app_is_kept_and_commits_nothing(self):
         diff = _mdiff([A], committed=[A], apps=_held(A) | _held_mcp())
@@ -398,7 +392,7 @@ class TestMcpApp:
         assert MCP_APP not in diff.touched_apps()
 
     def test_a_block_spelling_out_the_defaults_changes_nothing(self):
-        block = {"autoscaling_config": {"min_replicas": 0, "max_replicas": 1}, "max_ongoing_requests": 1000}
+        block = {"autoscaling_config": {"min_replicas": 0, "max_replicas": 4}, "max_ongoing_requests": 1000}
         diff = _mdiff([A], block, [A], apps=_held(A) | _held_mcp())
         assert diff.mcp_steps.actions == {"mcp": "keep"}
         assert not diff.commits
@@ -423,7 +417,7 @@ class TestMcpApp:
         apps = _held(A) | {MCP_APP: ServeApp(ApplicationStatus.RUNNING, serve_scaling(McpConfig()))}
         diff = _mdiff([A], committed=[A], apps=apps)
         assert diff.mcp_steps.updates == [McpConfig()]
-        assert "6. update mcp app: settings unknown" in diff.lines()
+        assert "6. update mcp app: block unknown" in diff.lines()
 
 
 class TestMcpRollback:
@@ -438,4 +432,5 @@ class TestMcpRollback:
 
     def test_it_puts_the_committed_replica_fields_back(self):
         diff = self._rollback({}, McpConfig(num_replicas=3))
-        assert diff.rescales() == [Rescale("mcp", MCP_APP, McpConfig().scaling(), AppKind.mcp)]
+        assert diff.mcp_steps.updates == [McpConfig()]
+        assert diff.rescales() == []
