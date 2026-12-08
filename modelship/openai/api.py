@@ -475,6 +475,18 @@ class ModelshipAPI:
         # The gateway coordinator's table maps each model to one app.
         return next(reversed(self.models[model_name].values()))
 
+    def _configured_mcp(self, model: str | None) -> list[str]:
+        """The configured MCP servers *model* selects, from the routing version."""
+        return list(((self.mcp or {}).get("servers") or {}).get(model or "", []))
+
+    def _runs_on_mcp_app(self, request: ResponsesRequest) -> bool:
+        """Whether the MCP app runs *request*: it has `mcp` tools, or its model selects configured servers."""
+        return mcp_loop.wants_mcp(request) or bool(self._configured_mcp(request.model))
+
+    def _mcp_labels(self, request: ResponsesRequest) -> set[str]:
+        """The MCP servers an approval in *request* may answer for: the client's and its model's configured ones."""
+        return mcp_loop.mcp_labels(request) | set(self._configured_mcp(request.model))
+
     def _mcp_app(self, tracker: RequestTracker) -> DeploymentHandle:
         """The handle of the gateway's MCP app, which runs every request with `mcp` tools; 503 while it isn't
         ready. Ready at zero replicas too: the request then waits for one to start."""
@@ -742,12 +754,10 @@ class ModelshipAPI:
                 context = mcp_loop.McpLoopContext(
                     mcp_listings=history.mcp_listings,
                     state=history.mcp,
-                    approvals=responses_utils.resume_from(
-                        history.mcp, input_items_for_turn, mcp_loop.mcp_labels(request)
-                    ),
+                    approvals=responses_utils.resume_from(history.mcp, input_items_for_turn, self._mcp_labels(request)),
                 )
             # after every check of the request itself, so the MCP app's readiness never hides a request error
-            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
+            mcp_app = self._mcp_app(tracker) if self._runs_on_mcp_app(request) else None
 
             logger.info(
                 "responses model=%s input_items=%s max_output_tokens=%s stream=%s store=%s previous_response_id=%s"
@@ -961,7 +971,7 @@ class ModelshipAPI:
             context = mcp_loop.McpLoopContext(
                 mcp_listings=mcp_listings,
                 state=state,
-                approvals=responses_utils.resume_from(state, new_input_items, mcp_loop.mcp_labels(request)),
+                approvals=responses_utils.resume_from(state, new_input_items, self._mcp_labels(request)),
             )
         except responses_utils.ResponsesApiError as exc:
             tracker.finish("error", f"http_{exc.status_code}")
@@ -969,7 +979,7 @@ class ModelshipAPI:
             return
         # after every check of the request itself, so the MCP app's readiness never hides a request error
         try:
-            mcp_app = self._mcp_app(tracker) if mcp_loop.wants_mcp(request) else None
+            mcp_app = self._mcp_app(tracker) if self._runs_on_mcp_app(request) else None
         except HTTPException as exc:
             await websocket.send_text(error_ws_frame(_as_error_response(exc)))
             return
@@ -1054,7 +1064,10 @@ class ModelshipAPI:
                     items=[*responses_utils.as_input_items(request.input), *(terminal_response.get("output") or [])],
                     mcp_listings={
                         label: listing
-                        for label, listing in {**mcp_listings, **mcp_listings_in(terminal_response)}.items()
+                        for label, listing in {
+                            **mcp_listings,
+                            **mcp_listings_in(terminal_response, context.configured),
+                        }.items()
                         if listing is not None
                     },
                     mcp=context.next_state(),

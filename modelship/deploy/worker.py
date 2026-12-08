@@ -290,6 +290,8 @@ class Run:
     def _apply(self) -> Diff:
         request = self._request
         diff = self._diff()
+        if diff.refusal is not None:
+            raise RequestFailedError(diff.refusal)
         self._lines = diff.lines()
         for kind, actions in self._actions_by_kind(diff):
             for name, action in actions.items():

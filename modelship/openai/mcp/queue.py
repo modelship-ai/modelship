@@ -26,12 +26,14 @@ ToolIndex = dict[str, tuple[McpServer, McpListToolsTool]]
 @dataclass
 class ApprovedCall:
     """An MCP call the client approved: its stored request item's name,
-    ``server_label`` and arguments, run under the request's id."""
+    ``server_label`` and arguments, run under the request's id, on a configured
+    server when the one that asked was configured."""
 
     name: str
     server_label: str
     arguments: str
     approval_request_id: str
+    configured: bool = False
 
 
 @dataclass
@@ -62,10 +64,14 @@ class CallQueue:
         return self.outcome.asked is not None or self.outcome.client_call
 
     async def run_approved(self, call: ApprovedCall) -> AsyncGenerator[dict[str, Any], None]:
-        """Run *call*, or fail it when its tool is no longer offered on its server."""
-        entry = self.tools.get(call.name)
-        if entry is not None and entry[0].label == call.server_label:
-            invoke = partial(self.executor.call_tool, entry[0], call.name, call.arguments)
+        """Run *call*, or fail it when its tool is no longer offered on its server, of the same kind."""
+        server = entry[0] if (entry := self.tools.get(call.name)) is not None else None
+        if (
+            server is not None
+            and server.label == call.server_label
+            and (server.configured is not None) == call.configured
+        ):
+            invoke = partial(self.executor.call_tool, server, call.name, call.arguments)
         else:
             invoke = partial(_not_offered, call)
         async for event in self._run(call.server_label, call.name, call.arguments, call.approval_request_id, invoke):

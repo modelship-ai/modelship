@@ -1,4 +1,4 @@
-"""A `/v1/responses` request with `mcp` tools runs in the gateway's MCP app: a client that leaves stops the app's MCP
+"""A `/v1/responses` request to a model with a configured MCP server runs in the gateway's MCP app: a client that leaves stops the app's MCP
 call and its model call, and an app replica that dies mid-response fails the response, stops its model call through
 the disconnect registry and is replaced for the next request."""
 
@@ -30,9 +30,6 @@ class _SlowServer:
     def __init__(self, url: str, started: threading.Event):
         self.url, self.started = url, started
 
-    def tool(self) -> dict:
-        return {"type": "mcp", "server_label": "slow", "server_url": self.url, "require_approval": "never"}
-
     def open_calls(self) -> int:
         """The server's established connections: a call the MCP app hasn't closed."""
         return sum(
@@ -59,7 +56,7 @@ def slow_server():
 
 def _calling(server: _SlowServer) -> dict:
     """A request whose model calls `wait` at once."""
-    return {"model": LLAMA["name"], "input": "Call the wait tool.", "tools": [server.tool()], "tool_choice": "required"}
+    return {"model": LLAMA["name"], "input": "Call the wait tool.", "tool_choice": "required"}
 
 
 def _generating(server: _SlowServer) -> dict:
@@ -67,7 +64,6 @@ def _generating(server: _SlowServer) -> dict:
     return {
         "model": LLAMA["name"],
         "input": PROMPT,
-        "tools": [server.tool()],
         "tool_choice": "none",
         "max_output_tokens": MAX_TOKENS[LLAMA["name"]],
         "temperature": 0,
@@ -103,8 +99,9 @@ def _mcp_replica() -> dict:
 @pytest.mark.llama_server
 class TestAnMcpResponseStops:
     @pytest.fixture(autouse=True, scope="class")
-    def _deploy(self, model_deployer):
-        model_deployer.deploy_raw([LLAMA])
+    def _deploy(self, model_deployer, slow_server):
+        server = {"name": "slow", "url": slow_server.url, "require_approval": "never"}
+        model_deployer.deploy_document([{**LLAMA, "mcp_servers": ["slow"]}], {"servers": [server]}, slug="slow")
 
     @pytest.mark.parametrize("drop", [_stream, _websocket], ids=["stream", "websocket"])
     def test_a_client_that_leaves_stops_the_mcp_call(self, slow_server, drop):

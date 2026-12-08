@@ -1,7 +1,8 @@
 """Server-side MCP tool execution for ``/v1/responses``, run by the gateway's MCP app
 (``infer/mcp_deployment.py``).
 
-Discovers a request's ``mcp`` tool servers, drives the tool-call loop against the
+Discovers a request's ``mcp`` tool servers and the operator's configured servers its
+model selects, drives the tool-call loop against the
 model's app, and stitches the resulting model turns into one logical outer response:
 one ``response.created``, one monotonic ``sequence_number`` series, one
 ``output_index`` series, one terminal event. The loader never sees an ``mcp``
@@ -32,19 +33,22 @@ from typing import Any, cast
 from pydantic import ValidationError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
+from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import Approval, McpState
 from modelship.openai.mcp.egress import EgressPolicy
 from modelship.openai.mcp.executor import LocalExecutor, McpExecutor
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.queue import ApprovedCall, CallQueue, ToolIndex
 from modelship.openai.mcp.servers import McpServer
-from modelship.openai.mcp.spec import check_collisions, split_mcp_tools
+from modelship.openai.mcp.spec import find_collision, split_mcp_tools
 from modelship.openai.mcp.stitch import Stitcher, TurnResult
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpListToolsItem, McpListToolsTool, ResponsesRequest
 from modelship.openai.utils import affinity
 from modelship.openai.utils.responses import ResponsesApiError, as_input_items
+
+logger = get_logger("openai.mcp.loop")
 
 # Loader turns per response; matches LocalAI's agent.max_iterations default.
 DEFAULT_TURN_CAP = 10
@@ -80,15 +84,29 @@ def _tools_as_functions(tools: ToolIndex) -> list[dict[str, Any]]:
 
 
 def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsTool] | None:
-    if listing is None or listing["server_url"] != server.target.url:
+    """The tools of *listing*, a stored one of *server*'s label, while it still describes *server*: a configured
+    server's by its fingerprint, a client's by its URL and ``allowed_tools``."""
+    if listing is None:
         return None
-    if not server.policy.same_allowed_tools(listing["allowed_tools"]):
+    if server.configured is not None:
+        if listing.get("fingerprint") != server.configured.fingerprint:
+            return None
+    elif listing.get("server_url") != server.target.url or not server.policy.same_allowed_tools(
+        listing.get("allowed_tools")
+    ):
         return None
     try:
         tools = [McpListToolsTool.model_validate(tool) for tool in listing["tools"]]
     except ValidationError:
         return None
-    return server.policy.filter(tools)
+    return server.offered(tools)
+
+
+def _warn_declined_unknown(server: McpServer, tools: list[McpListToolsTool]) -> None:
+    if server.configured is None:
+        return
+    if unknown := sorted(server.configured.declined - {tool.name for tool in tools}):
+        logger.warning("mcp server %r offers no tool %s, which declined_tools names", server.label, ", ".join(unknown))
 
 
 @dataclass
@@ -99,24 +117,28 @@ class McpLoopContext:
     every request from ``resolve_previous``'s ``History`` or the WebSocket
     connection cache.
 
-    The loop sets ``asked`` when the response ends with an approval request;
+    The loop sets ``asked`` when the response ends with an approval request, and
+    ``configured`` to the configured servers it had (label -> fingerprint);
     :meth:`next_state` is then the approval state the gateway stores with it."""
 
     mcp_listings: dict[str, dict] = field(default_factory=dict)
     state: McpState = field(default_factory=McpState)
     approvals: list[Approval] = field(default_factory=list)
     asked: dict[str, Any] | None = None
+    configured: dict[str, str] = field(default_factory=dict)
 
     def next_state(self) -> McpState:
-        return self.state.after(self.approvals, self.asked)
+        return self.state.after(self.approvals, self.asked, self.configured)
 
 
 @dataclass(frozen=True)
 class McpOutcome:
     """What the gateway needs of a response the MCP app ran, streamed just before its terminal event and never sent
-    to the client: the approval request it ended with, if any, which the gateway stores with the response."""
+    to the client: the approval request it ended with, if any, and its configured servers, label -> fingerprint,
+    which the gateway stores with the response."""
 
     asked: dict[str, Any] | None
+    configured: dict[str, str] = field(default_factory=dict)
 
 
 class TurnOutcome(enum.Enum):
@@ -135,7 +157,8 @@ class McpResponse:
     until a turn ends the response, then :meth:`finish`. :meth:`run` drives
     them and owns the response's limits. *call_args* are what each model call
     passes after the request and before *identity*: the headers, the disconnect
-    registry and the request id."""
+    registry and the request id. *configured* are the configured servers the
+    request's model selects, which follow the client's own."""
 
     def __init__(
         self,
@@ -147,8 +170,10 @@ class McpResponse:
         executor: McpExecutor,
         context: McpLoopContext,
         egress: EgressPolicy,
+        configured: list[McpServer] | None = None,
     ) -> None:
         self._handle = handle
+        self._configured = list(configured or [])
         self._egress = egress
         self._request = request
         self._call_args = (*call_args, identity)
@@ -185,16 +210,20 @@ class McpResponse:
             async for event in self._turns():
                 yield event
         final = self._failure if self._failure is not None else self.finish()
-        yield McpOutcome(asked=self._context.asked)
+        yield McpOutcome(asked=self._context.asked, configured=self._context.configured)
         yield final
 
     def check(self) -> ErrorResponse | None:
         """Refuse a request the loop can't run, before ``response.created``."""
         try:
-            self._servers, self._other_tools = split_mcp_tools(self._request.tools)
-            for server in self._servers:
+            client_servers, self._other_tools = split_mcp_tools(self._request.tools)
+            configured = {server.label for server in self._configured}
+            for server in client_servers:
+                if server.label in configured:
+                    raise _mcp_error(f"server_label {server.label!r} is the name of a configured mcp server.")
                 if (reason := self._egress.check(server.target.url)) is not None:
                     raise _mcp_error(reason)
+            self._servers = [*client_servers, *self._configured]
             tool_choice = self._request.tool_choice
             if isinstance(tool_choice, dict) and tool_choice.get("type") == "mcp":
                 raise _mcp_error("tool_choice forcing a specific mcp tool is not supported.")
@@ -220,9 +249,11 @@ class McpResponse:
         return None
 
     async def discover(self) -> AsyncGenerator[dict[str, Any], None]:
-        """List each server's tools, or reuse the listing the conversation holds."""
+        """List each server's tools, or reuse the listing the conversation holds. A client server that can't be
+        listed fails the response; a configured one is left out of it."""
         discovered: dict[str, list[McpListToolsTool]] = {}
         stamp = self._stamper.stamp
+        self._context.configured = {s.label: s.configured.fingerprint for s in self._configured if s.configured}
         for server in self._servers:
             tools = _stored_tools(server, self._context.mcp_listings.get(server.label))
             if tools is None:
@@ -236,9 +267,12 @@ class McpResponse:
                     self._output.put(oi, item.model_dump(mode="json"))
                     yield stamp("response.mcp_list_tools.failed", oi, item_id=item.id)
                     yield stamp("response.output_item.done", oi, item=item.model_dump(mode="json"))
+                    if server.configured is not None:
+                        continue
                     self._fail(f"mcp server {server.label!r} discovery failed: {listing.error}", "server_error")
                     return
-                tools = server.policy.filter(listing.tools)
+                _warn_declined_unknown(server, listing.tools)
+                tools = server.offered(listing.tools)
                 item = item.model_copy(update={"tools": tools})
                 self._output.put(oi, item.model_dump(mode="json"))
                 yield stamp("response.mcp_list_tools.completed", oi, item_id=item.id)
@@ -246,10 +280,9 @@ class McpResponse:
             discovered[server.label] = tools
             for tool in tools:
                 self._tools[tool.name] = (server, tool)
-        try:
-            check_collisions(self._servers, discovered, self._other_tools)
-        except ResponsesApiError as exc:
-            self._fail(exc.err.error.message, "invalid_prompt")
+        collision = find_collision(self._servers, discovered, self._other_tools)
+        if collision is not None:
+            self._fail(collision.message, "server_error" if collision.operator else "invalid_prompt")
 
     async def resume(self) -> AsyncGenerator[dict[str, Any], None]:
         """Run the call the client approved; a denied one runs nothing (the
@@ -265,6 +298,7 @@ class McpResponse:
                 server_label=request.get("server_label", ""),
                 arguments=request.get("arguments", ""),
                 approval_request_id=request["id"],
+                configured=approval.configured,
             )
             async for event in self._queue.run_approved(call):
                 yield event
@@ -373,9 +407,11 @@ async def stream_mcp_response(
     context: McpLoopContext,
     response_id: str | None = None,
     executor: McpExecutor | None = None,
+    configured: list[McpServer] | None = None,
 ) -> AsyncGenerator[dict[str, Any] | McpOutcome | ErrorResponse, None]:
     """The events of one MCP response against the model behind *handle*, streamed whatever ``request.stream`` says;
-    *call_args* are the headers, the disconnect registry and the request id every model call passes."""
+    *call_args* are the headers, the disconnect registry and the request id every model call passes, and
+    *configured* the configured servers the model selects."""
     gen = McpResponse(
         handle,
         request,
@@ -385,6 +421,7 @@ async def stream_mcp_response(
         executor if executor is not None else LocalExecutor(),
         context,
         egress,
+        configured,
     ).run()
     try:
         async for item in gen:

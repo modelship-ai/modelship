@@ -42,6 +42,7 @@ marked for it (env vars work as fallbacks; CLI wins over env):
 | `--cache-dir` | start, join | `MSHIP_CACHE_DIR` | `/.cache` | Base cache directory for model weights; may be shared storage |
 | `--node-cache-dir` | start, join | `MSHIP_NODE_CACHE_DIR` | `$MSHIP_HOME/node-cache` | Node-local compile/JIT cache directory (vLLM, Triton, FlashInfer). Must not be shared storage |
 | `--state-store` | start | `MSHIP_STATE_STORE` | `memory://` | Connection URI for the gateways' deploy versions + `/v1/responses` state (see [State store](#state-store-mship_state_store)) |
+| `--secrets-file` | start | `MSHIP_SECRETS_FILE` | `$MSHIP_HOME/secrets.yaml` | The head's secrets file, which `{secret: name}` in a config refers to (see [Secrets](#secrets)) |
 | `--log-level` | start, join | `MSHIP_LOG_LEVEL` | `INFO` | Log level of this node's actors: `TRACE`, `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; library levels follow it |
 | `--log-format` | start | `MSHIP_LOG_FORMAT` | `text` | `text` or `json`, for the whole cluster |
 | `--log-target` | start, join | `MSHIP_LOG_TARGET` | `console` | `console` or syslog URI (e.g. `syslog://host:514`, `syslog+tcp://host:514`) for this node's actors |
@@ -349,7 +350,8 @@ mcp:
 | `autoscaling_config` | `{min_replicas: 0, max_replicas: 4}` | Serve's autoscaling, as a model's `autoscaling_config`. The default sets no `initial_replicas`, so a deploy starts no replica |
 | `max_ongoing_requests` | `1000` | Responses one replica runs at once |
 | `node_selector` | — | Ray labels a node must carry to run it, as a model's `node_selector`. Unset, it runs on any node, a `thin` one included |
-| `allowed_hosts` | — | The hosts a request's `server_url` may name, compared without case. Unset, any host. Cloud metadata endpoints are refused either way, and a server may be `http` or `https` |
+| `allowed_hosts` | — | The hosts a request's `server_url` may name, compared without case. Unset, any host. Cloud metadata endpoints are refused either way, and a request's server must be `https` |
+| `servers` | `[]` | The [configured MCP servers](#configured-mcp-servers) models select by name |
 
 How a request reaches it:
 
@@ -376,6 +378,67 @@ mship deploy --mcp.num-replicas 2 --mcp.allowed-hosts '[ha.lan, tools.lan]'
 | `--mcp.max-ongoing-requests N` | `max_ongoing_requests` |
 | `--mcp.node-selector MAP` | `node_selector` |
 | `--mcp.allowed-hosts LIST` | `allowed_hosts`, as a YAML list |
+| `--mcp.servers LIST` | `servers`, as a YAML list of servers |
+
+### Configured MCP servers
+
+`mcp.servers` lists MCP servers the operator runs, and a `generate` model's `mcp_servers` picks some of them by name. Every `/v1/responses` request to that model then gets their tools, as if it had sent an `mcp` tool for each, under the server's `name` as its `server_label`, and runs in the MCP app. The client never sees their URL or token, and they aren't in the response's echoed `tools`.
+
+> Anyone who may call the model may use its configured servers' tools, with the operator's token. Select a server only for models whose callers may use it, and keep `require_approval` on for tools that change anything.
+
+```yaml
+mcp:
+  servers:
+    - name: home
+      url: http://ha.lan:8123/api/mcp
+      authorization: {secret: ha_mcp_token}
+      allowed_tools: [HassTurnOn, HassTurnOff, GetLiveContext]
+      declined_tools: [HassBroadcast]
+      require_approval:
+        never: {tool_names: [GetLiveContext]}
+models:
+  - name: assistant
+    model: unsloth/Qwen3-8B-GGUF
+    usecase: generate
+    loader: llama_server
+    mcp_servers: [home]
+```
+
+| Field | Default | Description |
+|---|---|---|
+| `name` | — | Letters, digits, `_` and `-`; unique. A request's `mcp` tool may not use it as its `server_label` (400) |
+| `url` | — | The server's streamable-HTTP URL, `http` or `https`, with no user or password in it. `allowed_hosts` doesn't apply; cloud metadata endpoints are refused |
+| `authorization` | — | `{secret: <name>}`: sent as `Authorization: Bearer <value>`, the value read from the [secrets file](#secrets). A plain string is refused. Unset, no `Authorization` header |
+| `allowed_tools` | all | As a request's `mcp` tool's: a list of names, or `{tool_names, read_only}` |
+| `declined_tools` | `[]` | Tools never offered, whatever `allowed_tools` says. A name that is also in `allowed_tools` or `require_approval` is a config error; a name the server doesn't offer is logged as a warning when it is listed |
+| `require_approval` | `always` | As a request's `mcp` tool's: `always`, `never`, or `{never: {...}, always: {...}}`. A call that needs approval ends the response with an `mcp_approval_request`, as a request's own server's would |
+
+How a response treats them:
+
+- Their tools follow the client's own: client `function` tools, then the request's `mcp` servers', then the configured ones, in the model's `mcp_servers` order.
+- A client tool never replaces a configured one: a client `function` tool, or a tool of a request's `mcp` server, with the name of a configured server's tool fails the response, naming both. Two configured servers offering one name fail it too: decline the name on one of them with `declined_tools`.
+- A configured server that can't be listed gets a failed `mcp_list_tools` item, and the response goes on without its tools; a request's own server that can't be listed fails the response.
+- A continued conversation reuses a configured server's stored listing while the server's `url`, `authorization`, `allowed_tools` and `declined_tools` are unchanged, and a tool the server no longer offers fails its call as "not available".
+- An approval resumes only on the kind of server that asked: one a configured server asked for doesn't run on a request's own server of the same label.
+
+How a deploy treats them:
+
+- A model may select only servers the deployed `mcp:` block configures, and a server may name only secrets the secrets file holds: a deploy that breaks either fails before anything changes, naming the model and server, or the secret and the file, e.g. `unknown secret 'ha_mcp_token' (secrets file: /opt/mship/secrets.yaml, not found)`.
+- A change to `mcp.servers` or to a model's `mcp_servers` updates the running MCP app in place, as any change to the block does; no model restarts.
+
+### Secrets
+
+A secret's value never goes in a config: a config travels in the deploy request, Serve's settings, the logs and the Ray dashboard. It goes in the head's secrets file, a YAML mapping of names to strings, and a config names it as `{secret: <name>}`:
+
+```yaml
+# $MSHIP_HOME/secrets.yaml (/opt/mship/secrets.yaml in the images)
+ha_mcp_token: "eyJhbGciOi..."
+```
+
+- The file is read by the deploy coordinator on the head and nowhere else. `mship start --secrets-file PATH` or `MSHIP_SECRETS_FILE` sets its path; the default is `$MSHIP_HOME/secrets.yaml` (`~/.modelship/secrets.yaml` natively, `/opt/mship/secrets.yaml` in the images).
+- modelship never creates or writes it. A missing file holds no secrets, and the file is read again whenever it changes, so a deploy can name a secret added after `mship start` with no restart. A file that isn't a mapping of names to strings, or can't be read, is logged (without its contents) and its last good contents are kept; quote a value YAML would read as a number.
+- The MCP app's replicas ask the deploy coordinator for a secret by name the first time a server needs it, and keep it. When the server answers 401 or 403, the replica asks again, and repeats the request once if the value changed; so rotating a token is editing the file. A replica that can't reach the deploy coordinator keeps the value it has.
+- No value is logged, put in an error, sent to a client or stored in Ray. On Kubernetes, mount a Secret on the head pod at the file's path, without `subPath`, so its updates reach the file.
 
 ## Trusted Identity Header
 
@@ -403,6 +466,7 @@ If it's unset (the default), or a request doesn't carry the header, the caller l
 | `num_replicas` | int | Fixed Ray Serve replica count. Default `1`. Mutually exclusive with `autoscaling_config`. Above `1`, a `vllm` or `llama_server` model must [set its context length](#scaling-a-deployment) |
 | `autoscaling_config` | object | Autoscale replicas with load instead of a fixed `num_replicas` (see [Autoscaling](#autoscaling)). A `vllm` or `llama_server` model with it must [set its context length](#scaling-a-deployment) |
 | `max_ongoing_requests` | int | Per-replica Ray Serve concurrency cap (default: Ray Serve's own default). Streaming requests hold a slot for the whole generation, so a low cap throttles upstream of the engine |
+| `mcp_servers` | list | The [configured MCP servers](#configured-mcp-servers) whose tools every `/v1/responses` request to this model gets, by name. `generate` models only. Default `[]`. A change reconfigures the MCP app and never restarts the model |
 | `node_selector` | map | Ray node labels the model's nodes must match, as `{key: value}`; a value can also be `!value`, `in(a,b)` or `!in(a,b)`. Every node has `modelship/variant`, `modelship/os` and `modelship/hostname`, plus its `--node-labels`, and on Kubernetes `ray.io/node-group` (the worker group's name); `mship info --<variant>` lists each node's. A `modelship/variant` key replaces the variants modelship picks for the loader. Default `{}`. See [Multi-node clusters](#multi-node-clusters) |
 | `preflight` | bool | Default `true`. Preflight sizes the model for its node before the engine starts, and refuses a model it can't fit. `false` skips it: the model runs on its explicit config plus the engine's own defaults, and the engine still gets the deploy's [memory budget](#the-memory-budget). Nothing then checks that the model fits, which is the operator's to get right ([Preflight off](#preflight-off)). Loaders without a preflight (`diffusers`, `whispercpp`, `sherpa_onnx`) ignore it. Required to be `false` with `llama_server_config.spec`, or with `llama_server_config.lazy_mode` `on` or `off` |
 | `vllm_engine_kwargs` | object | vLLM engine options (see [vLLM Loader](#vllm-loader)) |
@@ -1017,6 +1081,7 @@ Changing `autoscaling_config` on a deployed model is applied to the running depl
 | `MSHIP_CACHE_DIR` | Model cache directory (HuggingFace, sherpa_onnx, etc.); may be shared storage | `/.cache` |
 | `MSHIP_NODE_CACHE_DIR` | Node-local compile/JIT cache directory (vLLM, Triton, FlashInfer); must not be shared storage | `$MSHIP_HOME/node-cache` |
 | `MSHIP_STATE_STORE` | State-store connection URI for the gateways' deploy versions + `/v1/responses` conversations (see [State store](#state-store-mship_state_store)) | `memory://` |
+| `MSHIP_SECRETS_FILE` | The head's secrets file (see [Secrets](#secrets)) | `$MSHIP_HOME/secrets.yaml` |
 | `MSHIP_DEPLOY_SWITCH_TIMEOUT_S` | Seconds a deploy waits, once its new models are running, for every gateway replica to switch to them before it rolls back. Read by the deploy coordinator, set on the process that creates it (`start`) | `60` |
 | `MSHIP_DEPLOY_CANCEL_GRACE_S` | Seconds a cancelled deploy's worker gets to start its rollback before it is killed and a new worker rolls back instead. Read by the deploy coordinator, set on the process that creates it (`start`) | `30` |
 | `MSHIP_REDIS_PASSWORD` | Password for a `redis://`/`rediss://` state store. Read from each node's own environment, never forwarded by the driver | — |

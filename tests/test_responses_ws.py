@@ -174,7 +174,7 @@ class TestWsTurns:
         wire_mcp_app(api, app)
         ws = _FakeWebSocket()
 
-        frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "http://x"}], store=False)
+        frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "https://x"}], store=False)
         await api._run_ws_turn(ws, "unscoped", {}, frame, {}, MagicMock(), "req-1")
 
         app.respond.options.return_value.remote.assert_called_once()
@@ -187,7 +187,7 @@ class TestWsTurns:
         api.mcp = {"app": "gw.mcp", "ready": False}
         ws = _FakeWebSocket()
 
-        frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "http://x"}], store=False)
+        frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "https://x"}], store=False)
         await api._run_ws_turn(ws, "unscoped", {}, frame, {}, MagicMock(), "req-1")
 
         assert ws.types == ["error"]
@@ -367,7 +367,7 @@ class TestPreviousResponseIdResolution:
 
     @pytest.mark.asyncio
     async def test_a_store_false_continuation_gets_the_mcp_tool_list_of_an_earlier_turn(self, api):
-        tool = {"type": "mcp", "server_label": "dice", "server_url": "http://dice/mcp", "require_approval": "never"}
+        tool = {"type": "mcp", "server_label": "dice", "server_url": "https://dice/mcp", "require_approval": "never"}
         listing = {"type": "mcp_list_tools", "server_label": "dice", "tools": [{"name": "roll", "input_schema": {}}]}
         received = []
 
@@ -386,12 +386,12 @@ class TestPreviousResponseIdResolution:
             frame = _frame(store=False, tools=[tool], previous_response_id=previous)
             await api._run_ws_turn(ws, "unscoped", {}, frame, conn_cache, MagicMock(), f"req-{n}")
 
-        stored = {"dice": {"server_url": "http://dice/mcp", "allowed_tools": None, "tools": listing["tools"]}}
+        stored = {"dice": {"server_url": "https://dice/mcp", "allowed_tools": None, "tools": listing["tools"]}}
         assert received == [{}, stored, stored]
 
     @pytest.mark.asyncio
     async def test_two_branches_from_one_cached_parent_each_run_the_approved_call(self, api):
-        tool = {"type": "mcp", "server_label": "dice", "server_url": "http://dice/mcp"}
+        tool = {"type": "mcp", "server_label": "dice", "server_url": "https://dice/mcp"}
         tc_events, tc_item, tc_seq = _tool_call_events(
             call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":2}', oi=0, start_seq=2
         )

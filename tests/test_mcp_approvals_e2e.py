@@ -41,6 +41,11 @@ _PORT = 8937
 # --- The tool server ---------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _plain_http(plain_http_mcp_servers):
+    """The servers here are plain-http ones on 127.0.0.1."""
+
+
 def _recording(app, calls: list[tuple[str, dict]]):
     """Wrap the MCP app so every ``tools/call`` it receives is recorded as
     ``(tool name, arguments)``."""

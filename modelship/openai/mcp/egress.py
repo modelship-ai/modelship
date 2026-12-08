@@ -2,8 +2,10 @@
 `user_config` (`McpDeployment.reconfigure`), and the MCP loop checks every client-named server against it before the
 response starts.
 
-Permissive by default: plain ``http://``, localhost and private IPs are allowed unless `mcp.allowed_hosts` narrows
-them. Cloud metadata endpoints are blocked always. The check is on the hostname only; it doesn't stop DNS rebinding.
+A client-named server must be ``https://``: its bearer and headers would otherwise cross the network in the clear.
+Localhost and private IPs are allowed unless `mcp.allowed_hosts` narrows them; cloud metadata endpoints are blocked
+always. The check is on the hostname only; it doesn't stop DNS rebinding. The operator's own `mcp.servers` aren't
+checked here: they may be plain ``http://`` and on any host but a metadata endpoint (`McpServerConfig`).
 """
 
 from __future__ import annotations
@@ -30,23 +32,26 @@ class EgressPolicy:
     def check(self, url: str) -> str | None:
         """Why *url* may not be reached, or None when it may."""
         parts = urlsplit(url)
-        if parts.scheme not in ("http", "https"):
-            return f"mcp server_url must be http or https, got {parts.scheme!r}."
+        if parts.scheme != "https":
+            return f"mcp server_url must be https, got {parts.scheme!r}."
         hostname = parts.hostname or ""
         if not hostname:
             return f"mcp server_url {url!r} is missing a hostname."
-        if hostname.lower() in _METADATA_HOSTS or _in_metadata_network(hostname):
+        if is_metadata_host(hostname):
             return f"mcp server_url host {hostname!r} is a cloud metadata endpoint and is always blocked."
         if self.allowed_hosts and hostname.lower() not in self.allowed_hosts:
             return f"mcp server_url host {hostname!r} is not in mcp.allowed_hosts."
         return None
 
 
-def _in_metadata_network(hostname: str) -> bool:
+def is_metadata_host(hostname: str) -> bool:
+    """Whether *hostname* is a cloud metadata endpoint, which no MCP server, client-named or configured, may be."""
+    if hostname.lower() in _METADATA_HOSTS:
+        return True
     try:
         return ipaddress.ip_address(hostname) in _METADATA_NETWORK
     except ValueError:
         return False
 
 
-__all__ = ["EgressPolicy"]
+__all__ = ["EgressPolicy", "is_metadata_host"]

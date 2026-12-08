@@ -64,8 +64,33 @@ def request_outcomes():
         yield outcomes
 
 
+@pytest.fixture
+def plain_http_mcp_servers(monkeypatch):
+    """Lets a request name a plain-http MCP server, as tests that serve one on 127.0.0.1 need; the https rule itself
+    is tested in test_mcp_egress.py."""
+    from modelship.openai.mcp.egress import EgressPolicy
+
+    check = EgressPolicy.check
+
+    def plain_http_allowed(self, url: str) -> str | None:
+        return check(self, "https://" + url.removeprefix("http://"))
+
+    monkeypatch.setattr(EgressPolicy, "check", plain_http_allowed)
+
+
 def run_mcp_in_process(
-    handle, request, headers, registry, req_id, identity, *, context=None, executor=None, response_id=None, egress=None
+    handle,
+    request,
+    headers,
+    registry,
+    req_id,
+    identity,
+    *,
+    context=None,
+    executor=None,
+    response_id=None,
+    egress=None,
+    configured=None,
 ):
     """An MCP response run in this process: the app's stream (`stream_mcp_response`) through the gateway's relay
     (`relay_events`), what a client gets."""
@@ -83,6 +108,7 @@ def run_mcp_in_process(
         context=context,
         response_id=response_id,
         executor=executor,
+        configured=configured,
     )
     return relay_events(stream, request, context)
 
@@ -676,6 +702,15 @@ class _Deployer:
         config_path = self._write_config(f"models-{slug}-{replace_strategy}.yaml", models)
         self._run(["--config", str(config_path)], slug, replace_strategy)
 
+    def deploy_document(self, models: list[dict], mcp: dict, *, slug: str, expect_code: int = 0) -> str:
+        """Reconciles to *models* and the `mcp:` block *mcp*; returns the deploy's log."""
+        config_path = self._tmp / f"document-{slug}.yaml"
+        with open(config_path, "w") as f:
+            yaml.dump({"models": models, "mcp": mcp}, f)
+        return self.run(
+            "--config", str(config_path), "--reconcile", log_name=f"document-{slug}", expect_code=expect_code
+        )
+
     def deploy_cli(self, *flags: str) -> None:
         """Deploy straight from `--model` flags."""
         self._run(list(flags), "cli", "stop_start")
@@ -728,6 +763,8 @@ def mship_cluster(tmp_path_factory, pytestconfig):
         # MSHIP_TRUSTED_IDENTITY_HEADER lets tests simulate distinct identities via
         # extra_headers; MSHIP_RAY_DASHBOARD_HOST binds the dashboard to 0.0.0.0.
         env=cluster_env(
+            # not created: a test writes it when it needs a secret
+            MSHIP_SECRETS_FILE=str(tmp_dir / "secrets.yaml"),
             MSHIP_TRUSTED_IDENTITY_HEADER="X-Mship-Test-Identity",
             MSHIP_RAY_DASHBOARD_HOST="0.0.0.0",
             # One visible card, so Ray has nowhere to spread fractional deploys.
@@ -776,6 +813,12 @@ def mship_cluster(tmp_path_factory, pytestconfig):
         yield tmp_dir
     finally:
         cleanup()
+
+
+@pytest.fixture(scope="session")
+def secrets_file(mship_cluster) -> Path:
+    """The session cluster's secrets file, which no test has written at start."""
+    return mship_cluster / "secrets.yaml"
 
 
 @pytest.fixture(scope="session")

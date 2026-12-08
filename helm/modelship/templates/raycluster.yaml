@@ -83,6 +83,10 @@ spec:
               {{- else }}
               - --no-metrics
               {{- end }}
+              {{- if .Values.secretsFile.existingSecret }}
+              - --secrets-file
+              - {{ printf "/opt/mship/secrets/%s" .Values.secretsFile.key | quote }}
+              {{- end }}
             # The deploy Job reaches the dashboard on 8265, mship start's default.
             # KubeRay adds `metrics: 8080` to a Ray container that declares no `metrics` port.
             ports:
@@ -110,8 +114,19 @@ spec:
               {{- toYaml .Values.head.resources | nindent 14 }}
             volumeMounts:
               {{- include "modelship.volumeMounts" . | nindent 14 }}
+              {{- if .Values.secretsFile.existingSecret }}
+              # a directory, never subPath: Kubernetes updates a subPath file never
+              - name: secrets-file
+                mountPath: /opt/mship/secrets
+                readOnly: true
+              {{- end }}
         volumes:
           {{- include "modelship.volumes" . | nindent 10 }}
+          {{- with .Values.secretsFile.existingSecret }}
+          - name: secrets-file
+            secret:
+              secretName: {{ . | quote }}
+          {{- end }}
         {{- with .Values.head.nodeSelector }}
         nodeSelector:
           {{- toYaml . | nindent 10 }}

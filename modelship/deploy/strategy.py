@@ -19,6 +19,7 @@ from modelship.logging import get_logger
 from modelship.utils.config_schema import (
     AppKind,
     AutoscalingConfig,
+    McpAppConfig,
     McpConfig,
     PipelineConfig,
     app_kind,
@@ -35,7 +36,7 @@ class ServeApp(NamedTuple):
     # the replica-count fields its deployment is set to, shaped as `serve_scaling`; None without a deployment
     scaling: dict | None
     # the block an MCP app runs, which its name doesn't tell; None for any other app
-    mcp: McpConfig | None = None
+    mcp: McpAppConfig | None = None
 
 
 class LiveApp(NamedTuple):
@@ -78,11 +79,15 @@ def serve_apps() -> dict[str, ServeApp]:
     return apps
 
 
-def _live_mcp(app_name: str) -> McpConfig | None:
+def _live_mcp(app_name: str) -> McpAppConfig | None:
+    """The block and selections the MCP app runs, as an `McpAppConfig` whatever class it was bound with, so the diff
+    compares their fields."""
     if app_kind(app_name) is not AppKind.mcp:
         return None
     live = live_app(app_name)
-    return live.config if live is not None and isinstance(live.config, McpConfig) else None
+    if live is None or not isinstance(live.config, McpConfig):
+        return None
+    return live.config if isinstance(live.config, McpAppConfig) else McpAppConfig(**live.config.model_dump())
 
 
 def set_scaling(deployment: dict) -> dict:

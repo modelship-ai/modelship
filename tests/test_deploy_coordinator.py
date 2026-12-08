@@ -728,7 +728,7 @@ class TestRouting:
                 "seq": seq,
                 "apps": {"b": _app_name(_raw("b"))},
                 "pipelines": {},
-                "mcp": {"app": McpConfig().deployment_name("g")},
+                "mcp": {"app": McpConfig().deployment_name("g"), "servers": {}},
             }
         }
         assert coord._running["g"].state == "switching"
@@ -957,3 +957,15 @@ class TestFindCoordinator:
     def test_the_named_actor(self, monkeypatch):
         monkeypatch.setattr(deploy_coordinator.ray, "get_actor", lambda name, namespace: (name, namespace))
         assert deploy_coordinator.find_coordinator() == ("modelship-deploy-coordinator", "modelship")
+
+
+class TestRoutingVersionMcpServers:
+    def test_it_carries_each_models_configured_servers(self):
+        selecting = {"name": "a", "model": "org/a", "usecase": "generate", "loader": "llama_server"}
+        served = Served([{**selecting, "mcp_servers": ["home", "docs"]}, {**selecting, "name": "b"}])
+        version = deploy_coordinator._routing_version(deploy_coordinator._routing(1, served, "g"), "g")
+        assert version["mcp"] == {"app": McpConfig().deployment_name("g"), "servers": {"a": ["home", "docs"]}}
+
+    def test_none_without_a_committed_version(self):
+        version = deploy_coordinator._routing_version(deploy_coordinator._routing(1, None, "g"), "g")
+        assert version["mcp"]["servers"] == {}

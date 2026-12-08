@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import uuid
 
+from modelship.utils.home import mship_home
+
 _CONTAINER_CACHE_DIR = "/.cache"
 _CACHE_ID_FILE = ".mship-cache-id"
 
@@ -24,8 +26,7 @@ def resolve_node_cache_root() -> str:
     """MSHIP_NODE_CACHE_DIR if set -> else `${MSHIP_HOME:-~/.modelship}/node-cache`. Must stay node-local."""
     if env_dir := os.environ.get("MSHIP_NODE_CACHE_DIR"):
         return env_dir
-    home = os.environ.get("MSHIP_HOME") or "~/.modelship"
-    return os.path.join(os.path.abspath(os.path.expanduser(home)), "node-cache")
+    return os.path.join(mship_home(), "node-cache")
 
 
 def reject_unset_cache_roots() -> None:
