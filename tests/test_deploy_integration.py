@@ -406,24 +406,38 @@ class TestRemoteRefusals:
         assert "not the GCS address `mship join` takes" in result.stderr
 
 
-def _mcp_apps(gateway: str = "modelship") -> dict[str, str]:
-    """The gateway's MCP apps -> their status."""
-    return {name: app["status"] for name, app in serve_apps().items() if name.startswith(f"{gateway}.mcp-m")}
+def _mcp_deployment(gateway: str = "modelship") -> dict:
+    """The deployment of the gateway's MCP app as Serve's REST API reports it, with its app's status; the test fails
+    when Serve has no such app."""
+    app = serve_apps().get(f"{gateway}.mcp")
+    assert app is not None, "Serve has no MCP app"
+    (deployment,) = app["deployments"].values()
+    return {**deployment, "app_status": app["status"]}
+
+
+def _running_replicas(deployment: dict) -> int:
+    return sum(replica["state"] == "RUNNING" for replica in deployment["replicas"])
 
 
 @pytest.mark.integration
 @pytest.mark.llama_server
 class TestMcpApp:
-    def test_a_generate_model_brings_it_and_its_removal_takes_it(self, model_deployer):
+    def test_every_deploy_leaves_it_running_at_zero_replicas(self, model_deployer):
         model_deployer.run(*_flags("mcp-gen"), "--reconcile", log_name="mcp-gen")
-        assert list(_mcp_apps().values()) == ["RUNNING"]
+        deployment = _mcp_deployment()
+        assert (deployment["app_status"], _running_replicas(deployment)) == ("RUNNING", 0)
         model_deployer.forget()
         model_deployer.deploy()
-        assert _poll(lambda: not _mcp_apps(), deadline_s=60), "the MCP app outlived its last reason to run"
+        time.sleep(_PAST_GRACE_S)
+        assert _mcp_deployment()["app_status"] == "RUNNING", "a reconcile to no models took the MCP app away"
 
-    def test_a_block_alone_brings_it(self, model_deployer):
-        model_deployer.run("--mcp.num-replicas", "2", "--reconcile", log_name="mcp-block")
-        assert list(_mcp_apps().values()) == ["RUNNING"]
+    def test_a_block_change_updates_it_in_place(self, model_deployer):
+        model_deployer.run("--mcp.num-replicas", "1", "--mcp.max-ongoing-requests", "50", log_name="mcp-block")
+        deployment = _mcp_deployment()
+        assert deployment["app_status"] == "RUNNING"
+        assert deployment["deployment_config"]["max_ongoing_requests"] == 50
+        assert _running_replicas(deployment) == 1
         model_deployer.forget()
         model_deployer.deploy()
-        assert _poll(lambda: not _mcp_apps(), deadline_s=60), "the MCP app outlived its last reason to run"
+        deployment = _mcp_deployment()
+        assert deployment["deployment_config"]["max_ongoing_requests"] == 1000

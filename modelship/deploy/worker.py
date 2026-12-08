@@ -41,7 +41,7 @@ _STARTS_AS = {
     "replace": "coming up",
     "redeploy": "coming up",
     "rescale": "rescaling",
-    "update": "updated",
+    "update": "coming up",
     "keep": "unchanged",
 }
 
@@ -150,8 +150,8 @@ def roll_back(
     switching: bool,
     switch_timeout: float,
 ) -> list[str]:
-    """Routes the gateway back to its committed version, deletes each of its apps that version doesn't name,
-    then gives the apps it names that version's replica-count fields."""
+    """Routes the gateway back to its committed version, deletes each of its apps that version doesn't name, gives
+    the apps it names that version's replica-count fields, and the MCP app that version's block."""
     routing = ledger.reset_routing(gateway_name)
     if switching and not replicas.wait_switched(gateway_name, routing, switch_timeout):
         logger.warning(
@@ -167,6 +167,7 @@ def roll_back(
         logger.info("Rolling back gateway %s: deleting %s", gateway_name, ", ".join(diff.leftovers))
     delete_apps(diff.leftovers, read_until_readable)
     restore_scaling(gateway_name, diff.rescales())
+    restore_settings(gateway_name, diff.mcp_steps.updates)
     return diff.leftovers
 
 
@@ -189,6 +190,17 @@ def restore_scaling(gateway_name: str, rescales: list[Rescale]) -> None:
             del left[name]
         if left:
             time.sleep(POLL_SECONDS)
+
+
+def restore_settings(gateway_name: str, updates: list[ServiceConfig]) -> None:
+    """Re-submits each of *updates*, an app the request updated in place, with the committed config; Serve brings it
+    up without a wait here."""
+    for config in updates:
+        try:
+            logger.info("Rolling back gateway %s: updating %s", gateway_name, config.deployment_name(gateway_name))
+            submit_service_app(config, gateway_name, serve_logging_config())
+        except Exception:
+            logger.exception("Could not give %s its committed config", config.deployment_name(gateway_name))
 
 
 @dataclass
@@ -239,7 +251,7 @@ class Run:
             return self._rolled_back("failed", f"{type(e).__name__}: {e}")
 
         retired = diff.retired if request.strategy == "blue_green" else []
-        delete_apps([*retired, *diff.retired_after_commit], read_until_readable)
+        delete_apps(retired, read_until_readable)
         # counted for models only, as `deploy_models_changed_total` documents; a replaced model is an add and a remove
         removed = sum(app_kind(app) is AppKind.model for app in diff.retired)
         rescaled = sum(action == "rescale" for action in diff.actions.values())
@@ -255,7 +267,8 @@ class Run:
         self._lines = diff.lines()
         for kind, actions in self._actions_by_kind(diff):
             for name, action in actions.items():
-                if action != "remove":
+                # every request decides on the MCP app, so it is reported only when changed
+                if action != "remove" and not (kind is AppKind.mcp and action == "keep"):
                     self._results[kind.label(name)] = _STARTS_AS[action]
         self._log(diff)
 
@@ -268,11 +281,11 @@ class Run:
         self._rescale(diff.scale_downs)
         if request.strategy == "stop_start":
             delete_apps(diff.retired, self._read)
-        self._bring_up(diff.mcp_steps.deploys, AppKind.mcp)
-        self._rescale(diff.mcp_steps.rescales)
         self._bring_up(diff.deploys, AppKind.model)
         self._rescale(diff.scale_ups)
-        self._bring_up(diff.pipeline_steps.deploys, AppKind.pipeline)
+        self._bring_up(diff.mcp_steps.submits(), AppKind.mcp)
+        self._rescale(diff.mcp_steps.rescales)
+        self._bring_up(diff.pipeline_steps.submits(), AppKind.pipeline)
         self._rescale(diff.pipeline_steps.rescales)
         if diff.commits:
             assert diff.served is not None
@@ -286,8 +299,8 @@ class Run:
     @staticmethod
     def _actions_by_kind(diff: Diff) -> list[tuple[AppKind, dict[str, str]]]:
         return [
-            (AppKind.mcp, diff.mcp_steps.actions),
             (AppKind.model, diff.actions),
+            (AppKind.mcp, diff.mcp_steps.actions),
             (AppKind.pipeline, diff.pipeline_steps.actions),
         ]
 

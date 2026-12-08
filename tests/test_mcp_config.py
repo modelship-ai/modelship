@@ -8,12 +8,15 @@ from pydantic import ValidationError
 from modelship import launcher
 from modelship.deploy.actor_options import build_mcp_deployment_options
 from modelship.deploy.config import parse_raw_mcp, resolve_input_mcp, validate_models
+from modelship.deploy.strategy import serve_scaling
 from modelship.utils.cli import parse_args
 from modelship.utils.config_schema import (
     AppKind,
+    AutoscalingConfig,
     McpConfig,
     ModelshipConfig,
     app_kind,
+    mcp_app_name,
     parse_deployment_name,
     parse_gateway_app_name,
     parse_mcp_app_name,
@@ -30,43 +33,54 @@ def _config(models=(), mcp=None) -> ModelshipConfig:
     return ModelshipConfig.model_validate({"models": list(models), "mcp": mcp})
 
 
-class TestWhenTheGatewayHasAnApp:
-    def test_a_generate_model_brings_the_default_app(self):
-        assert _config([_GEN]).mcp_app() == McpConfig()
+class TestDefaults:
+    @pytest.mark.parametrize("mcp", [None, {}])
+    def test_no_block_or_an_empty_one_is_the_defaults(self, mcp):
+        assert _config([_EMBED], mcp).mcp == McpConfig()
 
-    def test_embed_models_alone_bring_none(self):
-        assert _config([_EMBED]).mcp_app() is None
+    def test_the_default_autoscales_from_zero_to_one(self):
+        mcp = McpConfig()
+        assert mcp.autoscaling_config == AutoscalingConfig(min_replicas=0, max_replicas=1)
+        assert serve_scaling(mcp)["min_replicas"] == 0
+        assert mcp.autoscaling_config.initial_replicas is None
 
-    def test_a_block_brings_its_app_without_a_generate_model(self):
-        assert _config([], {"num_cpus": 1}).mcp_app() == McpConfig(num_cpus=1)
+    def test_num_replicas_alone_pins_the_count(self):
+        assert McpConfig(num_replicas=2).scaling() == {"num_replicas": 2, "autoscaling_config": None}
 
-    def test_an_empty_block_brings_the_default_app(self):
-        assert _config([], {}).mcp_app() == McpConfig()
+    def test_the_defaults_survive_a_dump(self):
+        assert McpConfig.model_validate(McpConfig().model_dump()) == McpConfig()
 
 
 class TestSchema:
-    @pytest.mark.parametrize("block", [{"num_cpus": -1}, {"num_replicas": 0}, {"autoscaling_config": {}}, {"x": 1}])
+    @pytest.mark.parametrize(
+        "block",
+        [
+            {"num_cpus": 1},
+            {"num_replicas": 0},
+            {"num_replicas": 2, "autoscaling_config": {"max_replicas": 2}},
+            {"max_ongoing_requests": 0},
+            {"x": 1},
+        ],
+    )
     def test_a_bad_block_is_refused(self, block):
         with pytest.raises(ValidationError):
             McpConfig.model_validate(block)
 
-    def test_the_replica_count_keeps_the_name(self):
-        assert McpConfig(num_replicas=3).deployment_name("g") == McpConfig().deployment_name("g")
+    def test_settings_leave_out_the_replica_fields(self):
+        assert McpConfig(num_replicas=3).settings() == McpConfig().settings()
+        assert McpConfig(max_ongoing_requests=5).settings() != McpConfig().settings()
 
-    @pytest.mark.parametrize("changed", [{"num_cpus": 1}, {"node_selector": {"modelship/hostname": "head"}}])
-    def test_any_other_field_changes_the_name(self, changed):
-        assert McpConfig.model_validate(changed).deployment_name("g") != McpConfig().deployment_name("g")
-
-    def test_node_selector_order_leaves_the_name_alone(self):
+    def test_node_selector_order_leaves_the_settings_alone(self):
         one = McpConfig(node_selector={"rack": "r1", "gpu": "fast"})
         other = McpConfig(node_selector={"gpu": "fast", "rack": "r1"})
-        assert one.deployment_name("g") == other.deployment_name("g")
+        assert one.settings() == other.settings()
 
 
 class TestAppName:
     def test_it_reads_back_as_the_mcp_app_and_nothing_else(self):
         name = McpConfig().deployment_name("modelship")
-        assert name.startswith("modelship.mcp-m")
+        assert name == mcp_app_name("modelship") == "modelship.mcp"
+        assert McpConfig(node_selector={"rack": "r1"}).deployment_name("modelship") == name
         assert parse_mcp_app_name(name) == "modelship"
         assert parse_deployment_name(name) is None
         assert parse_pipeline_app_name(name) is None
@@ -110,12 +124,17 @@ class TestFlags:
         assert _args("--model", "org/qwen").mcp is None
 
     def test_keys_set_the_block_anywhere_in_argv(self):
-        args = _args("--mcp.num-cpus", "1", "--model", "org/qwen", "--mcp.node-selector", "{rack: r1}")
-        assert args.mcp == {"num_cpus": 1, "node_selector": {"rack": "r1"}}
+        args = _args("--mcp.max-ongoing-requests", "50", "--model", "org/qwen", "--mcp.node-selector", "{rack: r1}")
+        assert args.mcp == {"max_ongoing_requests": 50, "node_selector": {"rack": "r1"}}
         assert [m["model"] for m in args.models] == ["org/qwen"]
 
     def test_the_whole_block_then_its_keys(self):
-        assert _args("--mcp", "{num_cpus: 1}", "--mcp.num-replicas=2").mcp == {"num_cpus": 1, "num_replicas": 2}
+        args = _args("--mcp", "{node_selector: {rack: r1}}", "--mcp.num-replicas=2")
+        assert args.mcp == {"node_selector": {"rack": "r1"}, "num_replicas": 2}
+
+    def test_an_autoscaling_key(self):
+        args = _args("--mcp.autoscaling-config.max-replicas", "3")
+        assert args.mcp == {"autoscaling_config": {"max_replicas": 3}}
 
     def test_an_empty_block(self):
         assert _args("--mcp", "{}").mcp == {}
@@ -129,7 +148,8 @@ class TestFlags:
         [
             (("--mcp.nope", "1"), "unrecognized mcp block flag --mcp.nope"),
             (("--mcp", "{}", "--mcp", "{}"), "--mcp is given twice"),
-            (("--mcp.num-cpus", "1", "--mcp.num-cpus", "2"), "--mcp.num-cpus is given twice"),
+            (("--mcp.num-cpus", "1"), "unrecognized mcp block flag --mcp.num-cpus"),
+            (("--mcp.num-replicas", "1", "--mcp.num-replicas", "2"), "--mcp.num-replicas is given twice"),
             (("--mcp", "[1]"), "--mcp takes a YAML mapping"),
         ],
     )
@@ -142,20 +162,22 @@ class TestFlags:
         assert "--mcp and --config are mutually exclusive" in _error(capsys, "--config", str(config), "--mcp", "{}")
 
     def test_cancel_takes_none(self, capsys):
-        assert "--cancel takes no model options: --mcp" in _error(capsys, "--cancel", "abc", "--mcp.num-cpus", "1")
+        assert "--cancel takes no model options: --mcp" in _error(capsys, "--cancel", "abc", "--mcp.num-replicas", "1")
 
     def test_an_error_location_names_its_flag(self):
-        assert flag_locations("mcp.num_cpus\n  x", {"models": 1}).startswith("--mcp.num-cpus\n")
+        assert flag_locations("mcp.max_ongoing_requests\n  x", {"models": 1}).startswith("--mcp.max-ongoing-requests\n")
 
     def test_the_launcher_validates_the_block_before_ray(self):
-        args = argparse.Namespace(config=None, models=None, pipelines=None, mcp={"num_cpus": -1}, config_from_job=False)
+        args = argparse.Namespace(
+            config=None, models=None, pipelines=None, mcp={"num_replicas": 0}, config_from_job=False
+        )
         with pytest.raises(SystemExit):
             launcher._validate_config(args)
 
 
 class TestYaml:
     def test_the_block_is_read(self):
-        assert parse_raw_mcp("models: []\nmcp:\n  num_cpus: 1\n") == {"num_cpus": 1}
+        assert parse_raw_mcp("models: []\nmcp:\n  num_replicas: 1\n") == {"num_replicas": 1}
 
     @pytest.mark.parametrize("text", ["models: []\n", "models: []\nmcp:\n"])
     def test_absent_or_null_is_no_block(self, text):
@@ -171,15 +193,19 @@ class TestYaml:
         assert resolve_input_mcp(_args("--config", str(config))) == {"num_replicas": 2}
 
     def test_validated_with_the_models(self):
-        assert validate_models([_EMBED], None, {"num_cpus": 1}).mcp == McpConfig(num_cpus=1)
+        assert validate_models([_EMBED], None, {"num_replicas": 2}).mcp == McpConfig(num_replicas=2)
+
+    def test_none_validates_to_the_defaults(self):
+        assert validate_models([_EMBED], None, None).mcp == McpConfig()
 
 
 class TestActorOptions:
-    def test_no_gpu_its_cpus_and_any_variant(self):
-        opts = build_mcp_deployment_options(McpConfig(num_cpus=0.5), {})
+    def test_no_cpu_or_gpu_and_any_variant(self):
+        opts = build_mcp_deployment_options(McpConfig(max_ongoing_requests=50), {})
         actor = opts["ray_actor_options"]
-        assert (actor["num_gpus"], actor["num_cpus"]) == (0, 0.5)
+        assert (actor["num_gpus"], actor["num_cpus"]) == (0, 0)
         assert "label_selector" not in actor
+        assert opts["max_ongoing_requests"] == 50
 
     def test_its_node_selector_alone_narrows_it(self):
         opts = build_mcp_deployment_options(McpConfig(node_selector={"modelship/hostname": "head"}), {})

@@ -120,8 +120,8 @@ def build_deployment_options(config: ModelshipModelConfig, env: dict[str, str] |
 
 # The loader whose library a pipeline's app runs: Silero VAD comes with sherpa-onnx.
 PIPELINE_AUDIO_LOADER = ModelLoader.sherpa_onnx.value
-# Serve's per-replica concurrency cap for an app that serves no model. A pipeline's open session holds one call, and
-# one more while the gateway hands it the client's frames; the MCP app's calls wait on servers.
+# Serve's per-replica concurrency cap for a pipeline's app: an open session holds one call, and one more while the
+# gateway hands it the client's frames.
 PIPELINE_MAX_ONGOING_REQUESTS = 1000
 
 
@@ -130,13 +130,13 @@ def build_pipeline_deployment_options(pipeline: PipelineConfig, env: dict[str, s
     sherpa-onnx, narrowed by its `node_selector`; *env* as for `build_deployment_options`."""
     env_vars = build_cache_env_vars() | _service_env_vars(env)
     label_selector = deployment_label_selector(PIPELINE_AUDIO_LOADER, 0, pipeline.node_selector)
-    return _service_options(0, env_vars, label_selector)
+    return _service_options(env_vars, label_selector, PIPELINE_MAX_ONGOING_REQUESTS)
 
 
 def build_mcp_deployment_options(mcp: McpConfig, env: dict[str, str] | None = None) -> dict:
-    """kwargs for the MCP app's `Deployment.options(**...)`: no GPU and its `num_cpus`, on any variant, `thin`
-    included, narrowed only by its `node_selector`; *env* as for `build_deployment_options`."""
-    return _service_options(mcp.num_cpus, _service_env_vars(env), mcp.node_selector)
+    """kwargs for the MCP app's `Deployment.options(**...)`: no CPU or GPU, so a replica always fits, on any variant,
+    `thin` included, narrowed only by its `node_selector`; *env* as for `build_deployment_options`."""
+    return _service_options(_service_env_vars(env), mcp.node_selector, mcp.max_ongoing_requests)
 
 
 def _service_env_vars(env: dict[str, str] | None) -> dict[str, str]:
@@ -144,8 +144,9 @@ def _service_env_vars(env: dict[str, str] | None) -> dict[str, str]:
     return (deploy_env_vars() if env is None else env) | cluster_env_vars() | state_store_env_var()
 
 
-def _service_options(num_cpus: float, env_vars: dict[str, str], label_selector: dict[str, str]) -> dict:
-    actor_options: dict = {"num_gpus": 0, "num_cpus": num_cpus, "runtime_env": {"env_vars": env_vars}}
+def _service_options(env_vars: dict[str, str], label_selector: dict[str, str], max_ongoing_requests: int) -> dict:
+    """The options of an app that serves no model, which reserves no CPU or GPU."""
+    actor_options: dict = {"num_gpus": 0, "num_cpus": 0, "runtime_env": {"env_vars": env_vars}}
     if label_selector:
         actor_options["label_selector"] = label_selector
-    return {"ray_actor_options": actor_options, "max_ongoing_requests": PIPELINE_MAX_ONGOING_REQUESTS}
+    return {"ray_actor_options": actor_options, "max_ongoing_requests": max_ongoing_requests}

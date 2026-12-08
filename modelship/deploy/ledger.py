@@ -44,11 +44,11 @@ class DeployRequest:
 
 @dataclass(frozen=True)
 class Served:
-    """What a gateway serves, as raw dicts: its models, its pipelines and its `mcp:` block (None without one)."""
+    """What a gateway serves, as raw dicts: its models, its pipelines and its `mcp:` block (empty for the defaults)."""
 
     models: list[dict]
     pipelines: list[dict] = field(default_factory=list)
-    mcp: dict | None = None
+    mcp: dict = field(default_factory=dict)
 
     def apps(self, gateway_name: str) -> dict[str, str]:
         """Model name -> the app it runs on."""
@@ -59,11 +59,6 @@ class Served:
         """Pipeline name -> its app."""
         configs = [parse_pipeline(raw) for raw in self.pipelines]
         return {c.name: c.deployment_name(gateway_name) for c in configs}
-
-    def mcp_app(self, gateway_name: str) -> str | None:
-        """The MCP app's name; None when the gateway has none."""
-        mcp = self.config().mcp_app()
-        return mcp.deployment_name(gateway_name) if mcp is not None else None
 
     def config(self) -> ModelshipConfig:
         return to_config(self.models, self.pipelines, self.mcp)
@@ -84,7 +79,7 @@ def _version(data) -> Version | None:
     pipelines = data.get("pipelines")
     mcp = data.get("mcp")
     served = Served(
-        data["models"], pipelines if isinstance(pipelines, list) else [], mcp if isinstance(mcp, dict) else None
+        data["models"], pipelines if isinstance(pipelines, list) else [], mcp if isinstance(mcp, dict) else {}
     )
     return Version(int(data.get("version", 0)), served)
 
@@ -168,12 +163,12 @@ def merge_pipelines(effective_raw: list[dict], input_raw: list[dict], mode: Depl
     return kept + list(input_raw)
 
 
-def merge_mcp(committed: dict | None, requested: dict | None, mode: DeployMode) -> dict | None:
-    """The `mcp:` block after a request: under additive the request's block replaces the committed one and no block
-    keeps it; under reconcile the request's block, or none, is the gateway's."""
-    if mode == "reconcile" or requested is not None:
+def merge_mcp(committed: dict, requested: dict | None, mode: DeployMode) -> dict:
+    """The `mcp:` block after a request. A block sent replaces the committed one whole, as a model entry replaces its
+    namesake; with none, additive keeps the committed block and reconcile goes back to the defaults."""
+    if requested is not None:
         return requested
-    return committed
+    return {} if mode == "reconcile" else committed
 
 
 def merge_request(committed: Served | None, request: DeployRequest) -> Served:

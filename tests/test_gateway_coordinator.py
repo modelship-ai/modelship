@@ -625,7 +625,7 @@ class TestPipelines:
 
 
 class TestMcp:
-    APP = "gw.mcp-m0123456789"
+    APP = "gw.mcp"
 
     @pytest.mark.asyncio
     async def test_get_routing_carries_the_mcp_app_and_a_change_bumps_the_generation(self, cluster):

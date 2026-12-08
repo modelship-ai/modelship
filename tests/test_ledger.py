@@ -218,10 +218,10 @@ class TestPipelines:
         assert committed == Version(2, Served([_model("a")], [CHAT]))
         assert previous == Version(1, Served([_model("a")], [VOICE]))
 
-    def test_a_version_stored_without_pipelines_or_mcp_has_none(self):
+    def test_a_version_stored_without_pipelines_or_mcp_has_none_and_the_default_block(self):
         store = _MemoryStore()
         store.set("effective/g", {"version": 3, "models": [_model("a")]})
-        assert read_versions(store, "g")[0] == Version(3, Served([_model("a")], [], None))
+        assert read_versions(store, "g")[0] == Version(3, Served([_model("a")], [], {}))
 
     def test_additive_replaces_by_name_and_keeps_the_rest(self):
         changed = {**VOICE, "assistant_config": {"stt": "a", "llm": "a"}}
@@ -237,38 +237,34 @@ class TestPipelines:
         }
 
 
+RACK = {"node_selector": {"rack": "r1"}}
+ONE = {"num_replicas": 1}
+
+
 class TestMcp:
     def test_a_version_keeps_its_block_and_the_previous_one(self):
         store = _MemoryStore()
-        commit_version(store, "g", Served([_model("a")], mcp={"num_cpus": 1}))
+        commit_version(store, "g", Served([_model("a")], mcp=RACK))
         commit_version(store, "g", Served([_model("a")]))
         committed, previous = read_versions(store, "g")
         assert committed == Version(2, Served([_model("a")]))
-        assert previous == Version(1, Served([_model("a")], mcp={"num_cpus": 1}))
+        assert previous == Version(1, Served([_model("a")], mcp=RACK))
 
     @pytest.mark.parametrize(
         ("committed", "requested", "mode", "merged"),
         [
-            # additive: a block replaces the committed one, no block keeps it
-            ({"num_cpus": 1}, {"num_cpus": 2}, "additive", {"num_cpus": 2}),
-            ({"num_cpus": 1}, None, "additive", {"num_cpus": 1}),
-            (None, None, "additive", None),
-            # reconcile: the request's block, or none, is the gateway's
-            ({"num_cpus": 1}, {"num_cpus": 2}, "reconcile", {"num_cpus": 2}),
-            ({"num_cpus": 1}, None, "reconcile", None),
+            # a block sent replaces the committed one whole, in any mode
+            (RACK, ONE, "additive", ONE),
+            (RACK, ONE, "reconcile", ONE),
+            # none sent: additive keeps the committed block, reconcile goes back to the defaults
+            (RACK, None, "additive", RACK),
+            (RACK, None, "reconcile", {}),
         ],
     )
     def test_merge(self, committed, requested, mode, merged):
         assert merge_mcp(committed, requested, mode) == merged
 
     def test_a_request_merges_models_pipelines_and_block_together(self):
-        request = DeployRequest("g", "additive", "blue_green", [_model("b")], {}, [CHAT], {"num_cpus": 2})
-        merged = merge_request(Served([_model("a")], [VOICE], {"num_cpus": 1}), request)
-        assert merged == Served([_model("a"), _model("b")], [VOICE, CHAT], {"num_cpus": 2})
-
-    def test_the_mcp_app_is_named_from_the_block_or_the_generate_models(self):
-        generate = {**_model("a"), "usecase": "generate"}
-        embed = {**_model("e"), "usecase": "embed"}
-        assert Served([embed]).mcp_app("g") is None
-        assert Served([generate]).mcp_app("g") == Served([], mcp={}).mcp_app("g")
-        assert Served([embed], mcp={"num_cpus": 1}).mcp_app("g") != Served([generate]).mcp_app("g")
+        request = DeployRequest("g", "additive", "blue_green", [_model("b")], {}, [CHAT], ONE)
+        merged = merge_request(Served([_model("a")], [VOICE], RACK), request)
+        assert merged == Served([_model("a"), _model("b")], [VOICE, CHAT], ONE)

@@ -23,13 +23,15 @@ from modelship.deploy.ledger import DeployRequest, Served, to_config
 from modelship.deploy.strategy import LiveApp, ServeApp, rescale_app, serve_apps, serve_scaling, submit_app
 from modelship.deploy.worker import DeployLedger, Run, roll_back
 from modelship.infer.infer_config import ModelshipModelConfig
-from modelship.utils.config_schema import McpConfig, parse_pipeline
+from modelship.utils.config_schema import McpConfig, PipelineConfig, mcp_app_name, parse_pipeline
 from modelship.utils.sources import LocalSource
 
 
 def _raw(name: str, **overrides) -> dict:
-    """An embed model: a generate model brings the MCP app, which `TestMcpApp` covers."""
-    return {"name": name, "model": f"org/{name}", "usecase": "embed", "loader": "llama_server", **overrides}
+    return {"name": name, "model": f"org/{name}", "usecase": "generate", "loader": "llama_server", **overrides}
+
+
+MCP_APP = mcp_app_name("gw")
 
 
 def _app_name(raw: dict, gateway: str = "gw") -> str:
@@ -63,14 +65,15 @@ class _Serve:
     per read across submits, the last repeating; a deleted or DELETING app is gone at the next read."""
 
     def __init__(self):
-        self.apps: dict[str, ApplicationStatusOverview] = {"gw": RUNNING}
+        # the gateway's own app, and its MCP app running the defaults, which `TestMcp` changes
+        self.apps: dict[str, ApplicationStatusOverview] = {"gw": RUNNING, MCP_APP: RUNNING}
         self.scripts: dict[str, list[ApplicationStatusOverview]] = {}
         self.running: dict[str, list[ApplicationStatusOverview]] = {}
         self.deleted: set[str] = set()
         self.unreadable = 0
         self.events: list[tuple[str, str]] = []
         self.logging_configs: list = []
-        self.configs: dict[str, ModelshipModelConfig] = {}
+        self.configs: dict[str, ModelshipModelConfig | PipelineConfig | McpConfig] = {MCP_APP: McpConfig()}
 
     def status(self):
         if self.unreadable:
@@ -91,7 +94,7 @@ class _Serve:
         self.events.append(("delete", name))
         self.deleted.add(name)
 
-    def submit(self, config, gateway_name, serve_logging_config, env) -> None:
+    def submit(self, config, gateway_name, serve_logging_config, env=None) -> None:
         name = config.deployment_name(gateway_name)
         self.events.append(("submit", name))
         self.logging_configs.append(serve_logging_config)
@@ -101,12 +104,14 @@ class _Serve:
 
     def read(self) -> dict[str, ServeApp]:
         def scaling(config):
-            return serve_scaling(config) if isinstance(config, ModelshipModelConfig) else config.scaling()
+            return serve_scaling(config) if isinstance(config, ModelshipModelConfig | McpConfig) else config.scaling()
 
-        return {
-            name: ServeApp(app.status, scaling(self.configs[name]) if name in self.configs else None)
-            for name, app in self.status().applications.items()
-        }
+        def app(name, status):
+            config = self.configs.get(name)
+            mcp = config if isinstance(config, McpConfig) else None
+            return ServeApp(status, scaling(config) if config is not None else None, mcp)
+
+        return {name: app(name, overview.status) for name, overview in self.status().applications.items()}
 
     def live(self, app_name: str) -> LiveApp | None:
         if app_name not in self.apps or app_name not in self.configs:
@@ -129,7 +134,7 @@ class _Ledger:
         self.commit_error: Exception | None = None
         self.committed: list[dict] | None = None
         self.committed_pipelines: list[dict] = []
-        self.committed_mcp: dict | None = None
+        self.committed_mcp: dict = {}
         self.crashing: dict[str, str] = {}
         self.fatal: dict[str, str] = {}
         self.routing = 0
@@ -239,7 +244,7 @@ def _run(
     request = DeployRequest("gw", mode, strategy, models, {}, pipelines=pipelines, mcp=mcp, id="r1")
     cluster.ledger.committed = committed
     cluster.ledger.committed_pipelines = list(committed_pipelines)
-    cluster.ledger.committed_mcp = committed_mcp
+    cluster.ledger.committed_mcp = committed_mcp or {}
     cluster.ledger.request = request
     return Run(request, cluster.ledger, cluster.replicas, 60.0).execute()
 
@@ -262,7 +267,7 @@ class TestSucceeds:
             "state": "succeeded",
             "reason": "",
             "models": {"a": "up"},
-            "diff": ["5. add a", "8. switch the gateway and commit"],
+            "diff": ["4. add a", "7. switch the gateway and commit"],
             "version": 1,
             "actions": {"add": 1},
         }
@@ -300,7 +305,7 @@ class TestSucceeds:
         _existing(cluster, C)
         outcome = _run(cluster, [C2], committed=[C])
         assert outcome["models"] == {"c": "rescaled"}
-        assert outcome["diff"] == ["6. rescale c: num_replicas: 1 -> 2", "8. switch the gateway and commit"]
+        assert outcome["diff"] == ["5. rescale c: num_replicas: 1 -> 2", "7. switch the gateway and commit"]
         assert cluster.serve.events == [("rescale", _app_name(C)), ("switch", "1"), ("commit", "1")]
         assert cluster.ledger.commits == [[C2]]
         assert cluster.serve.configs[_app_name(C)].num_replicas == 2
@@ -622,6 +627,25 @@ class TestServeApps:
             "gw": ServeApp(ApplicationStatus.RUNNING, None),
         }
 
+    def test_an_mcp_app_also_carries_the_block_it_runs(self, monkeypatch):
+        details = {
+            "applications": {
+                MCP_APP: {
+                    "status": ApplicationStatus.RUNNING,
+                    "deployments": {MCP_APP: {"deployment_config": {"num_replicas": 1, "autoscaling_config": None}}},
+                }
+            }
+        }
+        from ray.serve.context import _get_global_client
+
+        client = SimpleNamespace(get_serve_details=lambda: details)
+        monkeypatch.setattr(
+            "ray.serve.context._get_global_client", create_autospec(_get_global_client, return_value=client)
+        )
+        running = McpConfig(num_replicas=1, node_selector={"rack": "r1"})
+        monkeypatch.setattr(strategy, "live_app", lambda name: LiveApp(running, {}, "v1") if name == MCP_APP else None)
+        assert serve_apps() == {MCP_APP: ServeApp(ApplicationStatus.RUNNING, {"num_replicas": 1}, running)}
+
     def test_a_configs_replica_fields_as_serve_holds_them(self):
         autoscaled = {**C, "autoscaling_config": {"min_replicas": 1, "max_replicas": 2}}
         assert serve_scaling(ModelshipModelConfig.model_validate(C2)) == {"num_replicas": 2}
@@ -654,6 +678,15 @@ class TestSubmitApp:
     def test_run_many_still_takes_wait_for_applications_running(self):
         # @DeveloperAPI: the only public way to deploy without blocking on RUNNING.
         assert "wait_for_applications_running" in inspect.signature(serve.run_many).parameters
+
+    def test_the_mcp_app_takes_its_replica_fields_and_concurrency_from_its_block(self, monkeypatch):
+        targets = []
+        monkeypatch.setattr(strategy.serve, "run_many", lambda submitted, **kwargs: targets.extend(submitted))
+        strategy.submit_service_app(McpConfig(max_ongoing_requests=50), "gw", LoggingConfig(), {})
+        config = targets[0].target._bound_deployment._deployment_config
+        assert (config.autoscaling_config.min_replicas, config.autoscaling_config.max_replicas) == (0, 1)
+        assert config.max_ongoing_requests == 50
+        assert targets[0].name == MCP_APP
 
     def test_leaves_the_version_to_serve(self, monkeypatch):
         targets = []
@@ -756,61 +789,67 @@ class TestPipelines:
         assert cluster.ledger.committed_pipelines == []
 
 
-GEN = {**_raw("gen"), "usecase": "generate"}
-MCP_APP = McpConfig().deployment_name("gw")
-BLOCK_APP = McpConfig(num_cpus=1).deployment_name("gw")
+RACK = {"node_selector": {"rack": "r1"}}
+
+
+def _without_mcp(cluster) -> None:
+    del cluster.serve.apps[MCP_APP], cluster.serve.configs[MCP_APP]
 
 
 class TestMcp:
-    def test_the_app_comes_up_before_the_models(self, cluster):
-        outcome = _run(cluster, [GEN])
+    def test_a_gateways_first_deploy_adds_it_after_the_models(self, cluster):
+        _without_mcp(cluster)
+        outcome = _run(cluster, [A])
         assert outcome["state"] == "succeeded"
-        assert cluster.serve.events == [
-            ("submit", MCP_APP),
-            ("submit", _app_name(GEN)),
-            ("switch", "1"),
-            ("commit", "1"),
-        ]
-        assert outcome["models"] == {"mcp app": "up", "gen": "up"}
+        assert cluster.serve.events == [("submit", _app_name(A)), ("submit", MCP_APP), ("switch", "1"), ("commit", "1")]
+        assert outcome["models"] == {"a": "up", "mcp app": "up"}
 
-    def test_an_app_that_fails_rolls_the_request_back_before_any_model(self, cluster):
+    def test_an_app_that_fails_rolls_the_request_back(self, cluster):
+        _without_mcp(cluster)
         cluster.serve.scripts["mcp"] = [FAILED]
-        outcome = _run(cluster, [GEN])
+        outcome = _run(cluster, [A])
         assert outcome["state"] == "failed"
         assert outcome["reason"].startswith("the mcp app: 3 failed attempts")
-        assert ("submit", _app_name(GEN)) not in cluster.serve.events
-        assert MCP_APP not in cluster.serve.apps
+        assert outcome["models"]["a"] == "rolled back"
         assert cluster.ledger.commits == []
 
-    @pytest.mark.parametrize("strategy", ["blue_green", "stop_start"])
-    def test_a_replaced_app_is_deleted_after_the_commit(self, cluster, strategy):
-        _existing(cluster, GEN)
-        cluster.serve.apps[MCP_APP] = RUNNING
-        cluster.serve.configs[MCP_APP] = McpConfig()
-        outcome = _run(cluster, [], committed=[GEN], mcp={"num_cpus": 1}, strategy=strategy)
+    def test_a_block_change_updates_it_in_place(self, cluster):
+        _existing(cluster, A)
+        outcome = _run(cluster, [], committed=[A], mcp=RACK)
         assert outcome["state"] == "succeeded"
-        assert cluster.serve.events == [
-            ("submit", BLOCK_APP),
-            ("switch", "1"),
-            ("commit", "1"),
-            ("delete", MCP_APP),
-        ]
-        assert cluster.ledger.committed_mcp == {"num_cpus": 1}
+        assert cluster.serve.events == [("submit", MCP_APP), ("switch", "1"), ("commit", "1")]
+        assert outcome["models"] == {"mcp app": "up"}
+        assert cluster.serve.configs[MCP_APP] == McpConfig(**RACK)
+        assert cluster.ledger.committed_mcp == RACK
 
-    def test_the_last_generate_models_removal_deletes_it(self, cluster):
-        _existing(cluster, A, GEN)
-        cluster.serve.apps[MCP_APP] = RUNNING
-        cluster.serve.configs[MCP_APP] = McpConfig()
-        outcome = _run(cluster, [A], committed=[A, GEN], mode="reconcile")
+    def test_a_rollback_puts_the_committed_block_back(self, cluster):
+        _existing(cluster, A)
+        cluster.serve.scripts["voice"] = [FAILED]
+        outcome = _run(cluster, [], committed=[A], pipelines=[VOICE], mcp=RACK)
+        assert outcome["state"] == "failed"
+        assert outcome["models"]["mcp app"] == "rolled back"
+        assert cluster.serve.events.count(("submit", MCP_APP)) == 2
+        assert cluster.serve.configs[MCP_APP] == McpConfig()
+
+    def test_a_replica_change_rescales_it(self, cluster):
+        _existing(cluster, A)
+        outcome = _run(cluster, [], committed=[A], mcp={"num_replicas": 2})
         assert outcome["state"] == "succeeded"
-        assert ("delete", MCP_APP) in cluster.serve.events
-        assert outcome["models"]["mcp app"] == "removed"
+        assert cluster.serve.events == [("rescale", MCP_APP), ("switch", "1"), ("commit", "1")]
+        assert cluster.serve.configs[MCP_APP].num_replicas == 2
+
+    def test_a_reconcile_to_nothing_keeps_it(self, cluster):
+        _existing(cluster, A)
+        outcome = _run(cluster, [], committed=[A], mode="reconcile")
+        assert outcome["state"] == "succeeded"
+        assert ("delete", MCP_APP) not in cluster.serve.events
+        assert MCP_APP in cluster.serve.apps
 
     def test_the_outcome_counts_models_only(self, cluster):
         _existing(cluster, A)
         cluster.serve.apps[_pipeline_app(VOICE)] = RUNNING
         cluster.serve.configs[_pipeline_app(VOICE)] = parse_pipeline(VOICE)
-        outcome = _run(cluster, [GEN], committed=[A], mode="reconcile", committed_pipelines=[VOICE])
+        outcome = _run(cluster, [B], committed=[A], mode="reconcile", committed_pipelines=[VOICE], mcp=RACK)
         assert outcome["state"] == "succeeded"
         assert outcome["models"]["mcp app"] == "up"
         assert outcome["models"]["pipeline voice"] == "removed"

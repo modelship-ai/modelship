@@ -47,7 +47,7 @@ from modelship.metrics import (
 )
 from modelship.state import get_state_store, state_store_env_var
 from modelship.utils import head_node_options, random_uuid
-from modelship.utils.config_schema import parse_deployment_name, parse_gateway_app_name
+from modelship.utils.config_schema import mcp_app_name, parse_deployment_name, parse_gateway_app_name
 from modelship.utils.runtime_env import DEPLOY_COORDINATOR_ENV_VARS, build_env_vars, cluster_env_vars
 
 if TYPE_CHECKING:
@@ -123,16 +123,15 @@ def _routing(seq: int, served: Served | None, gateway_name: str) -> _Routing:
 
 def _routing_version(routing: _Routing, gateway_name: str) -> dict:
     """What the gateway coordinator routes *routing* by: its seq, model -> app table, pipelines (each its raw
-    config and app) and MCP app ({"app"}, None without one)."""
+    config and app) and MCP app ({"app"}), which every gateway has."""
     served = routing.served or Served([])
     apps = served.pipeline_apps(gateway_name)
     pipelines = {raw["name"]: {"config": raw, "app": apps[raw["name"]]} for raw in served.pipelines}
-    mcp = served.mcp_app(gateway_name)
     return {
         "seq": routing.seq,
         "apps": routing.apps,
         "pipelines": pipelines,
-        "mcp": {"app": mcp} if mcp is not None else None,
+        "mcp": {"app": mcp_app_name(gateway_name)},
     }
 
 

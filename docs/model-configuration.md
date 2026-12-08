@@ -167,20 +167,19 @@ The actions run in a fixed order, so that what frees room runs before what needs
 1. Deployments left behind by an earlier failed deploy are deleted.
 2. Rescales that raise no replica limit. Under `blue_green`, a replaced model whose replica count drops has its old deployment scaled down here.
 3. `stop_start` only: the old deployments of replaced and removed models are deleted.
-4. The [MCP app](#the-mcp-app-experimental) comes up or rescales, before any model.
-5. New deployments come up (`add`, `replace`, `redeploy`).
-6. Rescales that raise a replica limit.
-7. [Pipelines](#pipelines-experimental): their deployments come up or rescale, after every model.
-8. The gateway switches to the new models and pipelines, and the version is committed.
-9. `blue_green` only: the old deployments of replaced and removed models and pipelines are deleted. A replaced MCP app's old deployment is deleted here under either strategy.
+4. New deployments come up (`add`, `replace`, `redeploy`).
+5. Rescales that raise a replica limit.
+6. The [MCP app](#the-mcp-app-experimental) and the [pipelines](#pipelines-experimental): their deployments come up, update or rescale, after every model.
+7. The gateway switches to the new models and pipelines, and the version is committed.
+8. `blue_green` only: the old deployments of replaced and removed models and pipelines are deleted.
 
 The head's log lists the request's actions by step, and `--wait` prints them with the outcome:
 
 ```
 Deploy 3f2a9c1d04be's diff:
   2. rescale whisper: num_replicas: 2 -> 1
-  5. replace qwen: llama_server_config.n_ctx: 4096 -> 8192
-  8. switch the gateway and commit
+  4. replace qwen: llama_server_config.n_ctx: 4096 -> 8192
+  7. switch the gateway and commit
   keep: kokoro
   kokoro: unchanged
   qwen: up
@@ -332,30 +331,32 @@ A pipeline deploys with the models, through the same request:
 
 > **Experimental.** The MCP app deploys, but nothing calls it yet: `/v1/responses` still runs its MCP clients in the gateway. A later release moves them into it.
 
-A gateway has one MCP app, a deployment named `<gateway>.mcp-m<fingerprint>`, while its committed version has an `mcp:` block or serves a `generate` model. The block sets the app's deployment; every key is optional, so `mcp: {}` asks for the app with its defaults, for a gateway that serves its `generate` models later, say from nodes that join after a `thin` head:
+Every gateway has one MCP app, a deployment named `<gateway>.mcp`. The deploy path brings it up with the gateway's first deploy and never removes it. It reserves no CPU or GPU, and by default it autoscales between 0 and 1 replicas, so it holds no replica until its first call: Serve starts one then, and stops it after Serve's idle delay. The `mcp:` block sets its deployment; every key is optional:
 
 ```yaml
 mcp:
-  num_cpus: 0.5          # CPUs each replica reserves; default 0
-  num_replicas: 2        # default 1; no autoscaling
+  autoscaling_config:    # default: min_replicas 0, max_replicas 1
+    min_replicas: 1
+    max_replicas: 2
+  max_ongoing_requests: 500
   node_selector:         # Ray labels a node needs to run it; default any node
     modelship/hostname: "head"
 ```
 
 | Field | Default | Description |
 |---|---|---|
-| `num_cpus` | `0` | CPUs each replica reserves |
-| `num_replicas` | `1` | Replicas of the app. A change rescales it in place |
+| `num_replicas` | — | A fixed number of replicas, in place of autoscaling. Set it or `autoscaling_config`, not both |
+| `autoscaling_config` | `{min_replicas: 0, max_replicas: 1}` | Serve's autoscaling, as a model's `autoscaling_config`. The default sets no `initial_replicas`, so a deploy starts no replica |
+| `max_ongoing_requests` | `1000` | Calls one replica runs at once |
 | `node_selector` | — | Ray labels a node must carry to run it, as a model's `node_selector`. Unset, it runs on any node, a `thin` one included |
 
 How a deploy treats it:
 
-- `mship deploy` with an `mcp:` block replaces the committed one; without one it keeps it. `deploy --reconcile` and `mship start` replace it with the request's block, or none.
-- With no block, the gateway's first `generate` model brings the app with the defaults, and the removal of its last one takes it away.
-- A change to `num_replicas` rescales the app in place; any other change replaces it. The new app comes up before the old one goes, under `stop_start` too, and the old one is deleted once the version is committed.
-- The app comes up before the request's models, so a block whose app can't start fails the request before any model loads. A switch doesn't wait for the app's replicas.
+- A request with an `mcp:` block replaces the committed block whole, in any mode: keys it leaves out go back to their defaults. Without one, `mship deploy` and a bare deploy keep the committed block, and `deploy --reconcile` and `mship start` reset it to the defaults. So `mship deploy --mcp.node-selector '{modelship/hostname: head}'` sets the node selector and resets any replica settings sent before.
+- A change to `num_replicas` or `autoscaling_config` rescales the app in place, as a model's. Any other change re-submits it under the same name, which restarts its running replicas.
+- The app comes up, updates or rescales in step 6, with the pipelines, after the models. A switch doesn't wait for its replicas. A request that fails or is cancelled puts the committed block back.
 
-From the command line, `--mcp MAP` sets the whole block and `--mcp.<key>` flags set its keys, anywhere on the line, on `mship start` and `mship deploy` alike; they and `--config` are mutually exclusive:
+From the command line, `--mcp MAP` sets the whole block and `--mcp.<key>` flags set its keys, anywhere on the line, on `mship start` and `mship deploy` alike; they and `--config` are mutually exclusive. The flags describe the whole block, which replaces the committed one:
 
 ```bash
 mship deploy --mcp.num-replicas 2 --mcp.node-selector '{modelship/hostname: head}'
@@ -364,8 +365,9 @@ mship deploy --mcp.num-replicas 2 --mcp.node-selector '{modelship/hostname: head
 | Flag | Sets |
 |---|---|
 | `--mcp MAP` | the whole block, as a YAML mapping (`--mcp '{}'` for the defaults) |
-| `--mcp.num-cpus N` | `num_cpus` |
 | `--mcp.num-replicas N` | `num_replicas` |
+| `--mcp.autoscaling-config MAP` | `autoscaling_config`; `--mcp.autoscaling-config.<key>` sets one of its keys |
+| `--mcp.max-ongoing-requests N` | `max_ongoing_requests` |
 | `--mcp.node-selector MAP` | `node_selector` |
 
 ## Trusted Identity Header

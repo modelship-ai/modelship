@@ -16,7 +16,14 @@ from modelship.infer.mcp_deployment import McpDeployment
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.infer.pipeline_deployment import PipelineDeployment
 from modelship.logging import get_logger
-from modelship.utils.config_schema import AutoscalingConfig, McpConfig, PipelineConfig, parse_gateway_app_name
+from modelship.utils.config_schema import (
+    AppKind,
+    AutoscalingConfig,
+    McpConfig,
+    PipelineConfig,
+    app_kind,
+    parse_gateway_app_name,
+)
 
 logger = get_logger("startup")
 
@@ -27,6 +34,8 @@ class ServeApp(NamedTuple):
     status: ApplicationStatus
     # the replica-count fields its deployment is set to, shaped as `serve_scaling`; None without a deployment
     scaling: dict | None
+    # the block an MCP app runs, which its name doesn't tell; None for any other app
+    mcp: McpConfig | None = None
 
 
 class LiveApp(NamedTuple):
@@ -46,7 +55,7 @@ def gateway_apps(apps, gateway_name: str) -> dict[str, str]:
     }
 
 
-def serve_scaling(config: ModelshipModelConfig) -> dict:
+def serve_scaling(config: ModelshipModelConfig | McpConfig) -> dict:
     """The replica-count fields Serve holds for *config*: `num_replicas` alone, or the autoscaling fields
     with Serve's defaults filled in."""
     if config.autoscaling_config is None:
@@ -56,7 +65,7 @@ def serve_scaling(config: ModelshipModelConfig) -> dict:
 
 
 def serve_apps() -> dict[str, ServeApp]:
-    """Every Serve app's status and the replica-count fields its deployment is set to."""
+    """Every Serve app's status and the replica-count fields its deployment is set to, and an MCP app's block."""
     from ray.serve.context import _get_global_client
 
     client = _get_global_client()
@@ -64,8 +73,16 @@ def serve_apps() -> dict[str, ServeApp]:
     apps = {}
     for name, app in client.get_serve_details().get("applications", {}).items():
         deployment = app["deployments"].get(name)
-        apps[name] = ServeApp(ApplicationStatus(app["status"]), set_scaling(deployment) if deployment else None)
+        status = ApplicationStatus(app["status"])
+        apps[name] = ServeApp(status, set_scaling(deployment) if deployment else None, _live_mcp(name))
     return apps
+
+
+def _live_mcp(app_name: str) -> McpConfig | None:
+    if app_kind(app_name) is not AppKind.mcp:
+        return None
+    live = live_app(app_name)
+    return live.config if live is not None and isinstance(live.config, McpConfig) else None
 
 
 def set_scaling(deployment: dict) -> dict:
@@ -139,18 +156,12 @@ def _run(
     serve_logging_config: LoggingConfig,
     version: str | None = None,
 ) -> None:
-    # Mutually exclusive, enforced at config validation — pass Serve exactly one.
-    if config.autoscaling_config is not None:
-        scaling_opts: dict = {"autoscaling_config": config.autoscaling_config.to_serve_dict()}
-    else:
-        scaling_opts = {"num_replicas": config.num_replicas}
-
     deployment = ModelDeployment.options(
         name=deployment_name,
         max_constructor_retry_count=1,
         logging_config=serve_logging_config,
         request_router_config=ModelDeployment.func_or_class.routing(config).config(),
-        **scaling_opts,
+        **_scaling_options(config),
         **deploy_opts,
     )
     if version is not None:
@@ -160,6 +171,13 @@ def _run(
         [serve.RunTarget(target=deployment.bind(config), name=deployment_name, route_prefix=None)],
         wait_for_applications_running=False,
     )
+
+
+def _scaling_options(config: ModelshipModelConfig | McpConfig) -> dict:
+    """The one replica setting Serve takes for *config*; config validation keeps them exclusive."""
+    if config.autoscaling_config is not None:
+        return {"autoscaling_config": config.autoscaling_config.to_serve_dict()}
+    return {"num_replicas": config.num_replicas}
 
 
 def _describe(config: PipelineConfig | McpConfig) -> str:
@@ -185,7 +203,7 @@ def _run_service(
             name=app_name,
             max_constructor_retry_count=1,
             logging_config=serve_logging_config,
-            num_replicas=config.num_replicas,
+            **_scaling_options(config),
             **deploy_opts,
         )
     else:

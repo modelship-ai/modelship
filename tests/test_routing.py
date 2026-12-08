@@ -130,7 +130,7 @@ class TestPipelines:
 
 
 class TestMcp:
-    APP = "gw.mcp-m0123456789"
+    APP = "gw.mcp"
 
     def test_the_app_is_ready_once_it_can_serve(self):
         starting = compute_routing(

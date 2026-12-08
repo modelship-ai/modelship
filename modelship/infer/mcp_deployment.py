@@ -1,5 +1,6 @@
-"""The MCP app: one Serve deployment per gateway, which runs the gateway's MCP clients. Experimental: the deploy path
-runs it whenever the gateway has an `mcp:` block or serves a `generate` model, and the gateway doesn't call it yet.
+"""The MCP app: one Serve deployment per gateway, `<gateway>.mcp`, which runs the gateway's MCP clients. Every gateway
+has it; it autoscales from zero by default, so it holds no replica until an MCP call comes. Experimental: the gateway
+doesn't call it yet.
 
 Its replicas report to the deploy coordinator as a model's do (`replica_reports.py`), so one that keeps dying while
 loading is stopped.

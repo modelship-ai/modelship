@@ -9,13 +9,13 @@ from ray.serve.schema import ApplicationStatus
 from modelship.deploy.ledger import DeployRequest, Served, merge_request, to_config
 from modelship.deploy.strategy import ServeApp, gateway_apps, serve_scaling
 from modelship.infer.infer_config import ModelshipModelConfig
-from modelship.utils.config_schema import AppKind, McpConfig, PipelineConfig
+from modelship.utils.config_schema import AppKind, McpConfig, PipelineConfig, mcp_app_name
 
 # Serve has stopped starting replicas for these; submitting again replaces the app.
 _NOT_LIVE = (ApplicationStatus.DEPLOY_FAILED, ApplicationStatus.DELETING)
 
-# the order a request's actions run in; the MCP app comes up before the models, so a bad `mcp:` block fails fast
-_LEFTOVERS, _SCALE_DOWN, _STOP, _MCP, _DEPLOY, _SCALE_UP, _PIPELINES, _COMMIT, _RETIRE = range(1, 10)
+# the order a request's actions run in; _SERVICES is the apps that serve no model: the MCP app, then the pipelines
+_LEFTOVERS, _SCALE_DOWN, _STOP, _DEPLOY, _SCALE_UP, _SERVICES, _COMMIT, _RETIRE = range(1, 9)
 
 # the config of an app that serves no model: a pipeline's, or the MCP app's
 ServiceConfig = PipelineConfig | McpConfig
@@ -34,11 +34,17 @@ class Rescale(NamedTuple):
 class AppSteps:
     """A request's decisions on one kind of app that serves no model."""
 
-    # add | replace | rescale | redeploy | remove | keep, by name
+    # add | replace | update | rescale | redeploy | remove | keep, by name
     actions: dict[str, str] = field(default_factory=dict)
     # submitted in the kind's step
     deploys: list[ServiceConfig] = field(default_factory=list)
+    # re-submitted under their name with other settings, restarting their replicas: the MCP app's; a rollback
+    # re-submits these too, which puts the committed settings back
+    updates: list[ServiceConfig] = field(default_factory=list)
     rescales: list[Rescale] = field(default_factory=list)
+
+    def submits(self) -> list[ServiceConfig]:
+        return [*self.deploys, *self.updates]
 
 
 @dataclass
@@ -53,14 +59,12 @@ class Diff:
     deploys: list[ModelshipModelConfig] = field(default_factory=list)
     # rescales that raise a replica limit
     scale_ups: list[Rescale] = field(default_factory=list)
-    # the apps of the replaced and the removed models and pipelines, and of a removed MCP app
+    # the apps of the replaced and the removed models and pipelines
     retired: list[str] = field(default_factory=list)
-    # a replaced MCP app, deleted after the commit whatever the strategy: the models keep an MCP app throughout
-    retired_after_commit: list[str] = field(default_factory=list)
-    # the pipelines' apps, after the models' steps
-    pipeline_steps: AppSteps = field(default_factory=AppSteps)
-    # the MCP app, before the models' steps
+    # the MCP app, which every gateway has, after the models' steps
     mcp_steps: AppSteps = field(default_factory=AppSteps)
+    # the pipelines' apps, after the MCP app
+    pipeline_steps: AppSteps = field(default_factory=AppSteps)
     # what the gateway serves after the request; None without a version
     served: Served | None = None
     # whether the request writes *served* as the gateway's next version
@@ -70,21 +74,19 @@ class Diff:
 
     def touched_apps(self) -> frozenset[str]:
         """The apps this diff's steps delete, submit or rescale; the deploy coordinator leaves them to the request."""
-        submitted = [*self.deploys, *self.pipeline_steps.deploys, *self.mcp_steps.deploys]
-        rescaled = [*self.scale_downs, *self.scale_ups, *self.pipeline_steps.rescales, *self.mcp_steps.rescales]
+        submitted = [*self.deploys, *self.mcp_steps.submits(), *self.pipeline_steps.submits()]
         return frozenset(
             [
                 *self.leftovers,
                 *self.retired,
-                *self.retired_after_commit,
                 *(config.deployment_name(self.gateway) for config in submitted),
-                *(rescale.app for rescale in rescaled),
+                *(rescale.app for rescale in self.rescales()),
             ]
         )
 
     def rescales(self) -> list[Rescale]:
         """Every rescale, of every kind."""
-        return [*self.scale_downs, *self.scale_ups, *self.pipeline_steps.rescales, *self.mcp_steps.rescales]
+        return [*self.scale_downs, *self.scale_ups, *self.mcp_steps.rescales, *self.pipeline_steps.rescales]
 
     def lines(self) -> list[str]:
         """The diff as text, in the order it runs."""
@@ -98,11 +100,9 @@ def build_diff(request: DeployRequest, committed: Served | None, apps: dict[str,
     committed_config = (committed or Served([])).config()
     current = {c.name: c for c in committed_config.models}
     current_pipelines = {p.name: p for p in committed_config.pipelines}
-    current_mcp = committed_config.mcp_app()
     named = {c.deployment_name(gateway) for c in current.values()}
     named |= {p.deployment_name(gateway) for p in current_pipelines.values()}
-    if current_mcp is not None:
-        named.add(current_mcp.deployment_name(gateway))
+    named.add(mcp_app_name(gateway))
     diff = Diff(gateway, served=committed)
     diff.leftovers = sorted(name for name in gateway_apps(apps, gateway) if name not in named)
     if diff.leftovers:
@@ -110,25 +110,23 @@ def build_diff(request: DeployRequest, committed: Served | None, apps: dict[str,
 
     wanted = list(current.values())
     wanted_pipelines = list(current_pipelines.values())
-    wanted_mcp = current_mcp
+    wanted_mcp = committed_config.mcp
     if request.mode != "bare" and request.models is not None:
         wanted = list(to_config(request.models).models)
         wanted_pipelines = list(to_config([], request.pipelines or []).pipelines)
         proposed = merge_request(committed, request)
         # a pipeline may not take a model's name, across the merged sets too
         proposed_config = proposed.config()
-        wanted_mcp = proposed_config.mcp_app()
+        wanted_mcp = proposed_config.mcp
         diff.commits = committed is None or _changes(committed, proposed, gateway)
         if diff.commits:
             diff.served = proposed
             diff.steps.append((_COMMIT, "switch the gateway and commit"))
     for config in wanted:
         _decide(diff, request, config, current.get(config.name), apps)
+    _decide_mcp(diff, wanted_mcp, apps)
     for pipeline in wanted_pipelines:
-        before = current_pipelines.get(pipeline.name)
-        _decide_app(diff, diff.pipeline_steps, AppKind.pipeline, _PIPELINES, pipeline, before, apps)
-    if wanted_mcp is not None:
-        _decide_app(diff, diff.mcp_steps, AppKind.mcp, _MCP, wanted_mcp, current_mcp, apps)
+        _decide_pipeline(diff, pipeline, current_pipelines.get(pipeline.name), apps)
 
     retire_step = _STOP if request.strategy == "stop_start" else _RETIRE
     names = {c.name for c in wanted}
@@ -156,11 +154,6 @@ def build_diff(request: DeployRequest, committed: Served | None, apps: dict[str,
     kept = sorted(name for name, action in diff.pipeline_steps.actions.items() if action == "keep")
     if kept:
         diff.steps.append((0, f"keep pipelines: {', '.join(kept)}"))
-
-    if wanted_mcp is None and current_mcp is not None:
-        diff.mcp_steps.actions[current_mcp.name] = "remove"
-        diff.retired.append(current_mcp.deployment_name(gateway))
-        diff.steps.append((retire_step, f"remove {AppKind.mcp.label(current_mcp.name)}"))
     diff.retired.sort()
     return diff
 
@@ -175,45 +168,60 @@ def _changes(committed: Served, proposed: Served, gateway: str) -> bool:
     )
 
 
-def _decide_app(
-    diff: Diff,
-    steps: AppSteps,
-    kind: AppKind,
-    step: int,
-    config: ServiceConfig,
-    before: ServiceConfig | None,
-    apps: dict[str, ServeApp],
+def _decide_pipeline(
+    diff: Diff, config: PipelineConfig, before: PipelineConfig | None, apps: dict[str, ServeApp]
 ) -> None:
-    """Adds the action on *config*'s app, which serves no model, to *steps*; *before* is the committed config of
-    its name. A replaced MCP app is retired after the commit, whatever the strategy."""
-    name = config.name
-    label = kind.label(name)
-    app = config.deployment_name(diff.gateway)
+    """Adds the action on *config*'s app to the diff; *before* is the committed pipeline of its name."""
+    steps, label, app = diff.pipeline_steps, AppKind.pipeline.label(config.name), config.deployment_name(diff.gateway)
     if before is None:
-        steps.actions[name] = "add"
+        steps.actions[config.name] = "add"
         steps.deploys.append(config)
-        diff.steps.append((step, f"add {label}"))
+        diff.steps.append((_SERVICES, f"add {label}"))
         return
     old_app = before.deployment_name(diff.gateway)
     if old_app != app:
-        (diff.retired_after_commit if kind is AppKind.mcp else diff.retired).append(old_app)
-        steps.actions[name] = "replace"
+        diff.retired.append(old_app)
+        steps.actions[config.name] = "replace"
         steps.deploys.append(config)
-        diff.steps.append((step, f"replace {label}: {', '.join(_config_changes(before, config))}"))
-        if kind is AppKind.mcp:
-            diff.steps.append((_RETIRE, f"retire replaced {label}"))
+        diff.steps.append((_SERVICES, f"replace {label}: {', '.join(_config_changes(before, config))}"))
         return
-    held = apps.get(app)
-    want = config.scaling()
+    _decide_held(diff, steps, AppKind.pipeline, config, apps.get(app), config.scaling())
+
+
+def _decide_mcp(diff: Diff, config: McpConfig, apps: dict[str, ServeApp]) -> None:
+    """Adds the action on the gateway's MCP app to the diff. Its name never changes, so it is compared with the
+    config Serve runs: other settings update it in place, other replica fields rescale it."""
+    steps, label = diff.mcp_steps, AppKind.mcp.label(config.name)
+    held = apps.get(config.deployment_name(diff.gateway))
+    if held is None:
+        steps.actions[config.name] = "add"
+        steps.deploys.append(config)
+        diff.steps.append((_SERVICES, f"add {label}"))
+        return
+    if held.status not in _NOT_LIVE and (held.mcp is None or held.mcp.settings() != config.settings()):
+        steps.actions[config.name] = "update"
+        steps.updates.append(config)
+        changes = ", ".join(_config_changes(held.mcp, config)) if held.mcp is not None else "settings unknown"
+        diff.steps.append((_SERVICES, f"update {label}: {changes}"))
+        return
+    _decide_held(diff, steps, AppKind.mcp, config, held, serve_scaling(config))
+
+
+def _decide_held(
+    diff: Diff, steps: AppSteps, kind: AppKind, config: ServiceConfig, held: ServeApp | None, want: dict
+) -> None:
+    """The action on an app that serves no model and that Serve may hold under its committed name: redeployed when
+    Serve doesn't run it, rescaled when its replica fields aren't *want*, else kept."""
+    name, label, app = config.name, kind.label(config.name), config.deployment_name(diff.gateway)
     if held is None or held.status in _NOT_LIVE:
         steps.actions[name] = "redeploy"
         steps.deploys.append(config)
         why = "missing from Serve" if held is None else f"{held.status.value} in Serve"
-        diff.steps.append((step, f"redeploy {label} ({why})"))
+        diff.steps.append((_SERVICES, f"redeploy {label} ({why})"))
     elif held.scaling != want:
         steps.actions[name] = "rescale"
-        steps.rescales.append(Rescale(name, app, want, kind))
-        diff.steps.append((step, f"rescale {label}: {_scaling_changes(held.scaling, want)}"))
+        steps.rescales.append(Rescale(name, app, config.scaling(), kind))
+        diff.steps.append((_SERVICES, f"rescale {label}: {_scaling_changes(held.scaling, want)}"))
     else:
         steps.actions[name] = "keep"
 
@@ -274,10 +282,9 @@ def _pipelines(pipelines: list[dict]) -> dict[str, dict]:
     return {c.name: c.model_dump(mode="json") for c in configs}
 
 
-def _mcp(block: dict | None) -> dict | None:
-    """The validated `mcp:` block; None without one."""
-    config = to_config([], [], block).mcp
-    return config.model_dump(mode="json") if config is not None else None
+def _mcp(block: dict) -> dict:
+    """The validated `mcp:` block, so a block that spells out a default equals one that leaves it out."""
+    return to_config([], [], block).mcp.model_dump(mode="json")
 
 
 def _limits(scaling: dict) -> tuple[int, int]:
