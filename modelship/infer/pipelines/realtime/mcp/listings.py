@@ -54,6 +54,15 @@ class Listing:
         return McpServer(label, ClientTarget(""), self.policy, configured=Configured(fingerprint=""))
 
 
+@dataclass(frozen=True)
+class Served:
+    """Where a call to an offered server runs: the server and handshake of the listing the offer came from, which a
+    later `session.update` that replaces the server doesn't change for a response already started."""
+
+    ref: ServerRef
+    handshake: Handshake | None
+
+
 class McpListings:
     """The session's listings, by server label, and the work of listing them. *tasks* holds the listings still
     running, which the session cancels when its client leaves."""
@@ -104,10 +113,11 @@ class McpListings:
         for label, entry in self._entries.items():
             self._begin(label, entry)
 
-    def offer(self) -> McpOffer:
-        """The tools a response made now offers its model: those of every server whose listing finished and whose
-        tools never ask for approval, which the session doesn't take yet."""
+    def offer(self) -> tuple[McpOffer, dict[str, Served]]:
+        """The tools a response made now offers its model, and where a call to each server runs: those of every server
+        whose listing finished and whose tools never ask for approval, which the session doesn't take yet."""
         offer = McpOffer()
+        served: dict[str, Served] = {}
         for label, listing in self._listings.items():
             if listing.item_id is None:
                 continue
@@ -115,7 +125,8 @@ class McpListings:
                 logger.warning("MCP server %r asks for approval, which realtime sessions don't take yet", label)
                 continue
             offer.add(listing.server(label), listing.offered())
-        return offer
+            served[label] = Served(listing.ref, listing.handshake)
+        return offer, served
 
     def forget(self, item_id: str) -> None:
         """The client deleted the item *item_id*: the tools it listed are no longer the model's."""

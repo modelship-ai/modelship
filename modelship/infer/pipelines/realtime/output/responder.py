@@ -133,7 +133,10 @@ class Responder:
         given = (
             params.tools if params.tools is not None else [t for t in state.tools or [] if isinstance(t, FunctionTool)]
         )
-        tools = [tool.model_dump(exclude_none=True) for tool in given] + (mcp.functions() if mcp is not None else [])
+        functions = [tool.model_dump(exclude_none=True) for tool in given]
+        if mcp is not None and (collision := mcp.collision(functions)) is not None:
+            return collision
+        tools = functions + (mcp.functions() if mcp is not None else [])
         tool_choice = params.tool_choice if params.tool_choice is not None else state.tool_choice
         if isinstance(tool_choice, ToolChoiceMcp):
             if mcp is None or not mcp.offers(tool_choice):

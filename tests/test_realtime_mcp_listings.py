@@ -6,9 +6,10 @@ import pytest
 
 from modelship.infer.pipelines.realtime.conversation import Conversation
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
+from modelship.infer.pipelines.realtime.mcp.turn import McpTurn
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.openai.mcp.policy import ToolPolicy
-from modelship.openai.protocol.realtime import McpTool
+from modelship.openai.protocol.realtime import McpCall, McpTool
 from tests.fake_mcp_app import FakeMcpApp, tool
 
 TOOLS = [tool("turn_on"), tool("turn_off")]
@@ -161,3 +162,17 @@ async def test_a_configured_server_is_listed_once_with_the_policy_the_app_answer
     await rig.settle()
     assert rig.names("docs") == ["turn_on"]
     assert len([ref for ref in rig.mcp.listed if getattr(ref, "name", None) == "docs"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_call_runs_on_the_server_its_response_was_offered_even_if_the_entry_was_replaced_since():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}))
+    rig.listings.update([_entry()])
+    await rig.settle()
+    turn = McpTurn(rig.listings)
+    rig.listings.update([_entry(server_url="https://elsewhere.example/mcp")])
+    await rig.settle()
+    call = McpCall(type="mcp_call", server_label="home", name="turn_on", arguments="{}", status="completed")
+    pending = turn.pending(call, "resp_1", 0, response_failed=False)
+    assert pending.failure is None
+    assert pending.ref is not None and pending.ref.target.url == "https://ha.example/mcp"

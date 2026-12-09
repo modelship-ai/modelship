@@ -31,9 +31,9 @@ class EgressPolicy:
 
     def check(self, url: str) -> str | None:
         """Why *url* may not be reached, or None when it may."""
+        if (reason := https_problem(url)) is not None:
+            return reason
         parts = urlsplit(url)
-        if parts.scheme != "https":
-            return f"mcp server_url must be https, got {parts.scheme!r}."
         hostname = parts.hostname or ""
         if not hostname:
             return f"mcp server_url {url!r} is missing a hostname."
@@ -42,6 +42,12 @@ class EgressPolicy:
         if self.allowed_hosts and hostname.lower() not in self.allowed_hosts:
             return f"mcp server_url host {hostname!r} is not in mcp.allowed_hosts."
         return None
+
+
+def https_problem(url: str) -> str | None:
+    """Why a client-named server's *url* can't be used for its scheme, or None: no policy of the operator's changes it."""
+    scheme = urlsplit(url).scheme
+    return None if scheme == "https" else f"mcp server_url must be https, got {scheme!r}."
 
 
 def is_metadata_host(hostname: str) -> bool:
@@ -60,4 +66,4 @@ def is_metadata_host(hostname: str) -> bool:
     return address in _METADATA_NETWORK
 
 
-__all__ = ["EgressPolicy", "is_metadata_host"]
+__all__ = ["EgressPolicy", "https_problem", "is_metadata_host"]

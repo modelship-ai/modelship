@@ -151,6 +151,14 @@ class TestEntriesTheSessionRefuses:
         assert (error["code"], error["param"]) == (code, param)
         assert mcp.listed == []
 
+    def test_a_client_server_url_must_be_https(self):
+        mcp = FakeMcpApp({"home": LIGHTS})
+        with _session(mcp) as ws:
+            _open(ws)
+            error = _update(ws, tools=[{**HOME, "server_url": "http://ha.example/mcp"}])["error"]
+        assert (error["code"], error["param"]) == ("invalid_value", "session.tools[0].server_url")
+        assert mcp.listed == []
+
     def test_a_configured_servers_name_is_not_a_label(self):
         mcp = FakeMcpApp({"home": LIGHTS, "docs": LIGHTS}, configured={"qwen": ["docs"]})
         with _session(mcp) as ws:

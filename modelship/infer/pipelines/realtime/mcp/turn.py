@@ -5,7 +5,7 @@ import json
 from modelship.infer.pipelines.realtime.mcp.calls import PendingCall
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
 from modelship.openai.mcp.client import McpFailure
-from modelship.openai.mcp.offer import Ask, CutOff, ForClient, McpOffer, Run
+from modelship.openai.mcp.offer import Ask, CutOff, ForClient, Run
 from modelship.openai.protocol.realtime import McpCall, RealtimeError, ToolChoiceMcp
 from modelship.openai.protocol.responses.adapter import mcp_function_name
 
@@ -21,11 +21,18 @@ def no_such_tool(param: str) -> RealtimeError:
 
 class McpTurn:
     """What *listings* offer a response that starts now: its tools as the functions the model sees, and each call
-    the model makes to one."""
+    the model makes to one, which runs on the servers as they were offered."""
 
     def __init__(self, listings: McpListings):
-        self._listings = listings
-        self._offer: McpOffer = listings.offer()
+        self._offer, self._served = listings.offer()
+
+    def collision(self, client_functions: list[dict]) -> RealtimeError | None:
+        """The error for two tools of one name, among the offered ones and the client's *client_functions*."""
+        found = self._offer.collision(client_functions)
+        if found is None:
+            return None
+        kind = "server_error" if found.operator else "invalid_request_error"
+        return RealtimeError(message=found.message, type=kind, code="mcp_tool_name_collision", param="session.tools")
 
     def functions(self) -> list[dict]:
         """The offered tools as `function` tools, named `mcp_<label>__<tool>`."""
@@ -47,17 +54,17 @@ class McpTurn:
 
     def pending(self, call: McpCall, response_id: str, index: int, *, response_failed: bool) -> PendingCall:
         """*call*, which its response ended with, as it runs: it fails at once when the response failed or the model
-        left its arguments unfinished; else it runs on the listing it came from, as it is now."""
-        listing = self._listings.listing(call.server_label)
-        ref = listing.ref if listing is not None else None
-        handshake = listing.handshake if listing is not None else None
+        left its arguments unfinished; else it runs on the server it was offered from."""
+        served = self._served.get(call.server_label)
+        ref = served.ref if served is not None else None
+        handshake = served.handshake if served is not None else None
         failure = None
         if response_failed:
             failure = McpFailure("tool_execution_error", _FAILED_RESPONSE)
         elif not _is_object(call.arguments) or call.status == "incomplete":
             failure = McpFailure("tool_execution_error", _UNFINISHED)
         elif ref is None:
-            failure = McpFailure("tool_execution_error", f"The MCP server {call.server_label!r} is no longer listed.")
+            failure = McpFailure("tool_execution_error", f"The MCP server {call.server_label!r} wasn't offered.")
         return PendingCall(call, response_id, index, ref, handshake, failure)
 
 

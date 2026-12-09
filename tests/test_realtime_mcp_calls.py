@@ -150,6 +150,21 @@ class TestOffer:
         assert llm.requests[0].tools is None
 
 
+class TestCollisions:
+    def test_a_client_function_named_like_an_mcp_tool_is_refused_before_the_model_is_asked(self):
+        llm = _Llm(_answer("Hi."))
+        function = {"type": "function", "name": TURN_ON, "description": "", "parameters": {"type": "object"}}
+        with _session(llm, FakeMcpApp({"home": LIGHTS})) as ws:
+            _open(ws)
+            _update(ws, tools=[HOME, function])
+            _listing(ws)
+            ws.send_json({"type": "response.create"})
+            error = ws.receive_json()
+        assert error["type"] == "error"
+        assert (error["error"]["code"], error["error"]["param"]) == ("mcp_tool_name_collision", "session.tools")
+        assert llm.requests == []
+
+
 class TestCall:
     def test_a_call_streams_its_arguments_and_runs_after_the_response_is_done(self):
         llm = _Llm(_calls((TURN_ON, '{"room": "kitchen"}')))
