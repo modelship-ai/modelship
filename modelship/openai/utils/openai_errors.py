@@ -20,7 +20,7 @@ class Problem:
     param: str
 
 
-# what pydantic's type errors expect, as OpenAI says it; every list in these schemas is a list of strings
+# what pydantic's type errors expect, as OpenAI says it
 _EXPECTED = {
     "string_type": "a string",
     "int_type": "an integer",
@@ -28,7 +28,7 @@ _EXPECTED = {
     "bool_type": "a boolean",
     "dict_type": "an object",
     "model_type": "an object",
-    "list_type": "an array of strings",
+    "list_type": "an array",
 }
 
 
@@ -44,15 +44,17 @@ def param_path(prefix: str, loc: tuple[int | str, ...], skip: Collection[str] = 
     return path
 
 
-def problem_of(error: ErrorDetails, param: str) -> Problem:
-    """OpenAI's problem for the pydantic *error*, which names the field *param*."""
+def problem_of(error: ErrorDetails, param: str, list_of: str = "") -> Problem:
+    """OpenAI's problem for the pydantic *error*, which names the field *param*. *list_of* names what the schema's
+    lists hold (``"strings"``) when every one holds the same, as in an ``mcp`` entry; pydantic's error doesn't say."""
     kind = error["type"]
     if kind == "missing":
         return Problem(f"Missing required parameter: {param!r}.", "missing_required_parameter", param)
     if kind == "extra_forbidden":
         return Problem(f"Unknown parameter: {param!r}.", "unknown_parameter", param)
     if kind in _EXPECTED:
-        message = f"Invalid type for {param!r}: expected {_EXPECTED[kind]}, but got {given(error['input'])} instead."
+        expected = f"{_EXPECTED[kind]} of {list_of}" if kind == "list_type" and list_of else _EXPECTED[kind]
+        message = f"Invalid type for {param!r}: expected {expected}, but got {given(error['input'])} instead."
         return Problem(message, "invalid_type", param)
     if kind == "string_too_short" and error["input"] == "":
         message = (

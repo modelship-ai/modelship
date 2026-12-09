@@ -41,7 +41,7 @@ def _invalid_entry(error: ValidationError, index: int) -> ResponsesApiError:
         param = f"tools[{index}].headers"
         message = f"Invalid type for {param!r}: expected string, but got {given(problem['input'])} instead."
         return _refuse(message, param=param, code="invalid_type")
-    return _refuse_problem(problem_of(problem, param_path(f"tools[{index}]", loc, _POLICY_TAGS)))
+    return _refuse_problem(problem_of(problem, param_path(f"tools[{index}]", loc, _POLICY_TAGS), list_of="strings"))
 
 
 def _unsupported(index: int, key: str, message: str) -> ResponsesApiError:

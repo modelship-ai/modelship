@@ -51,7 +51,7 @@ class TestProblemOf:
             ("ratio", "1", "a number", "a string"),
             ("on", "yes", "a boolean", "a string"),
             ("inner", [], "an object", "an array"),
-            ("names", "a", "an array of strings", "a string"),
+            ("names", "a", "an array", "a string"),
             ("count", True, "an integer", "a boolean"),
         ],
     )
@@ -59,6 +59,13 @@ class TestProblemOf:
         code, param, message = _problem(**{field: value})
         assert (code, param) == ("invalid_type", f"p.{field}")
         assert message == f"Invalid type for 'p.{field}': expected {expected}, but got {got} instead."
+
+    def test_a_list_says_what_it_holds_when_the_caller_knows(self):
+        with pytest.raises(ValidationError) as exc_info:
+            _Model.model_validate({"label": "x", "names": "a"})
+        error = exc_info.value.errors()[0]
+        found = problem_of(error, "p.names", list_of="strings")
+        assert found.message == "Invalid type for 'p.names': expected an array of strings, but got a string instead."
 
     def test_an_empty_string(self):
         code, _, message = _problem(label="")

@@ -247,6 +247,16 @@ class TestEntryValidation:
         code, param, _ = self._problem(**{key: value})
         assert (code, param) == ("unsupported_parameter", f"tools[0].{key}")
 
+    @pytest.mark.parametrize("value", ["false", 0, 1])
+    def test_defer_loading_is_not_coerced(self, value):
+        code, param, _ = self._problem(defer_loading=value)
+        assert (code, param) == ("invalid_type", "tools[0].defer_loading")
+
+    def test_a_list_in_an_entry_is_an_array_of_strings(self):
+        code, param, message = self._problem(allowed_tools={"tool_names": "roll"})
+        assert (code, param) == ("invalid_type", "tools[0].allowed_tools.tool_names")
+        assert message.endswith("expected an array of strings, but got a string instead.")
+
     def test_null_reads_as_unset(self):
         [server], _ = split_mcp_tools(
             [{"type": "mcp", "server_label": "s", "server_url": "https://x", "headers": None, "authorization": None}]

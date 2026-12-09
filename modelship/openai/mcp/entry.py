@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from modelship.openai.mcp.policy import AllowedTools, RequireApproval, ToolPolicy
 from modelship.openai.mcp.servers import ClientTarget, McpServer
@@ -29,7 +29,7 @@ class McpEntry(BaseModel):
     require_approval: RequireApproval | None = None
     connector_id: str | None = None
     tunnel_id: str | None = None
-    defer_loading: bool | None = None
+    defer_loading: StrictBool | None = None
     allowed_callers: list[str] | None = None
 
     def server(self, url: str) -> McpServer:
