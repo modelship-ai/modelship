@@ -11,8 +11,16 @@ from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
 from modelship.openai.mcp.client import Handshake
+from modelship.openai.mcp.offer import McpOffer
 from modelship.openai.mcp.policy import ToolPolicy
-from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef, ServerRef
+from modelship.openai.mcp.servers import (
+    ClientServerRef,
+    ClientTarget,
+    Configured,
+    ConfiguredServerRef,
+    McpServer,
+    ServerRef,
+)
 from modelship.openai.protocol.realtime import ListedTool, McpListTools, McpTool, RealtimeError, Tool, server_event
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 
@@ -37,6 +45,13 @@ class Listing:
     def offered(self) -> list[McpListToolsTool]:
         """The tools the model may call: those the policy's `allowed_tools` lets through."""
         return self.policy.filter(self.tools)
+
+    def server(self, label: str) -> McpServer:
+        """The server as an offer names it. A configured server's address and credentials stay in the MCP app: the
+        session knows its name and policy."""
+        if isinstance(self.ref, ClientServerRef):
+            return McpServer(label, self.ref.target, self.policy)
+        return McpServer(label, ClientTarget(""), self.policy, configured=Configured(fingerprint=""))
 
 
 class McpListings:
@@ -88,6 +103,19 @@ class McpListings:
             self._listings = {label: listing for label, listing in self._listings.items() if label in kept}
         for label, entry in self._entries.items():
             self._begin(label, entry)
+
+    def offer(self) -> McpOffer:
+        """The tools a response made now offers its model: those of every server whose listing finished and whose
+        tools never ask for approval, which the session doesn't take yet."""
+        offer = McpOffer()
+        for label, listing in self._listings.items():
+            if listing.item_id is None:
+                continue
+            if listing.policy.require_approval != "never":
+                logger.warning("MCP server %r asks for approval, which realtime sessions don't take yet", label)
+                continue
+            offer.add(listing.server(label), listing.offered())
+        return offer
 
     def forget(self, item_id: str) -> None:
         """The client deleted the item *item_id*: the tools it listed are no longer the model's."""

@@ -14,6 +14,8 @@ from typing import Any, Literal, Protocol
 
 from modelship.infer.pipelines.realtime.calls import Answer
 from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.mcp.calls import PendingCall
+from modelship.infer.pipelines.realtime.mcp.turn import McpTurn
 from modelship.infer.pipelines.realtime.output.speech import Speech
 from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
 from modelship.logging import get_logger
@@ -22,6 +24,7 @@ from modelship.openai.protocol import ErrorResponse
 from modelship.openai.protocol.realtime import (
     AssistantMessage,
     FunctionCall,
+    McpCall,
     McpListTools,
     OutputAudio,
     OutputText,
@@ -38,6 +41,7 @@ logger = get_logger("realtime")
 
 Send = Callable[[dict], Awaitable[None]]
 Start = Callable[[], Awaitable[Answer | RealtimeError]]
+RunCalls = Callable[[list[PendingCall]], None]
 CancelReason = Literal["turn_detected", "client_cancelled"]
 # where an event is in the response: its response, item, output index and, for a part's events, content index
 Where = dict[str, Any]
@@ -221,7 +225,8 @@ PartHandler = Callable[[AssistantMessage, Where, dict[str, Any]], Awaitable[None
 
 class ActiveResponse:
     """A response in progress: the answer *start* gets from *model*, or the error it can't, sent through *send*. Its
-    output joins *conversation*, unless that is None. With *voice*, each message is spoken as it is written."""
+    output joins *conversation*, unless that is None. With *voice*, each message is spoken as it is written. The
+    model's calls to the MCP tools of *mcp* are handed to *run_calls* once the response is done."""
 
     def __init__(
         self,
@@ -231,8 +236,12 @@ class ActiveResponse:
         conversation: Conversation | None,
         send: Send,
         voice: TtsVoice | None = None,
+        mcp: McpTurn | None = None,
+        run_calls: RunCalls | None = None,
     ):
         self.response = response
+        self._mcp = mcp
+        self._run_calls = run_calls
         self._model = model
         self._start = start
         self._conversation = conversation
@@ -244,8 +253,8 @@ class ActiveResponse:
             "response.output_text.done": self._output.text_done,
             "response.content_part.done": self._output.part_done,
         }
-        # its message items by id; reasoning and tool calls have none
-        self._items: dict[str, AssistantMessage | FunctionCall] = {}
+        # its message and call items by id; reasoning has none
+        self._items: dict[str, AssistantMessage | FunctionCall | McpCall] = {}
         self._terminal: dict[str, Any] | None = None
         self._started = False
         self._cancelled: CancelReason | None = None
@@ -365,6 +374,9 @@ class ActiveResponse:
         if item is None:
             return
         where: Where = {"response_id": self.response.id, "item_id": item.id, "output_index": self._index(item)}
+        if isinstance(item, McpCall):
+            await self._on_mcp_event(kind, event, item, where)
+            return
         if isinstance(item, FunctionCall):
             await self._on_call_event(kind, event, item, where)
             return
@@ -383,6 +395,10 @@ class ActiveResponse:
                 AssistantMessage(id=added["id"], type="message", role="assistant", status="in_progress", content=[])
             )
         elif added.get("type") == "function_call":
+            mcp_call = self._mcp.call(added["name"], added["id"]) if self._mcp is not None else None
+            if mcp_call is not None:
+                await self._add_item(mcp_call)
+                return
             call = FunctionCall(
                 id=added["id"],
                 type="function_call",
@@ -408,10 +424,23 @@ class ActiveResponse:
             call.name, call.arguments, call.status = done["name"], done["arguments"], done["status"]
             await self._item_done(call)
 
-    def _index(self, item: AssistantMessage | FunctionCall) -> int:
+    async def _on_mcp_event(self, kind: str | None, event: dict[str, Any], call: McpCall, where: Where) -> None:
+        """The events of a call to an MCP tool: its arguments stream as they are written, and the call ends, with its
+        `output_item.done`, only when it has run."""
+        if kind == "response.function_call_arguments.delta":
+            call.arguments += event["delta"]
+            await self._send(server_event("response.mcp_call_arguments.delta", **where, delta=event["delta"]))
+        elif kind == "response.function_call_arguments.done":
+            call.arguments = event["arguments"]
+            await self._send(server_event("response.mcp_call_arguments.done", **where, arguments=call.arguments))
+        elif kind == "response.output_item.done":
+            done = event["item"]
+            call.arguments, call.status = done["arguments"], done["status"]
+
+    def _index(self, item: AssistantMessage | FunctionCall | McpCall) -> int:
         return next(i for i, other in enumerate(self.response.output) if other is item)
 
-    async def _add_item(self, item: AssistantMessage | FunctionCall) -> None:
+    async def _add_item(self, item: AssistantMessage | FunctionCall | McpCall) -> None:
         self._items[item.id] = item
         self.response.output.append(item)
         await self._send(
@@ -438,10 +467,18 @@ class ActiveResponse:
 
     async def _end(self, status: ResponseStatus, details: StatusDetails | None) -> None:
         await self._output.end()
-        for item in self.response.output:
-            if item.status == "in_progress":
+        calls: list[PendingCall] = []
+        for index, item in enumerate(self.response.output):
+            if isinstance(item, McpCall):
+                if item.status == "in_progress":
+                    item.status = "incomplete"
+                if self._mcp is not None:
+                    calls.append(self._mcp.pending(item, self.response.id, index, response_failed=status == "failed"))
+            elif item.status == "in_progress":
                 item.status = "incomplete"
                 await self._item_done(item)
         self.response.status = status
         self.response.status_details = details
         await self._send(response_event("response.done", self.response))
+        if self._run_calls is not None:
+            self._run_calls(calls)

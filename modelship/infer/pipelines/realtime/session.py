@@ -31,6 +31,7 @@ from modelship.infer.pipelines.realtime.input.turn_end import TurnClassifier, Tu
 from modelship.infer.pipelines.realtime.input.turn_input import RecordedInput, StreamedInput, TurnInput
 from modelship.infer.pipelines.realtime.input.turns import MAX_TURN_MS, TurnDetector, VadStream, VadStreamFactory
 from modelship.infer.pipelines.realtime.items import ConversationItems
+from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner
 from modelship.infer.pipelines.realtime.mcp.config import check_tools
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
 from modelship.infer.pipelines.realtime.mcp.port import McpCalls
@@ -205,12 +206,25 @@ class Session:
         # the MCP servers' listings, and the configured servers a realtime session lists as it opens
         self._listing_tasks = BackgroundTasks()
         self.listings = McpListings(mcp, self.conversation, self.send, self._listing_tasks)
+        # the calls the model made to MCP tools, which run after their response
+        self._call_tasks = BackgroundTasks()
+        self._call_runner = McpCallRunner(mcp, self.conversation, self.send, self._call_tasks)
         llm = self.realtime.llm
         self._configured = mcp.configured_servers(llm) if llm is not None and self.state.type == "realtime" else []
         self.items = ConversationItems(
             self.conversation, self.send, spoken, self._stopped_playing, self.listings.forget
         )
-        self.responder = Responder(config, calls, self.state, self.conversation, self.playback, spoken, self.send)
+        self.responder = Responder(
+            config,
+            calls,
+            self.state,
+            self.conversation,
+            self.playback,
+            spoken,
+            self.send,
+            self.listings,
+            self._call_runner.spawn,
+        )
         self.active: ActiveResponse | None = None
         # server VAD, while the session's turn detection is on
         self.turns: TurnDetector | None = None
@@ -289,6 +303,8 @@ class Session:
             await self.turns.close()
         if self.active is not None:
             await self.active.abandon()
+        # after the response: one that was ending hands its calls over as it stops
+        self._call_tasks.cancel()
 
     async def _expire(self) -> None:
         """Ends the session once it reaches its maximum duration, as OpenAI does."""

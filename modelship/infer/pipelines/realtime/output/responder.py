@@ -10,13 +10,16 @@ from pydantic import BaseModel
 from modelship.infer.pipelines.realtime.calls import Answer, PipelineCalls
 from modelship.infer.pipelines.realtime.conversation import Conversation, as_input
 from modelship.infer.pipelines.realtime.items import audio_in_item, missing_item
+from modelship.infer.pipelines.realtime.mcp.listings import McpListings
+from modelship.infer.pipelines.realtime.mcp.turn import McpTurn, no_such_tool
 from modelship.infer.pipelines.realtime.output.playback import Playback
-from modelship.infer.pipelines.realtime.output.response import ActiveResponse, Send
+from modelship.infer.pipelines.realtime.output.response import ActiveResponse, RunCalls, Send
 from modelship.infer.pipelines.realtime.output.speech import Spoken
 from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
 from modelship.infer.pipelines.realtime.session_config import no_tts
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import (
+    FunctionTool,
     InputItem,
     Item,
     ItemReference,
@@ -26,7 +29,9 @@ from modelship.openai.protocol.realtime import (
     ResponseAudio,
     ResponseAudioOutput,
     ResponseParams,
+    ToolChoiceMcp,
 )
+from modelship.openai.protocol.responses.adapter import mcp_function_name
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.utils import random_uuid
 from modelship.utils.config_schema import RealtimePipelineConfig
@@ -60,7 +65,8 @@ class _LlmCall:
 class Responder:
     """Starts the responses of the session whose settings are *state*, on the pipeline *config*, with *calls*.
     *conversation* is the session's, *send* sends its events, *playback* counts its spoken audio and *spoken* keeps
-    what each spoken message said."""
+    what each spoken message said. A response offers the tools of the MCP servers *listings* holds, and the calls the
+    model makes to them go to *run_calls*."""
 
     def __init__(
         self,
@@ -71,7 +77,11 @@ class Responder:
         playback: Playback,
         spoken: dict[str, Spoken],
         send: Send,
+        listings: McpListings,
+        run_calls: RunCalls,
     ):
+        self._listings = listings
+        self._run_calls = run_calls
         self._config = config
         self._calls = calls
         self._state = state
@@ -94,7 +104,12 @@ class Responder:
         llm = self._config.realtime_config.llm
         assert llm is not None
         max_output_tokens = params.max_output_tokens or state.max_output_tokens or "inf"
-        call = _LlmCall(self._calls, llm, state.id, items, self._request_fields(params, max_output_tokens), pending)
+        # tools the response gives replace the session's, MCP tools included
+        mcp = McpTurn(self._listings) if params.tools is None else None
+        fields = self._request_fields(params, max_output_tokens, mcp)
+        if isinstance(fields, RealtimeError):
+            return fields
+        call = _LlmCall(self._calls, llm, state.id, items, fields, pending)
         in_conversation = params.conversation != "none"
         response = RealtimeResponse(
             id=f"resp_{random_uuid()[:20]}",
@@ -105,20 +120,31 @@ class Responder:
         )
         voice = self._voice(params, response) if "audio" in modalities else None
         conversation = self._conversation if in_conversation else None
-        return ActiveResponse(response, llm, call.start, conversation, self._send, voice)
+        return ActiveResponse(response, llm, call.start, conversation, self._send, voice, mcp, self._run_calls)
 
-    def _request_fields(self, params: ResponseParams, max_output_tokens: int | str) -> dict[str, Any]:
-        """The LLM request's fields but its model and input: the response's own settings, else the session's."""
+    def _request_fields(
+        self, params: ResponseParams, max_output_tokens: int | str, mcp: McpTurn | None
+    ) -> dict[str, Any] | RealtimeError:
+        """The LLM request's fields but its model and input: the response's own settings, else the session's, with
+        the functions *mcp* offers; or why they can't be sent."""
         state = self._state
         reasoning = params.reasoning or state.reasoning
-        tools = params.tools if params.tools is not None else state.tools
+        # the session's tools hold the MCP servers' entries too, which the model sees as *mcp*'s functions
+        given = (
+            params.tools if params.tools is not None else [t for t in state.tools or [] if isinstance(t, FunctionTool)]
+        )
+        tools = [tool.model_dump(exclude_none=True) for tool in given] + (mcp.functions() if mcp is not None else [])
         tool_choice = params.tool_choice if params.tool_choice is not None else state.tool_choice
+        if isinstance(tool_choice, ToolChoiceMcp):
+            if mcp is None or not mcp.offers(tool_choice):
+                return no_such_tool("response.tool_choice")
+            tool_choice = {"type": "function", "name": mcp_function_name(tool_choice.server_label, tool_choice.name)}
         parallel = params.parallel_tool_calls
         return {
             "instructions": params.instructions if params.instructions is not None else state.instructions,
             "max_output_tokens": None if max_output_tokens == "inf" else max_output_tokens,
             "reasoning": {"effort": reasoning.effort} if reasoning is not None and reasoning.effort else None,
-            "tools": [tool.model_dump(exclude_none=True) for tool in tools] if tools else None,
+            "tools": tools or None,
             "tool_choice": tool_choice.model_dump() if isinstance(tool_choice, BaseModel) else tool_choice,
             "parallel_tool_calls": parallel if parallel is not None else state.parallel_tool_calls,
             "stream": True,

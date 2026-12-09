@@ -7,10 +7,12 @@ import asyncio
 import pytest
 
 from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.mcp.listings import McpListings
 from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.infer.pipelines.realtime.output.responder import Responder
 from modelship.infer.pipelines.realtime.output.response import ActiveResponse
 from modelship.infer.pipelines.realtime.session_config import apply_update, check_update, new_session
+from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.openai.protocol.realtime import (
     AudioPcm,
     InputAudio,
@@ -21,6 +23,7 @@ from modelship.openai.protocol.realtime import (
     UserMessage,
 )
 from modelship.utils.config_schema import RealtimePipelineConfig
+from tests.fake_mcp_app import FakeMcpApp
 
 VOICE = RealtimePipelineConfig.model_validate(
     {"name": "voice", "type": "realtime", "realtime_config": {"stt": "w", "llm": "qwen", "tts": "kokoro"}}
@@ -51,7 +54,10 @@ async def _sent(event: dict) -> None:
 def _responder(config: RealtimePipelineConfig = VOICE, calls: _Calls | None = None):
     state = new_session(config, 3600)
     conversation = Conversation()
-    responder = Responder(config, calls or _Calls(), state, conversation, Playback(), {}, _sent)  # type: ignore[arg-type]
+    listings = McpListings(FakeMcpApp(), conversation, _sent, BackgroundTasks())
+    responder = Responder(
+        config, calls or _Calls(), state, conversation, Playback(), {}, _sent, listings, lambda calls: None
+    )  # type: ignore[arg-type]
     return responder, state, conversation
 
 
