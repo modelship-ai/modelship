@@ -14,13 +14,12 @@ from typing import Any
 
 from modelship.openai.mcp.client import CallOutcome
 from modelship.openai.mcp.executor import McpExecutor
+from modelship.openai.mcp.offer import Ask, CutOff, ForClient, McpOffer, Run
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.mcp.stitch import ModelCall
 from modelship.openai.protocol.base import random_uuid
-from modelship.openai.protocol.responses.schemas import McpApprovalRequestItem, McpCallItem, McpListToolsTool
-
-ToolIndex = dict[str, tuple[McpServer, McpListToolsTool]]
+from modelship.openai.protocol.responses.schemas import McpApprovalRequestItem, McpCallItem
 
 
 @dataclass
@@ -51,7 +50,7 @@ class CallQueue:
     """Handles calls in order, emitting each as it goes. ``outcome`` adds up over
     the response."""
 
-    tools: ToolIndex
+    offer: McpOffer
     executor: McpExecutor
     stamper: EventStamper
     output: ResponseOutput
@@ -65,12 +64,8 @@ class CallQueue:
 
     async def run_approved(self, call: ApprovedCall) -> AsyncGenerator[dict[str, Any], None]:
         """Run *call*, or fail it when its tool is no longer offered on its server, of the same kind."""
-        server = entry[0] if (entry := self.tools.get(call.name)) is not None else None
-        if (
-            server is not None
-            and server.label == call.server_label
-            and (server.configured is not None) == call.configured
-        ):
+        server = self.offer.approved(call.server_label, call.name, configured=call.configured)
+        if server is not None:
             invoke = partial(self.executor.call_tool, server, call.name, call.arguments)
         else:
             invoke = partial(_not_offered, call)
@@ -81,23 +76,21 @@ class CallQueue:
         """Handle one call a model turn finished: a client function goes to the
         client and ends the turn; an MCP call that needs approval asks for it and
         ends the turn; a free one runs."""
-        entry = self.tools.get(call.name)
-        if entry is None:
-            for event in self._to_client(call):
-                yield event
-            self.outcome.client_call = True
-            return
-        server, tool = entry
-        if call.cut_off:
-            for event in self._cut_off(server, call):
-                yield event
-        elif server.policy.requires_approval(tool):
-            for event in self._ask(server, call):
-                yield event
-        else:
-            invoke = partial(self.executor.call_tool, server, call.name, call.arguments)
-            async for event in self._run(server.label, call.name, call.arguments, None, invoke):
-                yield event
+        match self.offer.decide(call.name, complete=not call.cut_off):
+            case ForClient():
+                for event in self._to_client(call):
+                    yield event
+                self.outcome.client_call = True
+            case CutOff(server):
+                for event in self._cut_off(server, call):
+                    yield event
+            case Ask(server):
+                for event in self._ask(server, call):
+                    yield event
+            case Run(server):
+                invoke = partial(self.executor.call_tool, server, call.name, call.arguments)
+                async for event in self._run(server.label, call.name, call.arguments, None, invoke):
+                    yield event
 
     async def _run(
         self,

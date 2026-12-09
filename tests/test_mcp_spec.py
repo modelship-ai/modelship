@@ -5,19 +5,9 @@ test_mcp_policy.py."""
 import pytest
 
 from modelship.openai.mcp.policy import ToolPolicy
-from modelship.openai.mcp.servers import ClientTarget, Configured, McpServer
-from modelship.openai.mcp.spec import Collision, find_collision, split_mcp_tools
-from modelship.openai.protocol.responses.schemas import McpListToolsTool
+from modelship.openai.mcp.servers import ClientTarget, McpServer
+from modelship.openai.mcp.spec import split_mcp_tools
 from modelship.openai.utils.responses import ResponsesApiError
-
-
-def _tool(name: str, *, read_only: bool = False) -> McpListToolsTool:
-    annotations = {"readOnlyHint": True} if read_only else None
-    return McpListToolsTool(name=name, input_schema={"type": "object"}, annotations=annotations)
-
-
-def _server(label: str) -> McpServer:
-    return McpServer(label=label, target=ClientTarget(f"http://{label}"))
 
 
 class TestSplitMcpTools:
@@ -177,43 +167,3 @@ class TestPolicyShapesRejectedAtParseTime:
         with pytest.raises(ResponsesApiError) as exc_info:
             self._split(**extra)
         assert exc_info.value.err.error.message == f"unknown parameter '{param}' for server 's'."
-
-
-def _configured(label: str) -> McpServer:
-    return McpServer(label=label, target=ClientTarget(f"http://{label}"), configured=Configured(fingerprint="f"))
-
-
-class TestFindCollision:
-    def test_no_collision_is_fine(self):
-        discovered = {"a": [_tool("x")], "b": [_tool("y")]}
-        assert find_collision([_server("a"), _server("b")], discovered, []) is None
-
-    def test_two_servers_exposing_same_name_collide(self):
-        discovered = {"a": [_tool("x")], "b": [_tool("x")]}
-        collision = find_collision([_server("a"), _server("b")], discovered, [])
-        assert collision == Collision("tool name 'x' is exposed by both 'a' and 'b'.")
-
-    def test_collision_with_client_tool(self):
-        discovered = {"a": [_tool("x")]}
-        collision = find_collision([_server("a")], discovered, [{"type": "function", "name": "x"}])
-        assert collision == Collision("tool name 'x' from server 'a' collides with a client tool.")
-
-    def test_a_client_function_never_shadows_a_configured_tool(self):
-        discovered = {"home": [_tool("roll_3")]}
-        collision = find_collision([_configured("home")], discovered, [{"type": "function", "name": "roll_3"}])
-        assert collision == Collision(
-            "tool name 'roll_3' of configured server 'home' collides with a client function tool of that name."
-        )
-
-    def test_a_client_server_never_shadows_a_configured_tool(self):
-        discovered = {"mine": [_tool("roll_3")], "home": [_tool("roll_3")]}
-        collision = find_collision([_server("mine"), _configured("home")], discovered, [])
-        assert collision == Collision(
-            "tool name 'roll_3' of configured server 'home' collides with client server 'mine' of that name."
-        )
-
-    def test_two_configured_servers_offering_one_name_are_the_operators_to_fix(self):
-        discovered = {"a": [_tool("x")], "b": [_tool("x")]}
-        collision = find_collision([_configured("a"), _configured("b")], discovered, [])
-        assert collision is not None and collision.operator
-        assert "declined_tools" in collision.message

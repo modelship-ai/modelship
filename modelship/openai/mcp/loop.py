@@ -37,10 +37,11 @@ from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import Approval, McpState
 from modelship.openai.mcp.egress import EgressPolicy
 from modelship.openai.mcp.executor import LocalExecutor, McpExecutor, list_offered
+from modelship.openai.mcp.offer import McpOffer
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
-from modelship.openai.mcp.queue import ApprovedCall, CallQueue, ToolIndex
+from modelship.openai.mcp.queue import ApprovedCall, CallQueue
 from modelship.openai.mcp.servers import McpServer
-from modelship.openai.mcp.spec import find_collision, split_mcp_tools
+from modelship.openai.mcp.spec import split_mcp_tools
 from modelship.openai.mcp.stitch import Stitcher, TurnResult
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.base import random_uuid
@@ -74,13 +75,6 @@ def _mcp_error(message: str) -> ResponsesApiError:
             message, err_type="invalid_request_error", status_code=HTTPStatus.BAD_REQUEST, param="tools"
         )
     )
-
-
-def _tools_as_functions(tools: ToolIndex) -> list[dict[str, Any]]:
-    return [
-        {"type": "function", "name": name, "description": tool.description, "parameters": tool.input_schema}
-        for name, (_server, tool) in tools.items()
-    ]
 
 
 def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsTool] | None:
@@ -176,9 +170,9 @@ class McpResponse:
         self._session_id = affinity.responses_key(request, identity)
         self._stamper = EventStamper()
         self._output = ResponseOutput(request, response_id)
-        self._tools: ToolIndex = {}
+        self._offer = McpOffer()
         self._executor = executor
-        self._queue = CallQueue(self._tools, executor, self._stamper, self._output)
+        self._queue = CallQueue(self._offer, executor, self._stamper, self._output)
         self._stitcher = Stitcher(self._stamper, self._output)
         self._servers: list[McpServer] = []
         self._other_tools: list[Any] = []
@@ -244,7 +238,6 @@ class McpResponse:
     async def discover(self) -> AsyncGenerator[dict[str, Any], None]:
         """List each server's tools, or reuse the listing the conversation holds. A client server that can't be
         listed fails the response; a configured one is left out of it."""
-        discovered: dict[str, list[McpListToolsTool]] = {}
         stamp = self._stamper.stamp
         self._context.configured = {s.label: s.configured.fingerprint for s in self._configured if s.configured}
         for server in self._servers:
@@ -269,10 +262,8 @@ class McpResponse:
                 self._output.put(oi, item.model_dump(mode="json"))
                 yield stamp("response.mcp_list_tools.completed", oi, item_id=item.id)
                 yield stamp("response.output_item.done", oi, item=item.model_dump(mode="json"))
-            discovered[server.label] = tools
-            for tool in tools:
-                self._tools[tool.name] = (server, tool)
-        collision = find_collision(self._servers, discovered, self._other_tools)
+            self._offer.add(server, tools)
+        collision = self._offer.collision(self._other_tools)
         if collision is not None:
             self._fail(collision.message, "server_error" if collision.operator else "invalid_prompt")
 
@@ -331,7 +322,7 @@ class McpResponse:
         inner_request = self._request.model_copy(
             update={
                 "input": [*self._input, *self._output.items()],
-                "tools": [*self._other_tools, *_tools_as_functions(self._tools)],
+                "tools": [*self._other_tools, *self._offer.functions()],
                 # A forced tool_choice is a one-shot nudge, not a standing constraint —
                 # reapplying it every turn would force tool calls forever.
                 "tool_choice": self._request.tool_choice if turn == 0 else "auto",
