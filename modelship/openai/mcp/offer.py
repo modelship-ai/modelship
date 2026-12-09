@@ -97,7 +97,7 @@ class McpOffer:
         if entry is None:
             return None
         server = entry[0]
-        return server if (server.configured is not None) == configured else None
+        return server if server.label == label and (server.configured is not None) == configured else None
 
     def collision(self, client_tools: list[dict[str, Any]]) -> Collision | None:
         """The first function name reachable from two servers, or from a server and a client ``function`` tool. The

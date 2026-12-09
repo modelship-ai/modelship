@@ -78,6 +78,10 @@ class TestApproved:
     def test_a_tool_now_offered_by_another_server_has_no_server(self):
         assert _offer((_server("b"), [_tool("x")])).approved("a", "x", configured=False) is None
 
+    def test_a_server_whose_function_name_runs_together_with_another_s_can_not_answer_for_it(self):
+        offer = _offer((_server("a_"), [_tool("x")]))
+        assert offer.approved("a", "_x", configured=False) is None
+
     def test_a_client_server_can_not_answer_for_a_configured_one(self):
         offer = _offer((_server("a"), [_tool("x")]))
         assert offer.approved("a", "x", configured=True) is None
