@@ -1,4 +1,4 @@
-"""`/v1/realtime` sessions, through the gateway's relay to an assistant pipeline held in-process: opening on a
+"""`/v1/realtime` sessions, through the gateway's relay to a realtime pipeline held in-process: opening on a
 pipeline, session.update, the conversation's items, audio turns a fake speech-to-text model transcribes, responses
 from a fake LLM that streams real Responses events, and the spoken answers a fake text-to-speech model says."""
 
@@ -312,7 +312,7 @@ class Loader:
 
 
 class _Pipeline(RealtimePipeline):
-    """The assistant pipeline, calling *calls* and finding speech and turn ends with their *vad* and *classifier*."""
+    """The realtime pipeline, calling *calls* and finding speech and turn ends with their *vad* and *classifier*."""
 
     def __init__(self, config: RealtimePipelineConfig, calls: _Calls):
         super().__init__(config, _Routes())  # type: ignore[arg-type]
@@ -350,7 +350,7 @@ class _Link:
 
 
 def _route(raw: dict, ready: bool = True) -> dict:
-    """The routing entry of an assistant *raw* describes flat: its name, and the rest its realtime_config."""
+    """The routing entry of a realtime pipeline *raw* describes flat: its name, and the rest its realtime_config."""
     own = {key: value for key, value in raw.items() if key != "name"}
     config = {"name": raw["name"], "type": "realtime", "realtime_config": own}
     return {raw["name"]: {"config": config, "app": "gw.x-p0123456789", "ready": ready}}
@@ -1439,10 +1439,10 @@ class TestAudioOutput:
 
     def test_a_pipeline_without_tts_answers_in_text_and_a_transcription_session_has_no_output(self):
         with self._session(_Llm(), _Tts(), pipeline=REALTIME) as ws:
-            assistant = _open(ws)
+            opened = _open(ws)
         with self._session(_Llm(), _Tts(), pipeline=SCRIBE) as ws:
             scribe = _open(ws)
-        assert assistant["output_modalities"] == ["text"]
+        assert opened["output_modalities"] == ["text"]
         assert scribe["audio"]["output"] is None
 
     def test_the_session_defaults_choose_text_on_a_pipeline_with_tts(self):
@@ -1703,12 +1703,12 @@ class TestServerVad:
 
     def test_a_session_with_stt_detects_turns_by_default(self):
         with self._session(_Stt()) as ws:
-            assistant = _open(ws)
+            opened = _open(ws)
         with self._session(_Stt(), pipeline=SCRIBE) as ws:
             scribe = _open(ws)
         with self._session(_Stt(), pipeline={"name": "chat", "llm": "qwen"}) as ws:
             chat = _open(ws)
-        assert assistant["audio"]["input"]["turn_detection"] == SERVER_VAD
+        assert opened["audio"]["input"]["turn_detection"] == SERVER_VAD
         assert scribe["audio"]["input"]["turn_detection"] == SERVER_VAD
         assert chat["audio"]["input"]["turn_detection"] is None
 

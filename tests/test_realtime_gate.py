@@ -33,11 +33,11 @@ def _gate(follow_up: str | None = None, duplex: str = "full", answering: bool = 
     config: dict = {"stt": "w", "llm": "l", "duplex": duplex, "min_interruption_ms": 400}
     if follow_up is not None:
         config["wake"] = {"words": ["hey_jarvis"], "listen_s": 5, "follow_up": {"mode": follow_up, "listen_s": 8}}
-    assistant = RealtimeConfig.model_validate(config)
+    realtime = RealtimeConfig.model_validate(config)
     clock, buffer = _Clock(), InputAudioBuffer()
     buffer.append(bytes(16000 * 2), 16000)
     playback = Playback(clock)
-    gate = TurnGate(assistant, assistant.wake, buffer, playback, lambda: answering)
+    gate = TurnGate(realtime, realtime.wake, buffer, playback, lambda: answering)
     return gate, playback, clock
 
 

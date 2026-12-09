@@ -1,4 +1,4 @@
-"""A pipeline's replica: the relay channel a session reads from and writes to, the assistant opening and ending
+"""A pipeline's replica: the relay channel a session reads from and writes to, the realtime pipeline opening and ending
 sessions on it, the model table it follows from the gateway coordinator, and the calls every deployment refuses
 outside its usecase."""
 
@@ -207,7 +207,7 @@ class TestAssistantPipeline:
         # a transcription session hears no wake words
         assert open_vad(24000, 500.0, False)._wake is None
 
-    def test_an_realtime_config_loads_the_assistant(self):
+    def test_a_realtime_config_loads_the_realtime_pipeline(self):
         assert isinstance(load_pipeline(CHAT, MagicMock()), RealtimePipeline)
 
 
