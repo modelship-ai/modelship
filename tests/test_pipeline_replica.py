@@ -19,6 +19,7 @@ from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline, RelayChannel
 from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, RealtimeOpening
 from modelship.infer.pipelines.routes import ModelRoutes
+from modelship.openai.mcp.route import McpRoute
 from modelship.openai.protocol import ErrorInfo, ErrorResponse, SttStreamOptions, SttStreamText
 from modelship.utils import downloads, smart_turn
 from modelship.utils.config_schema import RealtimePipelineConfig
@@ -85,12 +86,13 @@ class TestRelayChannel:
 class _Routes:
     def __init__(self, ready: bool = True) -> None:
         self._ready = ready
+        self.mcp = McpRoute()
 
     async def ready(self) -> bool:
         return self._ready
 
 
-class TestAssistantPipeline:
+class TestRealtimePipeline:
     @pytest.mark.asyncio
     async def test_a_session_it_doesnt_hold_takes_no_frames(self):
         pipeline = RealtimePipeline(CHAT, _Routes())  # type: ignore[arg-type]
@@ -109,7 +111,7 @@ class TestAssistantPipeline:
     async def test_a_session_runs_on_its_channel_until_its_client_leaves(self, monkeypatch):
         served: list = []
 
-        async def serve(channel, config, calls, vad, classifiers) -> None:
+        async def serve(channel, config, calls, mcp, vad, classifiers) -> None:
             served.append((calls, vad, classifiers))
             await channel.send(await channel.receive())
             await channel.receive()

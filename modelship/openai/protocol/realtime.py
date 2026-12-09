@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from modelship.openai.mcp.entry import McpEntry
 from modelship.openai.protocol.chat import ReasoningEffort
 from modelship.utils import random_uuid
 
@@ -110,7 +111,42 @@ class FunctionCallOutput(BaseModel):
     output: str
 
 
-Item = UserMessage | SystemMessage | AssistantMessage | FunctionCall | FunctionCallOutput
+class ListedTool(BaseModel):
+    """One tool an MCP server offers, as an `mcp_list_tools` item lists it."""
+
+    name: str
+    description: str | None = None
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    annotations: dict[str, Any] | None = None
+
+
+class McpListTools(BaseModel):
+    """The tools of one MCP server the session listed. Only the session makes one; the client can't create it."""
+
+    id: str = Field(default_factory=item_id)
+    type: Literal["mcp_list_tools"]
+    server_label: str
+    tools: list[ListedTool] = Field(default_factory=list)
+
+
+class McpCall(BaseModel):
+    """The model calling a tool of an MCP server; the session runs it, after the response that holds it is done."""
+
+    id: str = Field(default_factory=item_id)
+    type: Literal["mcp_call"]
+    approval_request_id: str | None = None
+    server_label: str
+    # the server's own name for the tool
+    name: str
+    arguments: str = ""
+    # a call that hasn't ended has neither
+    output: str | None = None
+    error: dict[str, Any] | None = None
+    # where the call is, which the client never sees
+    status: ItemStatus = Field(default="in_progress", exclude=True)
+
+
+Item = UserMessage | SystemMessage | AssistantMessage | FunctionCall | FunctionCallOutput | McpListTools | McpCall
 ConversationItem = Annotated[Message | FunctionCall | FunctionCallOutput, Field(discriminator="type")]
 
 
@@ -139,7 +175,24 @@ class ToolChoiceFunction(BaseModel):
     name: str
 
 
-ToolChoice = Literal["auto", "none", "required"] | ToolChoiceFunction
+class ToolChoiceMcp(BaseModel):
+    """Forces the model to call one tool of an MCP server."""
+
+    type: Literal["mcp"]
+    server_label: str
+    name: str
+
+
+class McpTool(McpEntry):
+    """An `mcp` entry of a session's `tools`: the entry every API takes, with the label of a Realtime server. Without
+    a `server_url` it names a server whose listing the session already holds. The session keeps it with its
+    credentials redacted."""
+
+    server_label: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+
+
+Tool = Annotated[FunctionTool | McpTool, Field(discriminator="type")]
+ToolChoice = Literal["auto", "none", "required"] | ToolChoiceFunction | ToolChoiceMcp
 
 
 # Session and response settings
@@ -276,7 +329,7 @@ class RealtimeSession(BaseModel):
     output_modalities: Modalities | None = None
     max_output_tokens: MaxOutputTokens | None = None
     reasoning: RealtimeReasoning | None = None
-    tools: list[FunctionTool] | None = None
+    tools: list[Tool] | None = None
     tool_choice: ToolChoice | None = None
     parallel_tool_calls: bool | None = None
     audio: SessionAudio = Field(default_factory=SessionAudio)
@@ -292,7 +345,7 @@ class SessionFields(BaseModel):
     output_modalities: Modalities | None = None
     max_output_tokens: MaxOutputTokens | None = None
     reasoning: RealtimeReasoning | None = None
-    tools: list[FunctionTool] | None = None
+    tools: list[Tool] | None = None
     tool_choice: ToolChoice | None = None
     parallel_tool_calls: bool | None = None
     audio: SessionAudio | None = None
@@ -406,7 +459,7 @@ class RealtimeResponse(BaseModel):
     object: Literal["realtime.response"] = "realtime.response"
     status: ResponseStatus = "in_progress"
     status_details: StatusDetails | None = None
-    output: list[AssistantMessage | FunctionCall] = Field(default_factory=list)
+    output: list[AssistantMessage | FunctionCall | McpCall] = Field(default_factory=list)
     # None for a response kept out of the conversation
     conversation_id: str | None = None
     output_modalities: list[Modality]

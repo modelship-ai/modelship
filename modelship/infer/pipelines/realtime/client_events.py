@@ -14,6 +14,8 @@ _UNION_TAGS = frozenset(
         "system",
         "assistant",
         "message",
+        "function",
+        "mcp",
         "function_call",
         "function_call_output",
         "item_reference",

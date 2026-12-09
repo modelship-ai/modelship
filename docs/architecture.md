@@ -69,6 +69,7 @@ A [pipeline](model-configuration.md#pipelines-experimental) chains models the ga
 - **One replica per session** — the pipeline's deployment routes with `StickyRouter`, so every call of a session reaches the replica that holds it
 - **Audio in the replica** — Silero VAD, Smart Turn (semantic VAD) and microWakeWord run on CPU inside the pipeline replica
 - **Models through the gateway's table** — the session calls its `stt`, `llm` and `tts` models by their deployment handles. Each pipeline replica holds the gateway's model table, and a deploy's switch waits for it as it waits for the gateway's replicas
+- **MCP tools in a session** — the session keeps each server's listing (`McpListings`) and asks the gateway's MCP app to list and call (`list_tools`, `call_tool`); a response offers the listed tools through `McpOffer`, shared with `/v1/responses`, and the calls its model makes run in the app after `response.done` (`McpCallRunner`), so the session's models and the MCP servers are never called at once
 
 ## Responses API (`/v1/responses`)
 

@@ -16,7 +16,7 @@ class Problem:
     """What OpenAI tells a client about one invalid field."""
 
     message: str
-    code: str
+    code: str | None
     param: str
 
 

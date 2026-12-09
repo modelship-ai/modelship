@@ -3,6 +3,7 @@
 
 import time
 
+from modelship.infer.pipelines.realtime.mcp.config import echoed
 from modelship.openai.protocol.realtime import (
     SESSION_OBJECTS,
     TURN_DETECTION,
@@ -168,4 +169,6 @@ def apply_update(state: RealtimeSession, update: SessionFields) -> bool:
     for name in UPDATABLE:
         if name in update.model_fields_set:
             setattr(state, name, getattr(update, name))
+    if update.tools is not None:
+        state.tools = echoed(update.tools)
     return given is not None

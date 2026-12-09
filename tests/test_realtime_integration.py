@@ -19,6 +19,7 @@ from websockets.sync.client import connect
 from modelship.infer.pipelines.realtime.codecs import to_pcm16
 from modelship.utils.config_schema import parse_pipeline
 from tests.conftest import MODEL_CONFIGS, serve_apps
+from tests.test_mcp_integration import serve_mcp
 
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
 REALTIME = "ws://localhost:8000/modelship/v1/realtime"
@@ -253,6 +254,59 @@ class TestTextConversation:
         _until(ws, "conversation.item.done")
         _send(ws, {"type": "response.create", "response": {"tool_choice": "none"}})
         answered = _until(ws, "response.done")[-1]["response"]
+        assert answered["status"] == "completed"
+        assert _text(answered)
+
+
+@pytest.fixture(scope="module")
+def dice_server():
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer("dice")
+
+    @server.tool()
+    def roll(num_dice: int) -> str:
+        """Roll num_dice six-sided dice and return the total."""
+        return f"total: {num_dice * 3}"
+
+    with serve_mcp(server, 8935) as url:
+        yield url
+
+
+@pytest.mark.integration
+class TestMcpTools:
+    """The pipeline's LLM selects the configured MCP server `dice`: the session lists it as it opens, the model calls
+    its tool, the call runs after the response and the next answer reads its output."""
+
+    @pytest.fixture(autouse=True, scope="class")
+    def _deploy(self, model_deployer, tmp_path_factory, dice_server):
+        config = tmp_path_factory.mktemp("realtime-mcp") / "models.yaml"
+        model = {**LLM, "mcp_servers": ["dice"]}
+        server = {"name": "dice", "url": dice_server, "require_approval": "never"}
+        document = {"models": [model], "pipelines": [CHAT], "mcp": {"servers": [server]}}
+        config.write_text(yaml.dump(document))
+        model_deployer.run("--config", str(config), "--reconcile", log_name="realtime-mcp")
+        model_deployer.forget()
+        yield
+        model_deployer.deploy()
+
+    def test_the_model_calls_the_tool_and_the_next_answer_reads_its_output(self):
+        with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
+            listed = _until(ws, "mcp_list_tools.completed")
+            _until(ws, "conversation.item.done")
+            assert listed[-1]["type"] == "mcp_list_tools.completed"
+            _say(ws, "Roll 2 dice with the roll tool.")
+            choice = {"type": "mcp", "server_label": "dice", "name": "roll"}
+            _send(ws, {"type": "response.create", "response": {"tool_choice": choice}})
+            events = _until(ws, "response.done")
+            assert [e for e in events if e["type"] == "response.mcp_call_arguments.done"], events
+            ran = _until(ws, "response.output_item.done")
+            call = ran[-1]["item"]
+            assert [e["type"] for e in ran][:2] == ["response.mcp_call.in_progress", "response.mcp_call.completed"]
+            assert (call["type"], call["server_label"], call["name"]) == ("mcp_call", "dice", "roll")
+            assert call["output"] == f"total: {int(json.loads(call['arguments'])['num_dice']) * 3}"
+            _send(ws, {"type": "response.create", "response": {"tool_choice": "none"}})
+            answered = _until(ws, "response.done")[-1]["response"]
         assert answered["status"] == "completed"
         assert _text(answered)
 

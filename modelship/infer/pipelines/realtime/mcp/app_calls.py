@@ -1,0 +1,45 @@
+"""`AppMcpCalls`: a pipeline replica's :class:`~modelship.infer.pipelines.realtime.mcp.port.McpCalls`, over the
+gateway's MCP app."""
+
+from modelship.logging import get_logger
+from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
+from modelship.openai.mcp.executor import ServerListing
+from modelship.openai.mcp.policy import ToolPolicy
+from modelship.openai.mcp.route import McpRoute
+from modelship.openai.mcp.servers import ServerRef
+
+logger = get_logger("realtime")
+
+_UNREACHABLE = "the MCP app isn't reachable."
+
+
+class AppMcpCalls:
+    """Lists and calls through the app *route* names; while it names none, or the app isn't ready, a listing or a call
+    fails with that reason."""
+
+    def __init__(self, route: McpRoute):
+        self._route = route
+
+    def configured_servers(self, model: str) -> list[str]:
+        return self._route.servers(model)
+
+    async def list_tools(self, ref: ServerRef) -> ServerListing:
+        handle = self._route.handle()
+        if handle is None:
+            return ServerListing(ListOutcome(error=_UNREACHABLE), ToolPolicy())
+        try:
+            return await handle.list_tools.remote(ref)
+        except Exception as e:
+            logger.exception("Listing an MCP server through the MCP app failed")
+            return ServerListing(ListOutcome(error=f"{type(e).__name__}: {e}"), ToolPolicy())
+
+    async def call_tool(self, ref: ServerRef, name: str, arguments: str, handshake: Handshake | None) -> CallOutcome:
+        handle = self._route.handle()
+        if handle is None:
+            return CallOutcome(error=_UNREACHABLE, failure=McpFailure("tool_execution_error", _UNREACHABLE))
+        try:
+            return await handle.call_tool.remote(ref, name, arguments, handshake)
+        except Exception as e:
+            logger.exception("Calling an MCP tool through the MCP app failed")
+            message = f"{type(e).__name__}: {e}"
+            return CallOutcome(error=message, failure=McpFailure("tool_execution_error", message))

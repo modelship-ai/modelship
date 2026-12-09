@@ -41,42 +41,12 @@ def _invalid_entry(error: ValidationError, index: int) -> ResponsesApiError:
     return _refuse(found.message, param=found.param, code=found.code)
 
 
-def _unsupported(index: int, key: str, message: str) -> ResponsesApiError:
-    return _refuse(message, param=f"tools[{index}].{key}", code="unsupported_parameter")
-
-
 def _checked(entry: ResponsesMcpEntry, index: int) -> str:
     """The URL of the server *entry* names, once the keys that go together or exclude one another are checked."""
-    where = f"tools[{index}]"
-    if entry.server_url is None:
-        if entry.connector_id is not None:
-            raise _unsupported(
-                index,
-                "connector_id",
-                "OpenAI-hosted MCP connectors ('connector_id') are not supported; supply 'server_url'.",
-            )
-        if entry.tunnel_id is not None:
-            raise _unsupported(index, "tunnel_id", "'tunnel_id' is not supported; supply 'server_url'.")
-        raise _refuse(
-            f"Missing mutually exclusive parameters: {where!r}. Ensure you are providing exactly one of: "
-            "'server_url', 'connector_id', or 'tunnel_id'.",
-            param=where,
-            code="missing_mutually_exclusive_parameters",
-        )
-    for key in ("connector_id", "tunnel_id"):
-        if getattr(entry, key) is not None:
-            raise _refuse(
-                f"Mutually exclusive parameters: {where!r}. Ensure you are only providing one of: 'server_url' or "
-                f"{key!r}.",
-                param=where,
-                code="mutually_exclusive_parameters",
-            )
-    if entry.defer_loading:
-        raise _unsupported(index, "defer_loading", "'defer_loading' is not supported.")
-    if entry.allowed_callers is not None:
-        raise _unsupported(index, "allowed_callers", "'allowed_callers' is not supported.")
-    if entry.authorization is not None and any(key.lower() == "authorization" for key in entry.headers or {}):
-        raise _refuse("Cannot specify both 'authorization' parameter and 'Authorization' header.", param="headers")
+    problem = entry.problem(f"tools[{index}]", label_only=False)
+    if problem is not None:
+        raise _refuse(problem.message, param=problem.param, code=problem.code)
+    assert entry.server_url is not None
     return entry.server_url
 
 

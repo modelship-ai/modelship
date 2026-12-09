@@ -42,6 +42,7 @@ from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
 from modelship.openai.realtime_relay import serve_relay
 from modelship.utils.config_schema import RealtimePipelineConfig, parse_pipeline
+from tests.fake_mcp_app import FakeMcpApp
 from tests.test_realtime_turns import Classifier, FakeVad, wake_word
 
 REALTIME = {"name": "assistant", "stt": "whisper", "llm": "qwen", "session_defaults": {"instructions": "Be brief."}}
@@ -270,6 +271,7 @@ def _client(
     speaker: _Tts | None = None,
     vad: FakeVad | None = None,
     classifier: "Classifier | Loader | None" = None,
+    mcp: FakeMcpApp | None = None,
 ) -> TestClient:
     """A gateway app relaying sessions on *pipelines* to the pipeline, held in-process; each session's `_Calls` go
     into *sessions*."""
@@ -281,7 +283,7 @@ def _client(
             sessions.append(calls)
         config = parse_pipeline(pipelines[name]["config"])
         assert isinstance(config, RealtimePipelineConfig)
-        return _Link(_Pipeline(config, calls))
+        return _Link(_Pipeline(config, calls, mcp if mcp is not None else FakeMcpApp()))
 
     @app.websocket("/v1/realtime")
     async def realtime(websocket: WebSocket):
@@ -314,14 +316,18 @@ class Loader:
 class _Pipeline(RealtimePipeline):
     """The realtime pipeline, calling *calls* and finding speech and turn ends with their *vad* and *classifier*."""
 
-    def __init__(self, config: RealtimePipelineConfig, calls: _Calls):
+    def __init__(self, config: RealtimePipelineConfig, calls: _Calls, mcp: FakeMcpApp):
         super().__init__(config, _Routes())  # type: ignore[arg-type]
         self.calls = calls
+        self.mcp = mcp
         given = calls.classifier
         self._smart_turn = given if isinstance(given, Loader) else Loader(given)  # type: ignore[assignment]
 
     def _calls(self, opening: RealtimeOpening):
         return self.calls
+
+    def _mcp(self):
+        return self.mcp
 
     def _vad_factory(self):
         return self.calls.vad.open
@@ -1095,13 +1101,13 @@ class TestTools:
         assert (first.tools, first.tool_choice, first.parallel_tool_calls) == ([LIGHTS], "required", False)
         assert (second.tools, second.tool_choice) == (None, named)
 
-    def test_only_function_tools_are_taken(self):
+    def test_a_response_takes_only_function_tools(self):
         mcp = {"type": "mcp", "server_label": "home", "server_url": "http://ha.local/mcp"}
         with self._session(_Llm()) as ws:
             _open(ws)
-            ws.send_json({"type": "session.update", "session": {"tools": [mcp]}})
+            ws.send_json({"type": "response.create", "response": {"tools": [mcp]}})
             error = ws.receive_json()["error"]
-        assert (error["code"], error["param"]) == ("invalid_value", "session.tools[0].type")
+        assert (error["code"], error["param"]) == ("invalid_value", "response.tools[0].type")
 
 
 def _pcm(seconds: float, rate: int = 24000) -> bytes:

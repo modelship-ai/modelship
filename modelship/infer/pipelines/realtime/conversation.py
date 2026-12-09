@@ -2,11 +2,19 @@
 
 from typing import Any
 
-from modelship.openai.protocol.realtime import AssistantMessage, Item, UserMessage
+from modelship.openai.protocol.realtime import AssistantMessage, Item, McpCall, McpListTools, UserMessage
+from modelship.openai.protocol.responses.adapter import mcp_function_name
 from modelship.utils import random_uuid
 
 # each audio part as the text part of its transcript
 _AS_TEXT = {"input_audio": "input_text", "output_audio": "output_text"}
+
+# what the model reads as the result of an MCP call that hasn't ended, in the words OpenAI's Realtime API gives it
+CALL_PENDING = (
+    "Waiting for the tool result, please politely inform the user that this tool call is still running if they ask "
+    "about it. This exact tool call is already running; do not call this tool or any replacement tool for the same "
+    "work again. Do not use this placeholder as a final result."
+)
 
 
 def _input_part(part: dict[str, Any]) -> dict[str, Any] | None:
@@ -16,12 +24,33 @@ def _input_part(part: dict[str, Any]) -> dict[str, Any] | None:
     return {"type": kind, "text": part["transcript"]} if part["transcript"] else None
 
 
+def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
+    """An `mcp_call` as the function call the model made and the output it got: the tool's result, the error's own
+    message when the call failed, or `CALL_PENDING` while it runs. The item id is the call's id."""
+    name = mcp_function_name(call.server_label, call.name)
+    if call.output is not None:
+        output = call.output
+    elif call.error is not None:
+        output = str(call.error.get("message", ""))
+    else:
+        output = CALL_PENDING
+    return [
+        {"type": "function_call", "call_id": call.id, "name": name, "arguments": call.arguments},
+        {"type": "function_call_output", "call_id": call.id, "output": output},
+    ]
+
+
 def as_input(items: list[Item]) -> list[dict[str, Any]]:
     """*items* as Responses input items: without the Realtime-only `id`, `object` and `status`. Audio, the client's
     or the answer's, becomes its transcript; a message left with no text (a turn that failed or is still being
-    transcribed) is left out."""
-    found = []
+    transcribed) is left out, as is an `mcp_list_tools` item, which the model sees as the functions it can call."""
+    found: list[dict[str, Any]] = []
     for item in items:
+        if isinstance(item, McpListTools):
+            continue
+        if isinstance(item, McpCall):
+            found.extend(_mcp_call_as_input(item))
+            continue
         dumped = item.model_dump(exclude={"id", "object", "status"})
         if isinstance(item, UserMessage | AssistantMessage):
             dumped["content"] = [part for part in map(_input_part, dumped["content"]) if part is not None]

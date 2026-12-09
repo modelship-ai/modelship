@@ -9,6 +9,8 @@ from modelship.infer.base_pipeline import BasePipeline
 from modelship.infer.infer_config import get_disconnect_registry
 from modelship.infer.pipelines.realtime.calls import PipelineCalls
 from modelship.infer.pipelines.realtime.input.turns import VadStreamFactory
+from modelship.infer.pipelines.realtime.mcp.app_calls import AppMcpCalls
+from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.model_calls import ModelCalls
 from modelship.infer.pipelines.realtime.session import refuse, serve_session
 from modelship.infer.pipelines.relay import (
@@ -150,7 +152,13 @@ class RealtimePipeline(BasePipeline):
             error = RealtimeError(message=f"Pipeline {self.config.name!r} isn't ready yet.", type="server_error")
             await refuse(channel, error)
             return
-        await serve_session(channel, self.config, self._calls(opening), self._vad_factory(), self._smart_turn)
+        await serve_session(
+            channel, self.config, self._calls(opening), self._mcp(), self._vad_factory(), self._smart_turn
+        )
+
+    def _mcp(self) -> McpCalls:
+        """How a session reaches MCP servers: through the gateway's MCP app."""
+        return AppMcpCalls(self.routes.mcp)
 
     def _calls(self, opening: RealtimeOpening) -> PipelineCalls:
         """How the session *opening* opens calls the pipeline's models."""

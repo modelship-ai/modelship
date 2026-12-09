@@ -31,6 +31,10 @@ from modelship.infer.pipelines.realtime.input.turn_end import TurnClassifier, Tu
 from modelship.infer.pipelines.realtime.input.turn_input import RecordedInput, StreamedInput, TurnInput
 from modelship.infer.pipelines.realtime.input.turns import MAX_TURN_MS, TurnDetector, VadStream, VadStreamFactory
 from modelship.infer.pipelines.realtime.items import ConversationItems
+from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner
+from modelship.infer.pipelines.realtime.mcp.config import check_tools
+from modelship.infer.pipelines.realtime.mcp.listings import McpListings
+from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.infer.pipelines.realtime.output.responder import Responder
 from modelship.infer.pipelines.realtime.output.response import ActiveResponse
@@ -54,7 +58,9 @@ from modelship.openai.protocol.realtime import (
     ResponseCancel,
     ResponseCreate,
     SemanticVad,
+    SessionFields,
     SessionUpdate,
+    Tool,
     UserMessage,
     VoiceTurnDetection,
     error_event,
@@ -145,10 +151,12 @@ async def serve_session(
     channel: Channel,
     config: RealtimePipelineConfig,
     calls: PipelineCalls,
+    mcp: McpCalls,
     vad: VadStreamFactory | None = None,
     classifiers: TurnClassifierLoader | None = None,
 ) -> None:
-    """Runs one session on *config* until the client leaves; *calls* is how it calls the pipeline's models, *vad*
+    """Runs one session on *config* until the client leaves; *calls* is how it calls the pipeline's models, *mcp* how
+    it reaches MCP servers, *vad*
     opens what server turn detection runs to find speech and wake words, and *classifiers* builds what tells semantic
     VAD whether a turn is finished; each None without speech detection."""
     refusal = _refusal(config, calls)
@@ -159,7 +167,7 @@ async def serve_session(
     if isinstance(stt, RealtimeError):
         await refuse(channel, stt)
         return
-    session = Session(channel, config, calls, stt, vad, classifiers)
+    session = Session(channel, config, calls, mcp, stt, vad, classifiers)
     detection = session.state.audio.input.turn_detection
     if isinstance(detection, SemanticVad) and (error := await session.load_classifier()) is not None:
         await refuse(channel, error)
@@ -175,6 +183,7 @@ class Session:
         channel: Channel,
         config: RealtimePipelineConfig,
         calls: PipelineCalls,
+        mcp: McpCalls,
         stt: SttCapabilities | None,
         vad: VadStreamFactory | None = None,
         classifiers: TurnClassifierLoader | None = None,
@@ -194,8 +203,28 @@ class Session:
         self.playback = Playback()
         # what each spoken message said, by item id
         spoken: dict[str, Spoken] = {}
-        self.items = ConversationItems(self.conversation, self.send, spoken, self._stopped_playing)
-        self.responder = Responder(config, calls, self.state, self.conversation, self.playback, spoken, self.send)
+        # the MCP servers' listings, and the configured servers a realtime session lists as it opens
+        self._listing_tasks = BackgroundTasks()
+        self.listings = McpListings(mcp, self.conversation, self.send, self._listing_tasks)
+        # the calls the model made to MCP tools, which run after their response
+        self._call_tasks = BackgroundTasks()
+        self._call_runner = McpCallRunner(mcp, self.conversation, self.send, self._call_tasks)
+        llm = self.realtime.llm
+        self._configured = mcp.configured_servers(llm) if llm is not None and self.state.type == "realtime" else []
+        self.items = ConversationItems(
+            self.conversation, self.send, spoken, self._stopped_playing, self.listings.forget
+        )
+        self.responder = Responder(
+            config,
+            calls,
+            self.state,
+            self.conversation,
+            self.playback,
+            spoken,
+            self.send,
+            self.listings,
+            self._call_runner.spawn,
+        )
         self.active: ActiveResponse | None = None
         # server VAD, while the session's turn detection is on
         self.turns: TurnDetector | None = None
@@ -243,6 +272,7 @@ class Session:
         if self.state.type == "realtime":
             conversation = {"id": self.conversation.id, "object": "realtime.conversation"}
             await self.send(server_event("conversation.created", conversation=conversation))
+        self.listings.open(self._configured)
         expiry = asyncio.ensure_future(self._expire())
         try:
             while (message := await self.channel.receive()) is not None:
@@ -263,6 +293,7 @@ class Session:
         self.input.drop()
         self._replies.cancel()
         self._retired_feeds.cancel()
+        self._listing_tasks.cancel()
         if self.transcriptions is not None:
             # a cancelled streamed transcription closes its stream as it ends
             self.transcriptions.cancel()
@@ -272,6 +303,8 @@ class Session:
             await self.turns.close()
         if self.active is not None:
             await self.active.abandon()
+        # after the response: one that was ending hands its calls over as it stops
+        self._call_tasks.cancel()
 
     async def _expire(self) -> None:
         """Ends the session once it reaches its maximum duration, as OpenAI does."""
@@ -313,6 +346,9 @@ class Session:
         update = event.session
         if (error := check_update(self.state, update, self.config, self.buffer.seconds > 0)) is not None:
             return error
+        tools = self._given_tools(update)
+        if tools is not None and (error := self._check_tools(tools)) is not None:
+            return error
         if asks_semantic_vad(update) and (error := await self.load_classifier()) is not None:
             return error
         if apply_update(self.state, update):
@@ -320,7 +356,18 @@ class Session:
         if ignored := sorted(update.model_extra or {}):
             logger.debug("Realtime session %s: ignoring session fields not used yet: %s", self.state.id, ignored)
         await self.send(session_event("session.updated", self.state))
+        self.listings.update(tools)
         return None
+
+    @staticmethod
+    def _given_tools(update: SessionFields) -> list[Tool] | None:
+        """The `tools` *update* gives, None when it gives none; `null` clears them."""
+        if "tools" not in update.model_fields_set:
+            return None
+        return update.tools if update.tools is not None else []
+
+    def _check_tools(self, tools: list[Tool]) -> RealtimeError | None:
+        return check_tools(tools, self._configured) or self.listings.check(tools)
 
     # responses
 
