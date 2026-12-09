@@ -48,6 +48,7 @@ from modelship.openai.protocol import (
     DeltaMessage,
     DeltaToolCall,
     FunctionCall,
+    PromptTokenUsageInfo,
     ToolCall,
     UsageInfo,
     random_uuid,
@@ -598,6 +599,9 @@ async def stream_chat_completion(
                 total_tokens=num_prompt_tokens + completion_tokens,
                 completion_tokens_details=CompletionTokenUsageInfo(reasoning_tokens=reasoning_tokens)
                 if reasoning_tokens is not None
+                else None,
+                prompt_tokens_details=PromptTokenUsageInfo(cached_tokens=last_res.num_cached_tokens)
+                if last_res is not None and last_res.num_cached_tokens
                 else None,
             ),
         )
