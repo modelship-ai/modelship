@@ -18,7 +18,7 @@ import ray
 from ray import exceptions as ray_exceptions
 
 from modelship.logging import get_logger
-from modelship.state.base import JsonValue, StateStore, StateStoreUnavailableError, normalize_prefix
+from modelship.state.base import JsonValue, LogEntry, StateStore, StateStoreUnavailableError, normalize_prefix
 from modelship.utils import head_node_options
 from modelship.utils.runtime_env import MEMORY_STORE_ENV_VARS, build_env_vars, cluster_env_vars
 
@@ -133,6 +133,9 @@ class MemoryStoreActor(StateStore):
         self._maybe_sweep(now)
         return True
 
+    def append_many(self, key: str, entries: list[LogEntry], *, ttl_seconds: float | None = None) -> int:
+        return sum(self.append(key, entry.position, entry.value, ttl_seconds=ttl_seconds) for entry in entries)
+
     def append_and_set(
         self,
         log_key: str,
@@ -184,6 +187,9 @@ class MemoryStoreActor(StateStore):
         self, key: str, position: int, value: JsonValue, *, ttl_seconds: float | None = None
     ) -> bool:
         return self.append(key, position, value, ttl_seconds=ttl_seconds)
+
+    async def append_many_async(self, key: str, entries: list[LogEntry], *, ttl_seconds: float | None = None) -> int:
+        return self.append_many(key, entries, ttl_seconds=ttl_seconds)
 
     async def append_and_set_async(
         self,
@@ -282,6 +288,9 @@ class MemoryStateStore(StateStore):
         self, key: str, position: int, value: JsonValue, *, ttl_seconds: float | None = None
     ) -> bool:
         return await self._acall("append_async", key, position, value, ttl_seconds=ttl_seconds)
+
+    async def append_many_async(self, key: str, entries: list[LogEntry], *, ttl_seconds: float | None = None) -> int:
+        return await self._acall("append_many_async", key, entries, ttl_seconds=ttl_seconds)
 
     async def append_and_set_async(
         self,

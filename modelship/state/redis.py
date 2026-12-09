@@ -28,7 +28,7 @@ from redis.exceptions import ResponseError, WatchError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from modelship.logging import get_logger
-from modelship.state.base import JsonValue, StateStore, StateStoreUnavailableError, normalize_prefix
+from modelship.state.base import JsonValue, LogEntry, StateStore, StateStoreUnavailableError, normalize_prefix
 
 logger = get_logger("startup")
 
@@ -157,6 +157,25 @@ class RedisStateStore(StateStore):
             if ttl_seconds is not None:
                 await self._async().pexpire(self._slug(key), cast(int, self._px(ttl_seconds)))
         return True
+
+    async def append_many_async(self, key: str, entries: list[LogEntry], *, ttl_seconds: float | None = None) -> int:
+        slug, px = self._slug(key), self._px(ttl_seconds)
+        with _mapped(f"redis xadd {len(entries)} to {key!r}"):
+            async with self._async().pipeline(transaction=False) as pipe:
+                for entry in entries:
+                    pipe.xadd(slug, {"data": json.dumps(entry.value)}, id=f"{entry.position}-0")
+                results = await pipe.execute(raise_on_error=False)
+            for result in results:
+                # an entry not past the log's last one is refused, as in append_async
+                if isinstance(result, Exception) and not (
+                    isinstance(result, ResponseError) and "equal or smaller" in str(result)
+                ):
+                    raise result
+            added = sum(not isinstance(result, Exception) for result in results)
+            # as append_async, only an append refreshes the expiry
+            if added and px is not None:
+                await self._async().pexpire(slug, px)
+        return added
 
     async def append_and_set_async(
         self,

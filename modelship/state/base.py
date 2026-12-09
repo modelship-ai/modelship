@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 # JSON/YAML-serializable value. Kept deliberately narrow so every backend (file,
 # Ray-actor, ConfigMap, Redis) can store it without custom encoders.
@@ -34,6 +35,14 @@ def normalize_prefix(prefix: str) -> str:
     ``"responses/u1/"`` — still matches ``"responses/u1/x"`` instead of never
     matching due to a literal ``"//"`` in the comparison."""
     return "/".join(p for p in prefix.split("/") if p)
+
+
+@dataclass(frozen=True)
+class LogEntry:
+    """One entry of an append-only log: its *value* at *position* (from 1)."""
+
+    position: int
+    value: JsonValue
 
 
 class StateStoreUnavailableError(Exception):
@@ -90,6 +99,11 @@ class StateStore(ABC):
     ) -> bool:
         """Add *value* at *position* (from 1) to the log at *key*, creating it if absent.
         Refused, returning ``False``, unless *position* is past the log's last entry."""
+
+    @abstractmethod
+    async def append_many_async(self, key: str, entries: list[LogEntry], *, ttl_seconds: float | None = None) -> int:
+        """``append_async`` for each of *entries*, in order, as one call to the backend; an entry not past the log's
+        last one is skipped. The number added."""
 
     @abstractmethod
     async def append_and_set_async(

@@ -31,7 +31,7 @@ import ray
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import McpState
 from modelship.openai.protocol.base import random_uuid
-from modelship.state import StateStore
+from modelship.state import LogEntry, StateStore
 from modelship.utils import head_node_options
 
 logger = get_logger("api")
@@ -490,12 +490,16 @@ def _stream_key(identity: str, response_id: str) -> str:
     return f"{_STREAM_NAMESPACE}/{identity}/{response_id}"
 
 
-async def append_stream_event(store: StateStore, identity: str, response_id: str, event: dict) -> None:
-    """Durably buffer one streamed event for later replay (background+stream resume)."""
-    sequence_number = event.get("sequence_number")
-    if isinstance(sequence_number, int):
-        await store.append_async(
-            _stream_key(identity, response_id), sequence_number + 1, event, ttl_seconds=stream_buffer_ttl_seconds()
+async def append_stream_events(store: StateStore, identity: str, response_id: str, events: list[dict]) -> None:
+    """Durably buffer streamed *events*, in order, in one store call, for later replay (background+stream resume)."""
+    entries = [
+        LogEntry(event["sequence_number"] + 1, event)
+        for event in events
+        if isinstance(event.get("sequence_number"), int)
+    ]
+    if entries:
+        await store.append_many_async(
+            _stream_key(identity, response_id), entries, ttl_seconds=stream_buffer_ttl_seconds()
         )
 
 

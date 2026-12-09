@@ -20,11 +20,12 @@ import time
 from urllib.parse import ParseResult, parse_qs, quote, urlencode, urlparse, urlsplit, urlunsplit
 
 from modelship.metrics import STATE_STORE_OPERATION_DURATION_SECONDS, STATE_STORE_OPERATIONS_TOTAL
-from modelship.state.base import JsonValue, StateStore, StateStoreUnavailableError
+from modelship.state.base import JsonValue, LogEntry, StateStore, StateStoreUnavailableError
 from modelship.state.memory import MemoryStateStore, MemoryStoreActor
 
 __all__ = [
     "JsonValue",
+    "LogEntry",
     "MemoryStateStore",
     "MemoryStoreActor",
     "StateStore",
@@ -131,6 +132,9 @@ class _InstrumentedStateStore(StateStore):
         self, key: str, position: int, value: JsonValue, *, ttl_seconds: float | None = None
     ) -> bool:
         return await self._arun("append", self._inner.append_async(key, position, value, ttl_seconds=ttl_seconds))
+
+    async def append_many_async(self, key: str, entries: list[LogEntry], *, ttl_seconds: float | None = None) -> int:
+        return await self._arun("append_many", self._inner.append_many_async(key, entries, ttl_seconds=ttl_seconds))
 
     async def append_and_set_async(
         self,
