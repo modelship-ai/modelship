@@ -311,12 +311,14 @@ async def _mcp_listings(store: StateStore, identity: str, record: dict, entries:
 
 @dataclass
 class History:
-    """A stored conversation up to one point, as a continuing request needs it.
-    :func:`history_async` builds one per log entry; the gateway's /v1/responses
-    paths read it through ``resolve_previous``."""
+    """A conversation up to one point, as a continuing request needs it.
+    :func:`history_async` builds one per log entry, the gateway's /v1/responses
+    paths read it through a ``HistorySource`` (``openai/responses/history.py``),
+    and a WebSocket connection keeps its own for the store:false turns it ran,
+    with no *position* since the store doesn't hold them."""
 
     items: list[dict]
-    position: dict
+    position: dict | None
     mcp_listings: dict[str, dict]
     mcp: McpState
 

@@ -3,7 +3,7 @@ import json
 from typing import Any
 
 from modelship.openai.protocol import ChatCompletionRequest, ResponsesRequest
-from modelship.openai.utils.responses import as_input_items
+from modelship.openai.responses.history import as_input_items
 
 
 def chat_key(request: ChatCompletionRequest, identity: str) -> str:

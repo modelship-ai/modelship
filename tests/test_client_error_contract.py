@@ -107,7 +107,7 @@ def gateway():
         patch("modelship.openai.api.serve.get_replica_context") as ctx,
         patch.dict(_ModelshipAPI._handle_response.__globals__, {"configure_logging": lambda: None}),
         patch("modelship.openai.api.get_disconnect_registry", return_value=registry),
-        patch("modelship.openai.utils.responses.get_disconnect_registry", return_value=registry),
+        patch("modelship.openai.responses.background.get_disconnect_registry", return_value=registry),
         patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()),
     ):
         ctx.return_value.app_name = "test-gateway"
@@ -322,7 +322,7 @@ def test_a_background_failure_is_stored_without_its_text(gateway, result, caplog
 
 
 def test_a_background_dispatch_failure_is_stored_without_its_text(gateway, caplog):
-    with patch("modelship.openai.utils.responses.get_disconnect_registry", side_effect=RuntimeError(MARKER)):
+    with patch("modelship.openai.responses.background.get_disconnect_registry", side_effect=RuntimeError(MARKER)):
         record = _background_record(gateway.client)
 
     assert record.json()["error"]["code"] == "server_error"

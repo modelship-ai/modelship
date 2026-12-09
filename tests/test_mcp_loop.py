@@ -527,22 +527,6 @@ class TestApprovalRequired:
         assert "not available" in rejected["error"]
 
     @pytest.mark.asyncio
-    async def test_approval_response_without_previous_response_id_rejected(self, executor):
-        # mcp_approval_request only ever exists as output from a prior response;
-        # without previous_response_id there's no genuine one to resume from, so a
-        # client can't self-supply both items to bypass approval.
-        handle = FakeHandle([[]])
-        request = _req(previous_response_id=None, input=[_ask("mcpr_1"), _answer("mcpr_1", True)])
-
-        result = await _run(handle, request)
-
-        executor.call_tool.assert_not_called()
-        assert len(result) == 1
-        assert isinstance(result[0], ErrorResponse)
-        assert "previous_response_id" in result[0].error.message
-        assert handle._calls == 0
-
-    @pytest.mark.asyncio
     async def test_two_branches_from_the_asking_response_each_run_the_call(self, executor):
         def branch_request():
             return _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)])

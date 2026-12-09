@@ -98,12 +98,14 @@ def _rejection(message: str, *, param: str | None = None) -> ApprovalRejectionEr
 
 
 def _unknown_approval_rejection(request_id: Any) -> ApprovalRejectionError:
-    return _rejection(f"mcp_approval_response references unknown approval_request_id {request_id!r}.")
+    return _rejection(
+        f"The following MCP approval requests have approval responses but weren't passed as input: {request_id}"
+    )
 
 
 def resolve_approvals(state: McpState, turn_input: list[Any], mcp_labels: Collection[str]) -> list[Approval]:
-    """Resolve the ``mcp_approval_response`` items of *turn_input* (a continued
-    request's own new input) against its parent's *state*. *mcp_labels* are the
+    """Resolve the ``mcp_approval_response`` items of *turn_input* (a request's own
+    new input) against its parent's *state*, empty for a request with no parent. *mcp_labels* are the
     ``server_label`` of every ``mcp`` tool the request sends.
 
     Raises :class:`ApprovalRejectionError` for an unknown request id, a

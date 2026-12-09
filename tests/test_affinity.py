@@ -2,9 +2,9 @@ import pytest
 
 from modelship.openai.mcp.approvals import McpState
 from modelship.openai.protocol import ChatCompletionRequest, ResponsesRequest
+from modelship.openai.responses import history as responses_history
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils import affinity
-from modelship.openai.utils import responses as responses_utils
 from modelship.state import MemoryStoreActor
 
 SYSTEM = {"role": "system", "content": "You are helpful."}
@@ -57,10 +57,10 @@ class TestResponsesKey:
             "resp_1",
             response={"id": "resp_1", "object": "response", "status": "completed", "output": [answer]},
             parent=None,
-            input_items=responses_utils.as_input_items(first.input),
+            input_items=responses_history.as_input_items(first.input),
             mcp=McpState(),
         )
-        history = await responses_utils.resolve_previous(store, "alice", "resp_1")
+        history = await responses_history.resolve_previous(store, "alice", "resp_1")
         second = ResponsesRequest(input=[*history.items, _user("Where do I live?")], instructions="Be brief.")
 
         assert affinity.responses_key(first, "alice") == affinity.responses_key(second, "alice")

@@ -5,6 +5,8 @@ The models.yaml schemas live in modelship/utils/config_schema.py, re-exported be
 
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 import ray
 from ray.exceptions import RayActorError
@@ -196,3 +198,19 @@ class RawRequestProxy:
             reset_disconnect_registry()
             self._registry = get_disconnect_registry()
             return False
+
+
+@dataclass(frozen=True)
+class CallContext:
+    """Who a Responses call is for, as the gateway, a realtime session and the MCP app pass it to `respond`: the
+    client's headers, the disconnect registry that stops the call (None when nothing watches it), the gateway's
+    request id and the caller's identity."""
+
+    headers: dict[str, str]
+    registry: Any
+    request_id: str
+    identity: str
+
+    def proxy(self) -> RawRequestProxy:
+        """The FastAPI request a loader reads, rebuilt in the replica."""
+        return RawRequestProxy(self.registry, self.headers, self.request_id, self.identity)

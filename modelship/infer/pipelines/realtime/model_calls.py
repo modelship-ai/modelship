@@ -8,6 +8,7 @@ from typing import Any, cast
 from ray.exceptions import RayActorError, RayTaskError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
+from modelship.infer.infer_config import CallContext
 from modelship.infer.pipelines.realtime.calls import Answer
 from modelship.infer.pipelines.routes import ModelRoutes, ModelState
 from modelship.logging import get_logger
@@ -30,23 +31,17 @@ logger = get_logger("realtime")
 
 
 async def _respond_stream(
-    handle: DeploymentHandle,
-    request: ResponsesRequest,
-    headers: dict[str, str],
-    registry: Any,
-    identity: str,
-    session_id: str,
+    handle: DeploymentHandle, request: ResponsesRequest, call: CallContext, session_id: str
 ) -> AsyncGenerator[Any, None]:
     """*handle*'s streamed answer to *request*, routed on *session_id*; a validation failure in the replica comes
-    back as an ErrorResponse. Closed early, it cancels the call and tells the replica through *registry*."""
-    req_id = random_uuid()
+    back as an ErrorResponse. Closed early, it cancels the call and tells the replica through *call*'s registry."""
     stream = cast(
         "DeploymentResponseGenerator[Any]",
-        handle.respond.options(stream=True, session_id=session_id).remote(request, headers, registry, req_id, identity),
+        handle.respond.options(stream=True, session_id=session_id).remote(request, call),
     )
     # a refusal ends the call in the replica
     refused = False
-    abandon = partial(_mark_disconnected, registry, req_id)
+    abandon = partial(_mark_disconnected, call.registry, call.request_id)
     async with RemoteStream(stream, on_abandon=abandon, ended=lambda: refused) as events:
         try:
             async for event in events:
@@ -82,7 +77,8 @@ class ModelCalls:
         handle = self._routes.handle(model)
         if handle is None:
             return None
-        return _respond_stream(handle, request, self._headers, self._registry, self._identity, session_id)
+        call = CallContext(self._headers, self._registry, random_uuid(), self._identity)
+        return _respond_stream(handle, request, call, session_id)
 
     async def stt_capabilities(self, model: str) -> SttCapabilities | None:
         handle = self._routes.handle(model)

@@ -13,8 +13,8 @@ from pydantic import ValidationError
 from modelship.openai.mcp.entry import ResponsesMcpEntry
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import create_error_response
+from modelship.openai.responses.errors import ResponsesApiError
 from modelship.openai.utils.openai_errors import given, param_path, problem_of
-from modelship.openai.utils.responses import ResponsesApiError
 
 # the union members pydantic names in an error's location, which aren't part of the param path
 _POLICY_TAGS = frozenset({"names", "object", "mode"})

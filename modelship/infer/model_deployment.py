@@ -12,7 +12,13 @@ from modelship.deploy.replica_reports import report_initialised, report_load_fai
 from modelship.deploy.request_router import AffinityRouter, Routing, StickyRouter
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.deployment_base import DeploymentBase
-from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig, ModelUsecase, RawRequestProxy
+from modelship.infer.infer_config import (
+    CallContext,
+    ModelLoader,
+    ModelshipModelConfig,
+    ModelUsecase,
+    RawRequestProxy,
+)
 from modelship.infer.sherpa_onnx.registry import is_streaming
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import (
@@ -186,20 +192,11 @@ class ModelDeployment(DeploymentBase):
             GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
             yield client_safe(result)
 
-    async def respond(
-        self,
-        request: ResponsesRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-        response_id: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
+    async def respond(self, request: ResponsesRequest, call: CallContext, response_id: str | None = None):
+        self._set_request_id(call.request_id)
+        self._set_identity(call.identity)
         start = time.monotonic()
-        result = await self.infer.create_response(request, proxy, response_id=response_id)
+        result = await self.infer.create_response(request, call.proxy(), response_id=response_id)
         if isinstance(result, AsyncGenerator):
             try:
                 async for chunk in result:

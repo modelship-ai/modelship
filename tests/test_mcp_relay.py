@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from modelship.infer import infer_config
+from modelship.infer.infer_config import CallContext
 from modelship.openai.mcp import relay
 from modelship.openai.mcp.loop import McpLoopContext, McpOutcome
 from modelship.openai.protocol import ErrorResponse, ResponseObject, ResponsesRequest, create_error_response
@@ -63,7 +64,7 @@ def _registry() -> MagicMock:
 async def _run(stream: _Stream, *, stream_events=True, registry=None, context=None):
     context = context if context is not None else McpLoopContext()
     request = ResponsesRequest(model="m", input="hi", stream=stream_events)
-    gen = relay.run_on_mcp_app(_app(stream), _model(), request, context, {}, registry, "req_1", "anon")
+    gen = relay.run_on_mcp_app(_app(stream), _model(), request, context, CallContext({}, registry, "req_1", "anon"))
     return [item async for item in gen], context
 
 
@@ -93,10 +94,17 @@ class TestRelay:
         app = _app(stream)
         request = ResponsesRequest(model="m", input="hi", stream=True)
         with patch.object(infer_config, "get_disconnect_registry", return_value=registry):
-            gen = relay.run_on_mcp_app(app, _model(), request, McpLoopContext(), {}, None, "req_1", "anon", "resp_1")
+            gen = relay.run_on_mcp_app(
+                app, _model(), request, McpLoopContext(), CallContext({}, None, "req_1", "anon"), "resp_1"
+            )
             [item async for item in gen]
         args = app.respond.options.return_value.remote.call_args.args
-        assert (args[1], args[4], args[5], args[7]) == ("gw.m-0123456789", registry, "req_1", "resp_1")
+        assert (args[1], args[3].registry, args[3].request_id, args[4]) == (
+            "gw.m-0123456789",
+            registry,
+            "req_1",
+            "resp_1",
+        )
 
 
 class TestNoFirstItem:
@@ -105,7 +113,9 @@ class TestNoFirstItem:
         monkeypatch.setattr(relay, "FIRST_ITEM_TIMEOUT_S", 0.01)
         stream = _Stream(CREATED, hang=True)
         request = ResponsesRequest(model="m", input="hi", stream=True)
-        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), {}, _registry(), "r", "a")
+        gen = relay.run_on_mcp_app(
+            _app(stream), _model(), request, McpLoopContext(), CallContext({}, _registry(), "r", "a")
+        )
         # read as the HTTP caller does: it stops at the error and never resumes or closes the generator
         first = await gen.__anext__()
         assert isinstance(first, ErrorResponse)
@@ -127,7 +137,9 @@ class TestFailures:
     async def test_a_client_that_leaves_cancels_the_apps_stream(self):
         stream = _Stream(CREATED, COMPLETED)
         request = ResponsesRequest(model="m", input="hi", stream=True)
-        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), {}, _registry(), "r", "a")
+        gen = relay.run_on_mcp_app(
+            _app(stream), _model(), request, McpLoopContext(), CallContext({}, _registry(), "r", "a")
+        )
         assert await gen.__anext__() == CREATED
         await gen.aclose()
         assert stream.cancelled
@@ -136,7 +148,9 @@ class TestFailures:
     async def test_a_client_that_leaves_after_the_terminal_event_leaves_the_stream_alone(self):
         stream = _Stream(CREATED, COMPLETED)
         request = ResponsesRequest(model="m", input="hi", stream=True)
-        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), {}, _registry(), "r", "a")
+        gen = relay.run_on_mcp_app(
+            _app(stream), _model(), request, McpLoopContext(), CallContext({}, _registry(), "r", "a")
+        )
         assert [await gen.__anext__(), await gen.__anext__()] == [CREATED, COMPLETED]
         await gen.aclose()
         assert not stream.cancelled

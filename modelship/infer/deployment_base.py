@@ -23,9 +23,7 @@ class DeploymentBase:
     async def generate(self, request, request_headers, disconnect_registry, request_id=None, identity=None):
         yield _NOT_SUPPORTED
 
-    async def respond(
-        self, request, request_headers, disconnect_registry, request_id=None, identity=None, response_id=None
-    ):
+    async def respond(self, request, call, response_id=None):
         yield _NOT_SUPPORTED
 
     async def embed(self, request, request_headers, disconnect_registry, request_id=None, identity=None):

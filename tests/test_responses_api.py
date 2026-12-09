@@ -21,7 +21,7 @@ from modelship.openai.api import ModelshipAPI, _error_response
 from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses import ResponseObject, ResponseOutputMessage, ResponseOutputText, ResponseUsage
-from modelship.openai.utils.responses import ResponsesApiError
+from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
 from tests.conftest import build_gateway, wire_mcp_app
 
@@ -404,6 +404,18 @@ class TestPreviousResponseIdResolution:
         assert exc.value.err.error.param == "previous_response_id"
         body = json.loads(bytes(_error_response(exc.value.err).body))
         assert body["error"]["code"] == "previous_response_not_found"
+
+    @pytest.mark.asyncio
+    async def test_an_approval_without_previous_response_id_is_refused_before_any_call(self, api):
+        handle = _wire(api, _response_gen())
+        answer = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
+        request = ResponsesRequest(model="m", input=[answer])
+
+        with pytest.raises(ResponsesApiError) as exc:
+            await api.create_response(request, _raw_request())
+        assert exc.value.status_code == 400
+        assert exc.value.err.error.message.endswith("weren't passed as input: mcpr_1")
+        handle.respond.options.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_malformed_previous_response_id_is_404(self, api):

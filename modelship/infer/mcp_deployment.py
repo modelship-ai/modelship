@@ -13,13 +13,13 @@ loading is stopped.
 """
 
 import asyncio
-from typing import Any
 
 from ray import serve
 from ray.serve.handle import DeploymentHandle
 
 from modelship.deploy.deploy_coordinator import find_coordinator
 from modelship.deploy.replica_reports import report_initialised, report_stopping
+from modelship.infer.infer_config import CallContext
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import stamp_gateway
 from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
@@ -74,18 +74,15 @@ class McpDeployment:
         request: ResponsesRequest,
         model_app: str,
         context: McpLoopContext,
-        headers: dict[str, str],
-        registry: Any,
-        req_id: str,
-        identity: str,
+        call: CallContext,
         response_id: str | None = None,
     ):
-        """Runs *request* against the model app *model_app* and streams its events, as `stream_mcp_response` does."""
+        """Runs *request* against the model app *model_app* for *call* and streams its events, as
+        `stream_mcp_response` does."""
         async for item in stream_mcp_response(
             self._model(model_app),
             request,
-            (headers, registry, req_id),
-            identity,
+            call,
             egress=self._egress,
             context=context,
             response_id=response_id,

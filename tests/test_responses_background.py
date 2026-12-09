@@ -13,9 +13,9 @@ from ray.exceptions import RayTaskError
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import ResponsesRequest
+from modelship.openai.responses.background import _StreamBuffer
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
-from modelship.openai.utils.responses import _StreamBuffer
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
 from tests.conftest import CancellableStream, build_gateway, wire_mcp_app
 
@@ -25,12 +25,12 @@ _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
 
 @pytest.fixture(autouse=True)
 def _fake_disconnect_registry():
-    """`utils.responses` imports `get_disconnect_registry` directly, so the
+    """`responses.background` imports `get_disconnect_registry` directly, so the
     conftest-level patch on `infer_config`'s copy doesn't reach it — fake it here."""
     registry = MagicMock()
     registry.set.remote = AsyncMock()
     registry.is_set.remote = AsyncMock(return_value=False)
-    with patch("modelship.openai.utils.responses.get_disconnect_registry", return_value=registry):
+    with patch("modelship.openai.responses.background.get_disconnect_registry", return_value=registry):
         yield registry
 
 
@@ -130,10 +130,10 @@ def _wire(api, side_effect):
 
 def _background_gen_factory(text="hello background!", status="completed"):
     """A fake `handle.respond` remote-call side effect: reads the injected
-    `response_id` (positional arg 5) so the terminal event's id matches the placeholder's."""
+    `response_id` (positional arg 2) so the terminal event's id matches the placeholder's."""
 
     def _make_gen(*args, **kwargs):
-        response_id = args[5] if len(args) > 5 else kwargs.get("response_id")
+        response_id = args[2] if len(args) > 2 else kwargs.get("response_id")
 
         async def gen():
             yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
@@ -161,7 +161,7 @@ def _completes_after_callback_factory(callback, text="hello background!"):
     and `completed` events, racing it against the completion write."""
 
     def _make_gen(*args, **kwargs):
-        response_id = args[5] if len(args) > 5 else kwargs.get("response_id")
+        response_id = args[2] if len(args) > 2 else kwargs.get("response_id")
 
         async def gen():
             yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
@@ -190,7 +190,7 @@ def _hanging_gen_factory(started: asyncio.Event, release: asyncio.Event):
     blocks on `release`, simulating a run still in flight."""
 
     def _make_gen(*args, **kwargs):
-        response_id = args[5] if len(args) > 5 else kwargs.get("response_id")
+        response_id = args[2] if len(args) > 2 else kwargs.get("response_id")
 
         async def gen():
             yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
@@ -285,7 +285,7 @@ def _mcp_app(output: list | None = None, seen: dict | None = None):
     """A ready MCP app's handle whose stream completes the response with *output*; *seen* gets each call's args."""
     app = MagicMock()
 
-    async def respond(request, model_app, context, headers, registry, req_id, identity, response_id=None):
+    async def respond(request, model_app, context, call, response_id=None):
         if seen is not None:
             seen.update(context=context, response_id=response_id)
         yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
@@ -683,7 +683,7 @@ class TestBackgroundStream:
         # A real gap between events so the tailer's poll observes `response.created`
         # while buffered, rather than racing a drain task that finishes first.
         def _slow_gen_factory(*args, **kwargs):
-            response_id = args[5] if len(args) > 5 else kwargs.get("response_id")
+            response_id = args[2] if len(args) > 2 else kwargs.get("response_id")
 
             async def gen():
                 yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
@@ -833,8 +833,8 @@ class TestStreamBufferOrdering:
             writes.append([event["sequence_number"] for event in events])
 
         with (
-            patch("modelship.openai.utils.responses.responses_state.append_stream_events", fake_append),
-            patch("modelship.openai.utils.responses.responses_state.discard_stream_buffer", AsyncMock()),
+            patch("modelship.openai.responses.background.responses_state.append_stream_events", fake_append),
+            patch("modelship.openai.responses.background.responses_state.discard_stream_buffer", AsyncMock()),
         ):
             buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
             buf.append({"sequence_number": 0})
@@ -857,8 +857,8 @@ class TestStreamBufferOrdering:
             order.append("discard")
 
         with (
-            patch("modelship.openai.utils.responses.responses_state.append_stream_events", fake_append),
-            patch("modelship.openai.utils.responses.responses_state.discard_stream_buffer", fake_discard),
+            patch("modelship.openai.responses.background.responses_state.append_stream_events", fake_append),
+            patch("modelship.openai.responses.background.responses_state.discard_stream_buffer", fake_discard),
         ):
             buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
             buf.append({"sequence_number": 0})
@@ -877,8 +877,8 @@ class TestStreamBufferOrdering:
                 raise StateStoreUnavailableError("down")
 
         with (
-            patch("modelship.openai.utils.responses.responses_state.append_stream_events", fake_append),
-            patch("modelship.openai.utils.responses.responses_state.discard_stream_buffer", AsyncMock()),
+            patch("modelship.openai.responses.background.responses_state.append_stream_events", fake_append),
+            patch("modelship.openai.responses.background.responses_state.discard_stream_buffer", AsyncMock()),
         ):
             buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
             buf.append({"sequence_number": 0})

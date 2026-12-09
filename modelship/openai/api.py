@@ -4,7 +4,6 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Annotated, Any, cast
 
@@ -23,7 +22,7 @@ from starlette.types import ASGIApp
 from starlette.websockets import WebSocketState
 
 from modelship.deploy import gateway_coordinator
-from modelship.infer.infer_config import get_disconnect_registry
+from modelship.infer.infer_config import CallContext, get_disconnect_registry
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
 from modelship.logging import TRACE, configure_logging, get_logger
 from modelship.metrics import (
@@ -35,8 +34,6 @@ from modelship.metrics import (
 )
 from modelship.openai.auth import resolve_identity
 from modelship.openai.mcp import loop as mcp_loop
-from modelship.openai.mcp.approvals import McpState
-from modelship.openai.mcp.relay import run_on_mcp_app
 from modelship.openai.mcp.route import McpRoute
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
@@ -72,11 +69,19 @@ from modelship.openai.protocol import (
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError
 from modelship.openai.protocol.responses.streaming import RESPONSE_FAILED_SSE_PREFIX, ending
 from modelship.openai.realtime_relay import serve_relay
-from modelship.openai.state.responses import mcp_listings_in
+from modelship.openai.responses import background, persistence
+from modelship.openai.responses.errors import ResponsesApiError, background_store_false_error
+from modelship.openai.responses.history import CachedHistory, StoreHistory, as_input_items, resolve_previous
+from modelship.openai.responses.turn import ResponsesTurn, TurnTally
+from modelship.openai.state import responses as responses_state
 from modelship.openai.utils import affinity
-from modelship.openai.utils import responses as responses_utils
 from modelship.openai.utils.audio import transcript_render_plan
 from modelship.openai.utils.remote_stream import validation_error_of
+from modelship.openai.utils.responses import (
+    build_compaction,
+    build_summarization_request,
+    responses_validation_error,
+)
 from modelship.state import get_state_store
 from modelship.utils import random_uuid
 
@@ -87,18 +92,6 @@ _DEFAULT_MAX_BODY_BYTES = 50 * 1024 * 1024  # 50 MB
 _WATCH_RETRY_S = 5.0
 # Cap on a WS connection's local store:false turn cache; oldest entry evicted first.
 _WS_CONN_CACHE_MAX = 16
-
-
-@dataclass
-class _WsCachedTurn:
-    """One entry of a WebSocket connection's store:false turn cache: the items,
-    MCP tool listings and approval state a cached turn carries into its next turn.
-    The global state store never sees a store:false turn; this cache is its only
-    record."""
-
-    items: list[Any]
-    mcp_listings: dict[str, dict]
-    mcp: McpState
 
 
 class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
@@ -137,8 +130,8 @@ def build_app():
         logger.warning("%s %s -> 422 validation error: %s", request.method, request.url.path, exc.errors())
         return JSONResponse(status_code=422, content={"detail": jsonable_encoder(exc.errors())})
 
-    @app.exception_handler(responses_utils.ResponsesApiError)
-    async def log_responses_api_error(request: Request, exc: responses_utils.ResponsesApiError):
+    @app.exception_handler(ResponsesApiError)
+    async def log_responses_api_error(request: Request, exc: ResponsesApiError):
         # MRO-based lookup means this wins over the plain-HTTPException handler
         # below, rendering the full OpenAI error envelope instead of {"detail": ...}.
         logger.warning("%s %s -> %s: %s", request.method, request.url.path, exc.err._http_status, exc.err.error.message)
@@ -181,7 +174,7 @@ def _error_response(result: ErrorResponse) -> JSONResponse:
 
 def _as_error_response(exc: HTTPException) -> ErrorResponse:
     """*exc* in OpenAI's error shape, for a transport that sends errors as frames."""
-    if isinstance(exc, responses_utils.ResponsesApiError):
+    if isinstance(exc, ResponsesApiError):
         return exc.err
     return create_error_response(
         str(exc.detail),
@@ -481,6 +474,11 @@ class ModelshipAPI:
         """The MCP servers an approval in *request* may answer for: the client's and its model's configured ones."""
         return mcp_loop.mcp_labels(request) | set(self._configured_mcp(request.model))
 
+    def _turn_mcp_app(self, request: ResponsesRequest, tracker: RequestTracker) -> DeploymentHandle | None:
+        """The MCP app's handle when it runs *request*, else None. Called after every check of the request itself,
+        so the MCP app's readiness never hides a request error."""
+        return self._mcp_app(tracker) if self._runs_on_mcp_app(request) else None
+
     def _mcp_app(self, tracker: RequestTracker) -> DeploymentHandle:
         """The handle of the gateway's MCP app, which runs every request with `mcp` tools; 503 while it isn't
         ready. Ready at zero replicas too: the request then waits for one to start."""
@@ -721,27 +719,15 @@ class ModelshipAPI:
             headers = dict(raw_request.headers)
 
             if request.background and request.store is False:
-                raise responses_utils.background_store_false_error()
+                raise background_store_false_error()
 
             # Resolve conversation history here, before the Ray hop: the loader only ever
             # sees a flat `input`, and a store outage fails the request before any GPU
             # work starts. Costs nothing when previous_response_id is unset.
-            input_items_for_turn = responses_utils.as_input_items(request.input)
-            parent = None
-            context = mcp_loop.McpLoopContext()
-            if request.previous_response_id is not None:
-                history = await responses_utils.resolve_previous(
-                    self._state_store, identity, request.previous_response_id
-                )
-                request.input = [*history.items, *input_items_for_turn]
-                parent = history.position
-                context = mcp_loop.McpLoopContext(
-                    mcp_listings=history.mcp_listings,
-                    state=history.mcp,
-                    approvals=responses_utils.resume_from(history.mcp, input_items_for_turn, self._mcp_labels(request)),
-                )
-            # after every check of the request itself, so the MCP app's readiness never hides a request error
-            mcp_app = self._mcp_app(tracker) if self._runs_on_mcp_app(request) else None
+            turn = await ResponsesTurn.prepare(
+                request, StoreHistory(self._state_store, identity), self._mcp_labels(request)
+            )
+            mcp_app = self._turn_mcp_app(request, tracker)
 
             logger.info(
                 "responses model=%s input_items=%s max_output_tokens=%s stream=%s store=%s previous_response_id=%s"
@@ -756,16 +742,14 @@ class ModelshipAPI:
             )
 
             if request.background:
-                # Captured before run_background forces request.stream=True on its own copy.
+                # Captured before run_background forces request.stream=True.
                 wants_stream = bool(request.stream)
-                response_dict = await responses_utils.start_background(
-                    self._state_store, identity, request, req_id, parent, input_items_for_turn, context.next_state()
-                )
+                response_dict = await background.start_background(self._state_store, identity, turn, req_id)
                 task = asyncio.ensure_future(
-                    responses_utils.run_background(
+                    background.run_background(
+                        turn,
                         handle,
                         mcp_app,
-                        request,
                         headers,
                         req_id,
                         identity,
@@ -773,44 +757,22 @@ class ModelshipAPI:
                         response_id=response_dict["id"],
                         tracker=tracker,
                         stream_buffer=wants_stream,
-                        context=context,
                     )
                 )
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
                 if wants_stream:
                     return StreamingResponse(
-                        frame_sse(
-                            responses_utils.tail_background_events(self._state_store, identity, response_dict["id"])
-                        ),
+                        frame_sse(background.tail_background_events(self._state_store, identity, response_dict["id"])),
                         media_type="text/event-stream",
                     )
                 return JSONResponse(content=response_dict, status_code=200)
 
-            if mcp_app is not None:
-                response_gen = run_on_mcp_app(mcp_app, handle, request, context, headers, None, req_id, identity)
-            else:
-                # Under stream=True the remote() result is an async-iterable
-                # DeploymentResponseGenerator; Ray's stub widens it to a union because it
-                # doesn't overload on the stream literal, so narrow it explicitly.
-                response_gen = cast(
-                    "DeploymentResponseGenerator[Any]",
-                    handle.respond.options(stream=True, session_id=affinity.responses_key(request, identity)).remote(
-                        request, headers, None, req_id, identity
-                    ),
-                )
+            response_gen = turn.events(handle, mcp_app, CallContext(headers, None, req_id, identity))
             if request.store is not False:
-                response_gen = responses_utils.persist_response(
-                    response_gen,
-                    self._state_store,
-                    identity=identity,
-                    parent=parent,
-                    input_items=input_items_for_turn,
-                    mcp_state=context.next_state,
-                )
+                response_gen = turn.persisted(response_gen, self._state_store, identity)
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
-            response_gen = frame_sse(response_gen)
-            return await self._handle_response(response_gen, tracker)
+            return await self._handle_response(frame_sse(response_gen), tracker)
 
     @app.websocket("/v1/responses")
     async def responses_ws(self, websocket: WebSocket):
@@ -821,7 +783,7 @@ class ModelshipAPI:
         await websocket.accept()
         identity = self._set_identity(websocket)
         headers = dict(websocket.headers)
-        conn_cache: dict[str, _WsCachedTurn] = {}
+        conn_cache: dict[str, responses_state.History] = {}
         registry = get_disconnect_registry()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         current_req_id: str | None = None
@@ -878,7 +840,7 @@ class ModelshipAPI:
         identity: str,
         headers: dict[str, str],
         raw: str,
-        conn_cache: dict[str, _WsCachedTurn],
+        conn_cache: dict[str, responses_state.History],
         registry: Any,
         req_id: str,
     ) -> None:
@@ -918,7 +880,7 @@ class ModelshipAPI:
             request = ResponsesRequest(**body)
         except ValidationError as exc:
             tracker.finish("error", "http_400")
-            await websocket.send_text(error_ws_frame(responses_utils.responses_validation_error(exc)))
+            await websocket.send_text(error_ws_frame(responses_validation_error(exc)))
             return
         request.stream = True
         model = request.model or ""
@@ -931,126 +893,73 @@ class ModelshipAPI:
             return
 
         prev_id = request.previous_response_id
-        new_input_items = responses_utils.as_input_items(request.input) if request.input is not None else []
-        parent = None
-        mcp_listings: dict[str, dict] = {}
-        state = McpState()
-        # A cached store:false parent isn't in the global store; a turn continuing
-        # from it stores the whole conversation.
-        stored_input_items = new_input_items
         try:
-            if prev_id is not None and prev_id in conn_cache:
-                # A turn this socket itself produced with store:false.
-                cached = conn_cache[prev_id]
-                request.input = [*cached.items, *new_input_items]
-                mcp_listings = cached.mcp_listings
-                state = cached.mcp
-                stored_input_items = request.input
-            elif prev_id is not None:
-                history = await responses_utils.resolve_previous(self._state_store, identity, prev_id)
-                request.input = [*history.items, *new_input_items]
-                parent = history.position
-                mcp_listings = history.mcp_listings
-                state = history.mcp
-            context = mcp_loop.McpLoopContext(
-                mcp_listings=mcp_listings,
-                state=state,
-                approvals=responses_utils.resume_from(state, new_input_items, self._mcp_labels(request)),
+            turn = await ResponsesTurn.prepare(
+                request,
+                CachedHistory(conn_cache, StoreHistory(self._state_store, identity)),
+                self._mcp_labels(request),
             )
-        except responses_utils.ResponsesApiError as exc:
+        except ResponsesApiError as exc:
             tracker.finish("error", f"http_{exc.status_code}")
             await websocket.send_text(error_ws_frame(exc.err))
             return
         # after every check of the request itself, so the MCP app's readiness never hides a request error
         try:
-            mcp_app = self._mcp_app(tracker) if self._runs_on_mcp_app(request) else None
+            mcp_app = self._turn_mcp_app(request, tracker)
         except HTTPException as exc:
             await websocket.send_text(error_ws_frame(_as_error_response(exc)))
             return
 
-        status, error_type = "ok", None
+        tally = TurnTally()
+        left = False
         err: ErrorResponse | None = None
-        terminal_response: dict[str, Any] | None = None
         try:
-            if mcp_app is not None:
-                response_gen = run_on_mcp_app(mcp_app, handle, request, context, headers, registry, req_id, identity)
-            else:
-                response_gen = cast(
-                    "DeploymentResponseGenerator[Any]",
-                    handle.respond.options(stream=True, session_id=affinity.responses_key(request, identity)).remote(
-                        request, headers, registry, req_id, identity
-                    ),
-                )
+            response_gen = turn.events(handle, mcp_app, CallContext(headers, registry, req_id, identity))
             if request.store is not False:
                 # Same helper HTTP uses — persists before yielding, so a store
                 # failure can still flip the terminal event to response.failed.
-                response_gen = responses_utils.persist_response(
-                    response_gen,
-                    self._state_store,
-                    identity=identity,
-                    parent=parent,
-                    input_items=stored_input_items,
-                    mcp_state=context.next_state,
-                )
+                response_gen = turn.persisted(response_gen, self._state_store, identity)
             async for item in response_gen:
                 STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                 if isinstance(item, ErrorResponse):
-                    status, error_type = "error", "inference_error"
+                    tally.observe(item)
                     await websocket.send_text(error_ws_frame(item))
                     tracker.chunk_sent(final=False)
                     continue
                 if not isinstance(item, dict):
                     continue  # pragma: no cover - ResponseObject is unreachable; WS always forces stream=True
                 await websocket.send_text(json.dumps(item))
-                end = ending(item)
-                tracker.chunk_sent(end is not None)
-                if end == "failed":
-                    status, error_type = "error", "stream_error"
-                elif end == "finished":
-                    terminal_response = item.get("response")
+                tally.observe(item)
+                tracker.chunk_sent(ending(item) is not None)
         except WebSocketDisconnect:
-            if status == "ok":
-                status, error_type = "cancelled", None
+            left = True
         except Exception as exc:
             err = validation_error_of(exc)
             if err is not None:
-                status, error_type = "error", "validation_error"
+                tally.fail(err, "validation_error")
             else:
                 logger.exception("responses request %s failed over websocket", req_id)
-                status, error_type = "error", "unhandled"
                 err = server_error()
+                tally.fail(err, "unhandled")
         except BaseException:
-            if status == "ok":
-                status, error_type = "cancelled", None
+            left = True
             raise
         finally:
-            if status == "ok" and websocket.client_state == WebSocketState.DISCONNECTED:
-                status, error_type = "cancelled", None
-            tracker.finish(status, error_type)
+            left = left or websocket.client_state == WebSocketState.DISCONNECTED
+            tracker.finish(*tally.outcome(left))
 
         if err is not None:
             await websocket.send_text(error_ws_frame(err))
-        if status != "ok":
+        if tally.error_type is not None or left:
             # Evict so a retry of the same previous_response_id gets a clean 404, not a replay of what broke it.
             if prev_id is not None:
                 conn_cache.pop(prev_id, None)
             return
 
-        if request.store is False and terminal_response is not None:
-            response_id = terminal_response.get("id")
+        if request.store is False and tally.end == "finished" and tally.response is not None:
+            response_id = tally.response.get("id")
             if response_id:
-                conn_cache[response_id] = _WsCachedTurn(
-                    items=[*responses_utils.as_input_items(request.input), *(terminal_response.get("output") or [])],
-                    mcp_listings={
-                        label: listing
-                        for label, listing in {
-                            **mcp_listings,
-                            **mcp_listings_in(terminal_response, context.servers),
-                        }.items()
-                        if listing is not None
-                    },
-                    mcp=context.next_state(),
-                )
+                conn_cache[response_id] = turn.as_parent(tally.response)
                 while len(conn_cache) > _WS_CONN_CACHE_MAX:
                     conn_cache.pop(next(iter(conn_cache)))
 
@@ -1062,25 +971,25 @@ class ModelshipAPI:
         identity = self._set_identity(raw_request)
         # Confirms existence/ownership up front, so an unknown id still 404s cleanly —
         # once a StreamingResponse starts, an in-loop miss can only end the stream quietly.
-        record = await responses_utils.load_record(self._state_store, identity, response_id)
+        record = await persistence.load_record(self._state_store, identity, response_id)
         if stream:
             return StreamingResponse(
                 frame_sse(
-                    responses_utils.tail_background_events(
+                    background.tail_background_events(
                         self._state_store, identity, response_id, after_sequence=starting_after
                     )
                 ),
                 media_type="text/event-stream",
             )
         # Orphan detection: a dead drain task surfaces as `failed` here rather than hanging forever.
-        record = await responses_utils.reconcile_staleness(self._state_store, identity, response_id, record)
+        record = await background.reconcile_staleness(self._state_store, identity, response_id, record)
         return JSONResponse(content=record["response"])
 
     @app.post("/v1/responses/{response_id}/cancel")
     async def cancel_response(self, response_id: str, raw_request: Request):
         self._set_request_id(random_uuid())
         identity = self._set_identity(raw_request)
-        response = await responses_utils.cancel_background(self._state_store, identity, response_id)
+        response = await background.cancel_background(self._state_store, identity, response_id)
         return JSONResponse(content=response)
 
     @app.delete("/v1/responses/{response_id}")
@@ -1089,10 +998,10 @@ class ModelshipAPI:
         identity = self._set_identity(raw_request)
         # Read first: delete is idempotent by contract, so it alone can't tell an
         # unknown id from a real removal.
-        record = await responses_utils.load_record(self._state_store, identity, response_id)
+        record = await persistence.load_record(self._state_store, identity, response_id)
         # DELETE on an in-flight background run implies cancel.
-        await responses_utils.signal_background_cancel_if_in_progress(identity, response_id, record)
-        await responses_utils.delete_record(self._state_store, identity, response_id)
+        await background.signal_background_cancel_if_in_progress(identity, response_id, record)
+        await persistence.delete_record(self._state_store, identity, response_id)
         return JSONResponse(content={"id": response_id, "object": "response", "deleted": True})
 
     @app.get("/v1/responses/{response_id}/input_items")
@@ -1100,7 +1009,7 @@ class ModelshipAPI:
         self._set_request_id(random_uuid())
         identity = self._set_identity(raw_request)
         # Chronological; OpenAI defaults to order=desc, which we don't support yet.
-        items = await responses_utils.load_input_items(self._state_store, identity, response_id)
+        items = await persistence.load_input_items(self._state_store, identity, response_id)
         return JSONResponse(
             content={
                 "object": "list",
@@ -1122,11 +1031,9 @@ class ModelshipAPI:
             handle = self._get_handle(model, tracker)
             headers = dict(raw_request.headers)
 
-            items = responses_utils.as_input_items(request.input) if request.input is not None else []
+            items = as_input_items(request.input) if request.input is not None else []
             if request.previous_response_id is not None:
-                history = await responses_utils.resolve_previous(
-                    self._state_store, identity, request.previous_response_id
-                )
+                history = await resolve_previous(self._state_store, identity, request.previous_response_id)
                 items = [*history.items, *items]
             if not items:
                 raise HTTPException(
@@ -1141,7 +1048,7 @@ class ModelshipAPI:
             )
 
             try:
-                chat_request = responses_utils.build_summarization_request(model, items, request.instructions)
+                chat_request = build_summarization_request(model, items, request.instructions)
             except UnsupportedResponsesFeatureError as e:
                 tracker.finish("error", "validation_error")
                 return _error_response(create_error_response(str(e), err_type="invalid_request_error"))
@@ -1168,7 +1075,7 @@ class ModelshipAPI:
             assert isinstance(first, ChatCompletionResponse)
             summary_text = first.choices[0].message.content or ""
             summary_items = [{"type": "message", "role": "assistant", "content": summary_text}]
-            resource = responses_utils.build_compaction(summary_items=summary_items, usage=first.usage)
+            resource = build_compaction(summary_items=summary_items, usage=first.usage)
             tracker.finish("ok")
             return JSONResponse(content=resource.model_dump(mode="json"))
 

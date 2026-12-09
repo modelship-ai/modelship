@@ -7,7 +7,7 @@ import pytest
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientTarget, McpServer
 from modelship.openai.mcp.spec import split_mcp_tools
-from modelship.openai.utils.responses import ResponsesApiError
+from modelship.openai.responses.errors import ResponsesApiError
 
 
 class TestSplitMcpTools:
