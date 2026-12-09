@@ -133,6 +133,15 @@ class TestFailures:
         assert stream.cancelled
 
     @pytest.mark.asyncio
+    async def test_a_client_that_leaves_after_the_terminal_event_leaves_the_stream_alone(self):
+        stream = _Stream(CREATED, COMPLETED)
+        request = ResponsesRequest(model="m", input="hi", stream=True)
+        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), {}, _registry(), "r", "a")
+        assert [await gen.__anext__(), await gen.__anext__()] == [CREATED, COMPLETED]
+        await gen.aclose()
+        assert not stream.cancelled
+
+    @pytest.mark.asyncio
     async def test_a_finished_stream_is_not_cancelled(self):
         stream = _Stream(CREATED, McpOutcome(asked=None), COMPLETED)
         await _run(stream, registry=_registry())

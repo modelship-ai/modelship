@@ -29,7 +29,7 @@ class RemoteStream:
 
     def __init__(
         self,
-        stream: DeploymentResponseGenerator[Any],
+        stream: "DeploymentResponseGenerator[Any]",
         *,
         on_abandon: Callable[[], Awaitable[None]] | None = None,
         ended: Callable[[], bool] | None = None,
@@ -69,7 +69,7 @@ class RemoteStream:
             await self._on_abandon()
 
 
-async def remote_items(stream: DeploymentResponseGenerator[Any]) -> AsyncGenerator[Any, None]:
+async def remote_items(stream: "DeploymentResponseGenerator[Any]") -> AsyncGenerator[Any, None]:
     """*stream*'s items as an async generator: closing it before the end cancels the call."""
     async with RemoteStream(stream) as items:
         async for item in items:

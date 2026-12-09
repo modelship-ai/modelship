@@ -74,9 +74,10 @@ async def run_on_mcp_app(
             request, model.app_name, context, headers, registry, req_id, identity, response_id
         ),
     )
-    relayed = False
+    # once the client has the response's end, the app's stream is left to run out
+    answered = False
     try:
-        async with RemoteStream(stream, ended=lambda: relayed) as items:
+        async with RemoteStream(stream, ended=lambda: answered) as items:
             try:
                 first = await asyncio.wait_for(anext(items), FIRST_ITEM_TIMEOUT_S)
             except TimeoutError:
@@ -88,8 +89,8 @@ async def run_on_mcp_app(
             except StopAsyncIteration:
                 return
             async for item in relay_events(_prepend(first, items), request, context):
+                answered = answered or ending(item) is not None
                 yield item
-            relayed = True
     except Exception:
         with contextlib.suppress(Exception):
             await registry.set.remote(req_id)
