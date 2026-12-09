@@ -22,6 +22,7 @@ from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.servers import ClientTarget
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from tests.conftest import run_mcp_in_process
+from tests.self_signed import SelfSigned
 
 _PORT = 8933
 
@@ -73,11 +74,19 @@ def _serve(
     stall_first_call: bool = False,
     older_protocol: bool = False,
     wrap=None,
+    tls: SelfSigned | None = None,
 ):
     app = _recording(server.streamable_http_app(), seen, stall_first_call, older_protocol)
     if wrap is not None:
         app = wrap(app)
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        ssl_certfile=tls.certfile if tls else None,
+        ssl_keyfile=tls.keyfile if tls else None,
+    )
     uv_server = uvicorn.Server(config)
 
     def run():
@@ -91,15 +100,22 @@ def _serve(
         threading.Event().wait(0.05)
     assert uv_server.started, "test MCP server failed to start"
     try:
-        yield f"http://127.0.0.1:{port}/mcp"
+        yield f"{'https' if tls else 'http'}://127.0.0.1:{port}/mcp"
     finally:
         uv_server.should_exit = True
         thread.join(timeout=5)
 
 
-def serve_dice(port: int, seen: list[str], *, stall_first_call: bool = False, older_protocol: bool = False):
+def serve_dice(
+    port: int,
+    seen: list[str],
+    *,
+    stall_first_call: bool = False,
+    older_protocol: bool = False,
+    tls: SelfSigned | None = None,
+):
     """Tool ``roll``. With *older_protocol* the server refuses ``server/discover``,
-    so a client falls back to ``initialize``."""
+    so a client falls back to ``initialize``; with *tls* it serves https."""
     server = MCPServer("dice")
 
     @server.tool()
@@ -107,7 +123,7 @@ def serve_dice(port: int, seen: list[str], *, stall_first_call: bool = False, ol
         """Roll num_dice six-sided dice."""
         return f"total: {num_dice * 3}"
 
-    return _serve(server, port, seen, stall_first_call=stall_first_call, older_protocol=older_protocol)
+    return _serve(server, port, seen, stall_first_call=stall_first_call, older_protocol=older_protocol, tls=tls)
 
 
 def _schema(**properties: str) -> dict:

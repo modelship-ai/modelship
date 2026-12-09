@@ -15,6 +15,7 @@ import yaml
 from modelship.deploy.serve_utils import local_ray_clusters
 from openai import BadRequestError, NotFoundError, OpenAI
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT, wait_for_no_ray_node
+from tests.self_signed import SelfSigned, self_signed_cert
 from tests.test_cluster_join import _poll, _terminate_process_group
 from tests.test_mcp_e2e import serve_dice
 
@@ -81,9 +82,10 @@ def _model_listed() -> bool:
 
 
 class _Head:
-    def __init__(self, tmp_dir, backend: str, redis_url: str | None):
+    def __init__(self, tmp_dir, backend: str, redis_url: str | None, trust_bundle: str):
         self.backend = backend
         self.redis_url = redis_url
+        self._trust_bundle = trust_bundle
         self.client = OpenAI(base_url=_API, api_key="not-needed", max_retries=0, timeout=120)
         self._config = tmp_dir / "models.yaml"
         self._config.write_text(yaml.dump({"models": [_MODEL]}))
@@ -112,6 +114,7 @@ class _Head:
             "PYTHONUNBUFFERED": "1",
             "MSHIP_STATE_STORE": self.redis_url or "memory://",
             "MSHIP_TRUSTED_IDENTITY_HEADER": _IDENTITY_HEADER,
+            "SSL_CERT_FILE": self._trust_bundle,
         }
         with open(self._log_path, "a") as log_file:
             self._proc = subprocess.Popen(
@@ -150,13 +153,21 @@ class _Head:
         return self._log_path.read_text()[-3000:] if self._log_path.exists() else "<no log>"
 
 
+@pytest.fixture(scope="module")
+def mcp_tls(tmp_path_factory) -> SelfSigned:
+    """The certificate the MCP server of these tests serves, which the head trusts."""
+    return self_signed_cert(tmp_path_factory.mktemp("mcp-tls"))
+
+
 @pytest.fixture(scope="module", params=["memory", "redis"])
-def head(request, tmp_path_factory):
+def head(request, tmp_path_factory, mcp_tls):
     if running := wait_for_no_ray_node():
         pytest.skip(f"a Ray node already runs on this machine (GCS at {', '.join(sorted(running))}); run this alone")
     with contextlib.ExitStack() as stack:
         redis_url = stack.enter_context(_redis_server()) if request.param == "redis" else None
-        head = _Head(tmp_path_factory.mktemp(f"responses-{request.param}"), request.param, redis_url)
+        head = _Head(
+            tmp_path_factory.mktemp(f"responses-{request.param}"), request.param, redis_url, mcp_tls.trust_bundle
+        )
         stack.callback(head.stop)
         head.start()
         yield head
@@ -283,9 +294,9 @@ def test_another_identity_cannot_read_or_continue(head):
 
 
 @pytest.fixture(scope="module")
-def dice():
+def dice(mcp_tls):
     seen: list[str] = []
-    with serve_dice(_free_port(), seen) as server_url:
+    with serve_dice(_free_port(), seen, tls=mcp_tls) as server_url:
         yield server_url, seen
 
 
