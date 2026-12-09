@@ -81,15 +81,15 @@ class CallQueue:
                 for event in self._to_client(call):
                     yield event
                 self.outcome.client_call = True
-            case CutOff(server):
-                for event in self._cut_off(server, call):
+            case CutOff(server, tool):
+                for event in self._cut_off(server, tool, call):
                     yield event
-            case Ask(server):
-                for event in self._ask(server, call):
+            case Ask(server, tool):
+                for event in self._ask(server, tool, call):
                     yield event
-            case Run(server):
-                invoke = partial(self.executor.call_tool, server, call.name, call.arguments)
-                async for event in self._run(server.label, call.name, call.arguments, None, invoke):
+            case Run(server, tool):
+                invoke = partial(self.executor.call_tool, server, tool, call.arguments)
+                async for event in self._run(server.label, tool, call.arguments, None, invoke):
                     yield event
 
     async def _run(
@@ -129,9 +129,9 @@ class CallQueue:
         yield stamp(ended, oi, item_id=item.id)
         yield stamp("response.output_item.done", oi, item=done)
 
-    def _cut_off(self, server: McpServer, call: ModelCall) -> list[dict[str, Any]]:
+    def _cut_off(self, server: McpServer, tool: str, call: ModelCall) -> list[dict[str, Any]]:
         """A call the model didn't finish: an incomplete ``mcp_call``, never run."""
-        item = McpCallItem(name=call.name, arguments=call.arguments, server_label=server.label, status="incomplete")
+        item = McpCallItem(name=tool, arguments=call.arguments, server_label=server.label, status="incomplete")
         oi = self.output.add(item.model_dump(mode="json"))
         added = item.model_copy(update={"status": "in_progress"})
         return [
@@ -139,8 +139,8 @@ class CallQueue:
             self.stamper.stamp("response.output_item.done", oi, item=item.model_dump(mode="json")),
         ]
 
-    def _ask(self, server: McpServer, call: ModelCall) -> list[dict[str, Any]]:
-        item = McpApprovalRequestItem(name=call.name, arguments=call.arguments, server_label=server.label).model_dump(
+    def _ask(self, server: McpServer, tool: str, call: ModelCall) -> list[dict[str, Any]]:
+        item = McpApprovalRequestItem(name=tool, arguments=call.arguments, server_label=server.label).model_dump(
             mode="json"
         )
         oi = self.output.add(item)

@@ -99,17 +99,17 @@ class TestTools:
         request = _req([{"type": "function", "name": "client_fn", "parameters": {}}, _client_server()])
         await _run(handle, request, executor, [_home()])
         assert executor.listed == ["mine", "home"]
-        assert _model_tools(handle) == ["client_fn", "mine_tool", "turn_on"]
+        assert _model_tools(handle) == ["client_fn", "mcp_mine__mine_tool", "mcp_home__turn_on"]
 
     async def test_a_declined_tool_is_never_offered(self):
         handle = FakeHandle([_answer_turn("ok")])
         executor = _Executor({"home": _listed("turn_on", "broadcast")})
         result = await _run(handle, _req(), executor, [_home(declined=frozenset({"broadcast"}))])
-        assert _model_tools(handle) == ["turn_on"]
+        assert _model_tools(handle) == ["mcp_home__turn_on"]
         assert [t["name"] for t in _output(result)[0]["tools"]] == ["turn_on"]
 
     async def test_a_configured_tool_runs_on_the_configured_server(self):
-        handle = FakeHandle([_calls_turn("turn_on"), _answer_turn("done")])
+        handle = FakeHandle([_calls_turn("mcp_home__turn_on"), _answer_turn("done")])
         executor = _Executor({"home": _listed("turn_on")})
         result = await _run(handle, _req(), executor, [_home()])
         assert executor.called == [("home", "turn_on")]
@@ -122,33 +122,28 @@ class TestTools:
         assert terminal["tools"] == []
         assert HOME_URL not in str(result)
 
-    @pytest.mark.parametrize(
-        ("tools", "other"),
-        [
-            ([{"type": "function", "name": "roll_3", "parameters": {}}], "a client function tool"),
-            ([_client_server()], "client server 'mine'"),
-        ],
-        ids=["function", "client-server"],
-    )
-    async def test_a_client_tool_never_shadows_a_configured_one(self, tools, other):
-        handle = FakeHandle([[]])
+    async def test_a_tool_name_a_client_tool_shares_with_a_configured_one_is_offered_by_both(self):
+        handle = FakeHandle([_answer_turn("ok")])
         executor = _Executor({"mine": _listed("roll_3"), "home": _listed("roll_6", "roll_3")})
-        result = await _run(handle, _req(tools), executor, [_home()])
-        failed = next(e for e in result if e["type"] == "response.failed")["response"]["error"]
-        assert failed == {
-            "code": "invalid_prompt",
-            "message": f"tool name 'roll_3' of configured server 'home' collides with {other} of that name.",
-        }
-        assert handle.remote_calls == []
+        tools = [{"type": "function", "name": "roll_3", "parameters": {}}, _client_server()]
+        await _run(handle, _req(tools), executor, [_home()])
+        assert _model_tools(handle) == ["roll_3", "mcp_mine__roll_3", "mcp_home__roll_6", "mcp_home__roll_3"]
 
-    async def test_two_configured_servers_offering_one_name_fail_for_the_operator(self):
+    async def test_a_call_runs_on_the_server_whose_label_the_function_name_carries(self):
+        handle = FakeHandle([_calls_turn("mcp_home__roll_3"), _answer_turn("done")])
+        executor = _Executor({"mine": _listed("roll_3"), "home": _listed("roll_3")})
+        await _run(handle, _req([_client_server()]), executor, [_home()])
+        assert executor.called == [("home", "roll_3")]
+
+    async def test_two_servers_whose_labels_and_tools_run_together_fail_the_response(self):
         handle = FakeHandle([[]])
-        other = McpServer("other", ClientTarget("http://other/mcp"), configured=Configured("fp2"))
-        executor = _Executor({"home": _listed("x"), "other": _listed("x")})
+        other = McpServer("home_", ClientTarget("http://other/mcp"), configured=Configured("fp2"))
+        executor = _Executor({"home": _listed("_x"), "home_": _listed("x")})
         result = await _run(handle, _req(), executor, [_home(), other])
         failed = next(e for e in result if e["type"] == "response.failed")["response"]["error"]
         assert failed["code"] == "server_error"
         assert "declined_tools" in failed["message"]
+        assert handle.remote_calls == []
 
 
 class TestFailures:
@@ -159,7 +154,7 @@ class TestFailures:
         output = _output(result)
         assert [o["type"] for o in output] == ["mcp_list_tools", "mcp_list_tools", "message"]
         assert output[1]["error"] == "server 'home': tools/list refused: HTTP 401."
-        assert _model_tools(handle) == ["mine_tool"]
+        assert _model_tools(handle) == ["mcp_mine__mine_tool"]
 
     async def test_a_client_server_that_cant_be_listed_still_fails_the_response(self):
         handle = FakeHandle([[]])
@@ -178,7 +173,7 @@ class TestReuse:
         executor = _Executor({"home": _listed("other")})
         result = await _run(handle, _req(), executor, [_home()], self._context("fp1"))
         assert executor.listed == []
-        assert _model_tools(handle) == ["turn_on"]
+        assert _model_tools(handle) == ["mcp_home__turn_on"]
         assert [o["type"] for o in _output(result)] == ["message"]
 
     async def test_a_changed_server_is_listed_again(self):

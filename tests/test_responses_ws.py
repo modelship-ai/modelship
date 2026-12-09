@@ -393,7 +393,7 @@ class TestPreviousResponseIdResolution:
     async def test_two_branches_from_one_cached_parent_each_run_the_approved_call(self, api):
         tool = {"type": "mcp", "server_label": "dice", "server_url": "https://dice/mcp"}
         tc_events, tc_item, tc_seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":2}', oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments='{"n":2}', oi=0, start_seq=2
         )
         asking_turn = [_created("i1"), _in_progress("i1"), *tc_events, _inner_terminal("i1", [tc_item], seq=tc_seq)]
         _wire(api, "m", _events(*asking_turn))

@@ -174,7 +174,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
                             "id": call_id,
                             "type": "function",
                             "function": {
-                                "name": name,
+                                "name": mcp_function_name(item.get("server_label") or "", name),
                                 "arguments": item.get("arguments", ""),
                             },
                         }
@@ -247,6 +247,12 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
 DENIED_CALL_RESULT = "Tool call was rejected."
 
 
+def mcp_function_name(server_label: str, tool_name: str) -> str:
+    """The name an MCP server's tool carries as a function the model calls: the label scopes it, so two servers may
+    each offer a tool of one name."""
+    return f"mcp_{server_label}__{tool_name}" if server_label else tool_name
+
+
 def _denied_call_messages(request: dict[str, Any], reason: Any, reasoning: dict[str, str]) -> list[dict[str, Any]]:
     """An MCP call the client denied, as the model sees it: its tool call and a
     result saying it was rejected, with the client's reason when given."""
@@ -260,7 +266,10 @@ def _denied_call_messages(request: dict[str, Any], reason: Any, reasoning: dict[
                 {
                     "id": call_id,
                     "type": "function",
-                    "function": {"name": request.get("name", ""), "arguments": request.get("arguments", "")},
+                    "function": {
+                        "name": mcp_function_name(request.get("server_label") or "", request.get("name", "")),
+                        "arguments": request.get("arguments", ""),
+                    },
                 }
             ],
             **reasoning,
