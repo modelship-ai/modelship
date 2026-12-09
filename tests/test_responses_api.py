@@ -247,7 +247,7 @@ class TestMcpRouting:
         handle = MagicMock()
         handle.app_name = "m-a1b2c"
         api.models = {"m": {"m-a1b2c": handle}}
-        app = _mcp_app(McpOutcome(asked=None, configured={"home": "fp1"}), _COMPLETED)
+        app = _mcp_app(McpOutcome(asked=None, servers={"home": "fp1"}, configured=["home"]), _COMPLETED)
         wire_mcp_app(api, app, servers={"m": ["home"]})
 
         result = await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
@@ -274,7 +274,7 @@ class TestMcpRouting:
         wire_mcp_app(api, app, servers={"m": ["home"]})
         asked = {"type": "mcp_approval_request", "id": "mcpr_1", "name": "turn_on", "arguments": "{}"}
         asked["server_label"] = "home"
-        state = {"pending": asked, "answered": [], "configured": {"home": "fp1"}}
+        state = {"pending": asked, "answered": [], "servers": {"home": "fp1"}, "configured": ["home"]}
         _stored(api, "resp_1", output=[asked], mcp=state)
         answer = {"type": "mcp_approval_response", "approval_request_id": "mcpr_1", "approve": True}
 

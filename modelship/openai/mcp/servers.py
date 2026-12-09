@@ -6,6 +6,8 @@ tools follow. ``mcp/spec.py`` builds them from a request's ``mcp`` tools, and
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 
 from modelship.openai.mcp.policy import ToolPolicy
@@ -19,6 +21,10 @@ class ClientTarget:
 
     url: str
     headers: dict[str, str] = field(default_factory=dict)
+
+    def fingerprint(self) -> str:
+        """A digest of the URL and the headers, which hold the bearer: another token is another server."""
+        return hashlib.sha256(json.dumps([self.url, self.headers], sort_keys=True).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -41,6 +47,15 @@ class McpServer:
     target: ClientTarget
     policy: ToolPolicy = field(default_factory=ToolPolicy)
     configured: Configured | None = None
+
+    @property
+    def fingerprint(self) -> str:
+        """What makes a server the same one across requests and sessions: a stored listing of it is reused only
+        while this is unchanged. A configured server's own, else a digest of where a client's is and its credentials;
+        ``allowed_tools`` stays outside it, since a listing is kept filtered or not as each API shows it."""
+        if self.configured is not None:
+            return self.configured.fingerprint
+        return self.target.fingerprint()
 
     def offered(self, tools: list[McpListToolsTool]) -> list[McpListToolsTool]:
         """Those of *tools* the response may call: the policy's allowed ones, less the declined ones."""

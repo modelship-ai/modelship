@@ -49,16 +49,22 @@ class McpState:
     """A stored response's approval state, as the next request in its chain
     needs it: the ``mcp_approval_request`` it emitted and left pending (a
     response asks for at most one), the ids of every approval request its
-    chain answered, and the configured servers it had, label -> fingerprint,
-    which its ``mcp_list_tools`` items are reused by. Stored in the response's
-    record, never in its output."""
+    chain answered, and the servers it had, label -> fingerprint, which its
+    ``mcp_list_tools`` items are reused by, with the labels of those that were
+    configured. Stored in the response's record, never in its output."""
 
     pending: dict | None = None
     answered: list[str] = field(default_factory=list)
-    configured: dict[str, str] = field(default_factory=dict)
+    servers: dict[str, str] = field(default_factory=dict)
+    configured: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"pending": self.pending, "answered": list(self.answered), "configured": dict(self.configured)}
+        return {
+            "pending": self.pending,
+            "answered": list(self.answered),
+            "servers": dict(self.servers),
+            "configured": list(self.configured),
+        }
 
     @classmethod
     def from_dict(cls, value: Any) -> McpState:
@@ -70,16 +76,21 @@ class McpState:
             return cls()
         if not (isinstance(answered, list) and all(isinstance(rid, str) for rid in answered)):
             return cls()
-        configured = value.get("configured") or {}
-        if not (isinstance(configured, dict) and all(isinstance(v, str) for v in configured.values())):
-            configured = {}
-        return cls(pending=pending, answered=list(answered), configured=dict(configured))
+        servers = value.get("servers") or {}
+        if not (isinstance(servers, dict) and all(isinstance(v, str) for v in servers.values())):
+            servers = {}
+        configured = value.get("configured") or []
+        if not (isinstance(configured, list) and all(isinstance(label, str) for label in configured)):
+            configured = []
+        return cls(pending=pending, answered=list(answered), servers=dict(servers), configured=list(configured))
 
-    def after(self, approvals: list[Approval], asked: dict | None, configured: dict[str, str]) -> McpState:
-        """The state of a response that continues this one: it answered
-        *approvals*, asked *asked*, if anything, and had the *configured* servers."""
+    def after(
+        self, approvals: list[Approval], asked: dict | None, servers: dict[str, str], configured: list[str]
+    ) -> McpState:
+        """The state of a response that continues this one: it answered *approvals*, asked *asked*, if anything,
+        and had the *servers*, *configured* of them the operator's."""
         answered = [*self.answered, *(approval.request["id"] for approval in approvals)]
-        return McpState(pending=asked, answered=answered, configured=dict(configured))
+        return McpState(pending=asked, answered=answered, servers=dict(servers), configured=list(configured))
 
 
 def _rejection(message: str, *, param: str | None = None) -> ApprovalRejectionError:
