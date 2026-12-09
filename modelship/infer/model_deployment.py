@@ -175,12 +175,14 @@ class ModelDeployment(DeploymentBase):
         self._set_identity(call.identity)
         start = time.monotonic()
         result = await run(call.proxy())
+        if not isinstance(result, AsyncGenerator):
+            # recorded before the yield: a caller that has its one item needn't resume this generator
+            duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+            yield client_safe(result)
+            return
         try:
-            if isinstance(result, AsyncGenerator):
-                async for chunk in result:
-                    yield client_safe(chunk)
-            else:
-                yield client_safe(result)
+            async for chunk in result:
+                yield client_safe(chunk)
         finally:
             duration.observe(time.monotonic() - start, tags={"model": self.config.name})
 

@@ -97,3 +97,16 @@ async def test_streamed_speech_is_observed_after_drain():
     assert chunks == ["chunk0", "chunk1", "chunk2"]
     tts.observe.assert_called_once()
     assert tts.observe.call_args.args[0] >= delay * 3
+
+
+@pytest.mark.asyncio
+async def test_a_single_result_is_observed_before_it_is_sent():
+    infer = MagicMock()
+    infer.create_embedding = MagicMock(return_value=_awaitable("vectors"))
+
+    dep = _make_deployment(infer)
+    emb = MagicMock()
+    with _patch_metric(emb, "EMBEDDING_DURATION_SECONDS"):
+        gen = dep.embed(MagicMock(), CALL)
+        assert await anext(gen) == "vectors"
+        emb.observe.assert_called_once()
