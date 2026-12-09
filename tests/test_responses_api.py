@@ -248,8 +248,7 @@ class TestMcpRouting:
         handle.app_name = "m-a1b2c"
         api.models = {"m": {"m-a1b2c": handle}}
         app = _mcp_app(McpOutcome(asked=None, configured={"home": "fp1"}), _COMPLETED)
-        wire_mcp_app(api, app)
-        api.mcp["servers"] = {"m": ["home"]}
+        wire_mcp_app(api, app, servers={"m": ["home"]})
 
         result = await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
 
@@ -261,8 +260,7 @@ class TestMcpRouting:
     async def test_another_models_configured_servers_change_nothing(self, api):
         handle = _wire(api, _response_gen())
         app = _mcp_app()
-        wire_mcp_app(api, app)
-        api.mcp["servers"] = {"other": ["home"]}
+        wire_mcp_app(api, app, servers={"other": ["home"]})
 
         await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
 
@@ -273,8 +271,7 @@ class TestMcpRouting:
     async def test_an_approval_for_a_configured_server_is_accepted_without_mcp_tools(self, api):
         api.models = {"m": {"m-a1b2c": MagicMock()}}
         app = _mcp_app(McpOutcome(asked=None), _COMPLETED)
-        wire_mcp_app(api, app)
-        api.mcp["servers"] = {"m": ["home"]}
+        wire_mcp_app(api, app, servers={"m": ["home"]})
         asked = {"type": "mcp_approval_request", "id": "mcpr_1", "name": "turn_on", "arguments": "{}"}
         asked["server_label"] = "home"
         state = {"pending": asked, "answered": [], "configured": {"home": "fp1"}}
@@ -290,7 +287,7 @@ class TestMcpRouting:
     @pytest.mark.asyncio
     async def test_a_request_without_mcp_tools_needs_no_mcp_app(self, api):
         handle = _wire(api, _response_gen())
-        api.mcp = None
+        api.mcp.update(None)
 
         await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
 
@@ -300,7 +297,7 @@ class TestMcpRouting:
     @pytest.mark.parametrize("route", [None, {"app": "gw.mcp", "ready": False}])
     async def test_mcp_tools_get_503_while_the_app_isnt_ready(self, api, route):
         _wire(api, _response_gen())
-        api.mcp = route
+        api.mcp.update(route)
 
         with pytest.raises(HTTPException) as exc:
             await api.create_response(ResponsesRequest(model="m", input="hi", tools=_MCP_TOOLS), _raw_request())
@@ -310,10 +307,10 @@ class TestMcpRouting:
     @pytest.mark.asyncio
     async def test_503_when_the_apps_handle_cant_be_had(self, api):
         _wire(api, _response_gen())
-        api.mcp = {"app": "gw.mcp", "ready": True}
+        api.mcp.update({"app": "gw.mcp", "ready": True})
 
         with (
-            patch("modelship.openai.api.serve.get_app_handle", side_effect=KeyError("gw.mcp")),
+            patch("modelship.openai.mcp.route.serve.get_app_handle", side_effect=KeyError("gw.mcp")),
             pytest.raises(HTTPException) as exc,
         ):
             await api.create_response(ResponsesRequest(model="m", input="hi", tools=_MCP_TOOLS), _raw_request())

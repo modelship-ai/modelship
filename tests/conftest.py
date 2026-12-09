@@ -170,10 +170,10 @@ class _CancellableStream:
         self.cancelled = True
 
 
-def wire_mcp_app(gateway, app, name: str = "gw.mcp") -> None:
-    """Routes *gateway*'s MCP requests to *app*, a ready MCP app."""
-    gateway.mcp = {"app": name, "ready": True}
-    gateway._mcp_handle = (name, app)
+def wire_mcp_app(gateway, app, name: str = "gw.mcp", servers: dict[str, list[str]] | None = None) -> None:
+    """Routes *gateway*'s MCP requests to *app*, a ready MCP app whose models select *servers*."""
+    gateway.mcp.update({"app": name, "ready": True, "servers": servers or {}})
+    gateway.mcp._handle = (name, app)
 
 
 def build_gateway(gateway_name: str):

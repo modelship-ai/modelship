@@ -14,7 +14,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import httpx2
 from mcp_types import CallToolRequest, CallToolRequestParams, CallToolResult, DiscoverResult
@@ -33,6 +33,13 @@ LIST_TOOLS_TIMEOUT_S = 30
 CALL_TOOL_TIMEOUT_S = 60
 
 _MAX_OUTPUT_BYTES = 1024 * 1024  # 1 MiB
+# how much of a refusing server's body an http_error carries
+_MAX_ERROR_BODY_CHARS = 1024
+_TIMEOUT_MESSAGE = "Timed out waiting for MCP server response"
+# what the SDK raises for a non-2xx answer without a JSON-RPC error in its body
+_SDK_HTTP_FAILURE = "Server returned an error response"
+
+McpFailureKind = Literal["tool_execution_error", "protocol_error", "http_error"]
 
 
 @dataclass(frozen=True)
@@ -62,36 +69,57 @@ class ListOutcome:
     unauthorized: bool = False
 
 
+@dataclass(frozen=True)
+class McpFailure:
+    """Why a tool call failed, in the shape OpenAI's Realtime API reports it on an ``mcp_call`` item."""
+
+    kind: McpFailureKind
+    message: str
+    code: int | None = None
+
+
 @dataclass
 class CallOutcome:
-    """A tool call's flattened output, or why it failed, whether the server
-    refused the credentials, and the handshake the call made when it was given none."""
+    """A tool call's flattened output, or why it failed (``error`` as text, ``failure``
+    typed), whether the server refused the credentials, and the handshake the call
+    made when it was given none."""
 
     output: str = ""
     handshake: Handshake | None = None
     error: str | None = None
+    failure: McpFailure | None = None
     unauthorized: bool = False
 
 
-class _Refusals:
-    """Records an HTTP 401 or 403 from a connection's server, which the SDK turns into a generic error."""
+class _HttpErrors:
+    """Records the last POST a connection's server answered with a status >= 400, and its body, which the SDK
+    turns into a generic error. A GET is the SDK's event stream, whose refusal (405) means nothing."""
 
     def __init__(self) -> None:
         self.status: int | None = None
+        self.body = ""
 
     async def __call__(self, response: httpx2.Response) -> None:
-        if response.status_code in (401, 403):
-            self.status = response.status_code
+        if response.request.method != "POST" or response.status_code < 400:
+            return
+        # read only a refusal's body: a 2xx body is the stream the SDK reads; httpx keeps what is read for the SDK
+        await response.aread()
+        self.status = response.status_code
+        self.body = response.text.strip()[:_MAX_ERROR_BODY_CHARS] or response.reason_phrase
+
+    @property
+    def unauthorized(self) -> bool:
+        return self.status in (401, 403)
 
 
 @asynccontextmanager
-async def _connect(target: ClientTarget, handshake: Handshake | None, refusals: _Refusals) -> AsyncIterator[Client]:
+async def _connect(target: ClientTarget, handshake: Handshake | None, errors: _HttpErrors) -> AsyncIterator[Client]:
     """A connection to *target*: pinned to *handshake*, or probing the server when there is none."""
     mode = "auto" if handshake is None else handshake.mode
     prior = handshake.discover if handshake is not None else None
     # The caller's asyncio.timeout bounds the whole connection; an httpx timeout as
     # well would race it and turn a timeout into a bare failure.
-    hooks = {"response": [refusals]}
+    hooks = {"response": [errors]}
     async with httpx2.AsyncClient(headers=target.headers, timeout=None, event_hooks=hooks) as http_client:
         transport = streamable_http_client(target.url, http_client=http_client)
         async with Client(transport, mode=mode, prior_discover=prior, cache=None) as client:
@@ -104,9 +132,9 @@ def _handshake_of(client: Client) -> Handshake:
 
 async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
     """Every tool *target* offers, following ``nextCursor`` to the last page."""
-    refusals = _Refusals()
+    errors = _HttpErrors()
     try:
-        async with asyncio.timeout(LIST_TOOLS_TIMEOUT_S), _connect(target, None, refusals) as client:
+        async with asyncio.timeout(LIST_TOOLS_TIMEOUT_S), _connect(target, None, errors) as client:
             tools: list[McpListToolsTool] = []
             cursor: str | None = None
             while True:
@@ -119,11 +147,11 @@ async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
         return ListOutcome(error=f"server {label!r}: tools/list timed out after {LIST_TOOLS_TIMEOUT_S}s.")
     except Exception as exc:
         _raise_if_cancelled()
-        if refusals.status is not None:
-            error = f"server {label!r}: tools/list refused: HTTP {refusals.status}."
+        if errors.unauthorized:
+            error = f"server {label!r}: tools/list refused: HTTP {errors.status}."
             return ListOutcome(error=error, unauthorized=True)
-        if isinstance(exc, MCPError):
-            return ListOutcome(error=f"server {label!r}: tools/list failed: {exc.message}")
+        if (mcp_error := _mcp_error(exc)) is not None:
+            return ListOutcome(error=f"server {label!r}: tools/list failed: {mcp_error.message}")
         logger.warning("server %r: tools/list failed: %r", label, exc)
         return ListOutcome(error=f"server {label!r}: tools/list failed.")
 
@@ -136,33 +164,67 @@ async def call_tool(
     try:
         arguments = json.loads(arguments_json) if arguments_json else {}
     except json.JSONDecodeError as exc:
-        return CallOutcome(error=f"tool {name!r} on server {label!r}: invalid arguments JSON: {exc}")
+        return _failed(f"tool {name!r} on server {label!r}: invalid arguments JSON: {exc}", _execution(str(exc)))
 
-    refusals = _Refusals()
+    errors = _HttpErrors()
     try:
-        async with asyncio.timeout(CALL_TOOL_TIMEOUT_S), _connect(target, handshake, refusals) as client:
+        async with asyncio.timeout(CALL_TOOL_TIMEOUT_S), _connect(target, handshake, errors) as client:
             handshake = handshake or _handshake_of(client)
             request = CallToolRequest(params=CallToolRequestParams(name=name, arguments=arguments))
             result = await client.session.send_request(request, CallToolResult)
     except TimeoutError:
-        return CallOutcome(error=f"tool {name!r} on server {label!r} timed out after {CALL_TOOL_TIMEOUT_S}s.")
+        error = f"tool {name!r} on server {label!r} timed out after {CALL_TOOL_TIMEOUT_S}s."
+        return _failed(error, McpFailure("http_error", _TIMEOUT_MESSAGE, 504))
     except Exception as exc:
         _raise_if_cancelled()
-        if refusals.status is not None:
-            error = f"tool {name!r} on server {label!r} refused: HTTP {refusals.status}."
-            return CallOutcome(error=error, unauthorized=True)
-        if isinstance(exc, MCPError):
-            return CallOutcome(error=f"tool {name!r} on server {label!r} failed: {exc.message}")
-        logger.warning("tool %r on server %r failed: %r", name, label, exc)
-        return CallOutcome(error=f"tool {name!r} on server {label!r} failed.")
+        return _call_failed(label, name, exc, errors)
 
     output = _flatten_content(result.content)
     if result.is_error:
-        return CallOutcome(error=f"tool {name!r} on server {label!r} returned an error: {output}", handshake=handshake)
+        error = f"tool {name!r} on server {label!r} returned an error: {output}"
+        return _failed(error, _execution(output), handshake=handshake)
     if len(output.encode("utf-8")) > _MAX_OUTPUT_BYTES:
         error = f"tool {name!r} on server {label!r} output exceeds {_MAX_OUTPUT_BYTES} bytes."
-        return CallOutcome(error=error, handshake=handshake)
+        return _failed(error, _execution(error), handshake=handshake)
     return CallOutcome(output=output, handshake=handshake)
+
+
+def _call_failed(label: str, name: str, exc: Exception, errors: _HttpErrors) -> CallOutcome:
+    """The outcome of a call that raised *exc*, the server's refusal in *errors* if it sent one."""
+    mcp_error = _mcp_error(exc)
+    stand_in = mcp_error is not None and mcp_error.message == _SDK_HTTP_FAILURE and errors.status is not None
+    failure = _http_failure(errors) if stand_in else None
+    if errors.unauthorized:
+        error = f"tool {name!r} on server {label!r} refused: HTTP {errors.status}."
+        return _failed(error, failure or _http_failure(errors), unauthorized=True)
+    if mcp_error is not None:
+        error = f"tool {name!r} on server {label!r} failed: {mcp_error.message}"
+        return _failed(error, failure or McpFailure("protocol_error", mcp_error.message, mcp_error.code))
+    logger.warning("tool %r on server %r failed: %r", name, label, exc)
+    error = f"tool {name!r} on server {label!r} failed."
+    return _failed(error, _execution(error))
+
+
+def _mcp_error(exc: BaseException) -> MCPError | None:
+    """The ``MCPError`` *exc* is, or wraps alone: one raised while the connection opens comes out of the SDK's
+    task groups inside exception groups."""
+    while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        exc = exc.exceptions[0]
+    return exc if isinstance(exc, MCPError) else None
+
+
+def _http_failure(errors: _HttpErrors) -> McpFailure:
+    return McpFailure("http_error", errors.body, errors.status)
+
+
+def _execution(message: str) -> McpFailure:
+    return McpFailure("tool_execution_error", message)
+
+
+def _failed(
+    error: str, failure: McpFailure, *, handshake: Handshake | None = None, unauthorized: bool = False
+) -> CallOutcome:
+    return CallOutcome(error=error, failure=failure, handshake=handshake, unauthorized=unauthorized)
 
 
 def _raise_if_cancelled() -> None:
@@ -198,6 +260,8 @@ __all__ = [
     "CallOutcome",
     "Handshake",
     "ListOutcome",
+    "McpFailure",
+    "McpFailureKind",
     "call_tool",
     "list_tools",
 ]

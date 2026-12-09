@@ -37,6 +37,7 @@ from modelship.openai.auth import resolve_identity
 from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.approvals import McpState
 from modelship.openai.mcp.relay import run_on_mcp_app
+from modelship.openai.mcp.route import McpRoute
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
@@ -271,10 +272,7 @@ class ModelshipAPI:
         self.expected_models: list[str] = []
         # pipeline name -> {"config": raw pipeline, "app": its app, "ready": whether it can serve}
         self.pipelines: dict[str, dict] = {}
-        # {"app", "ready"} of the gateway's MCP app; None before the first routing snapshot
-        self.mcp: dict | None = None
-        # the MCP app's handle, with its name
-        self._mcp_handle: tuple[str, DeploymentHandle] | None = None
+        self.mcp = McpRoute()
         # pipeline app name -> its handle
         self._pipeline_apps: dict[str, DeploymentHandle] = {}
         self._started_at = time.time()
@@ -364,7 +362,7 @@ class ModelshipAPI:
         # before the routes, which raise when an app isn't resolvable yet
         self.expected_models = list(snapshot.get("expected", []))
         self.pipelines = dict(snapshot.get("pipelines", {}))
-        self.mcp = snapshot.get("mcp")
+        self.mcp.update(snapshot.get("mcp"))
         self._apply_routing(snapshot.get("models", {}))
         self._gen = new_gen
         self._routing_seq = snapshot.get("routing")
@@ -477,7 +475,7 @@ class ModelshipAPI:
 
     def _configured_mcp(self, model: str | None) -> list[str]:
         """The configured MCP servers *model* selects, from the routing version."""
-        return list(((self.mcp or {}).get("servers") or {}).get(model or "", []))
+        return self.mcp.servers(model)
 
     def _runs_on_mcp_app(self, request: ResponsesRequest) -> bool:
         """Whether the MCP app runs *request*: it has `mcp` tools, or its model selects configured servers."""
@@ -490,18 +488,11 @@ class ModelshipAPI:
     def _mcp_app(self, tracker: RequestTracker) -> DeploymentHandle:
         """The handle of the gateway's MCP app, which runs every request with `mcp` tools; 503 while it isn't
         ready. Ready at zero replicas too: the request then waits for one to start."""
-        route = self.mcp
-        if route is None or not route["ready"]:
+        handle = self.mcp.handle()
+        if handle is None:
             tracker.finish("error", "mcp_not_ready")
             raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready")
-        if self._mcp_handle is None or self._mcp_handle[0] != route["app"]:
-            try:
-                self._mcp_handle = (route["app"], serve.get_app_handle(route["app"]))
-            except Exception:
-                logger.warning("MCP app %s isn't reachable yet", route["app"], exc_info=True)
-                tracker.finish("error", "mcp_not_ready")
-                raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready") from None
-        return self._mcp_handle[1]
+        return handle
 
     async def _await_first(self, response_gen, model: str) -> tuple[Any, str | None]:
         """Await *response_gen*'s first item, translating a Ray-boundary failure into

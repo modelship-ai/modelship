@@ -184,7 +184,7 @@ class TestWsTurns:
     @pytest.mark.asyncio
     async def test_mcp_tools_get_an_error_frame_while_the_app_isnt_ready(self, api):
         _wire(api, "m", _events())
-        api.mcp = {"app": "gw.mcp", "ready": False}
+        api.mcp.update({"app": "gw.mcp", "ready": False})
         ws = _FakeWebSocket()
 
         frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "https://x"}], store=False)

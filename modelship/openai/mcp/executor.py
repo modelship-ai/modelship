@@ -6,13 +6,17 @@ and calls through an :class:`McpExecutor` and never reaches a server itself;
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Protocol, TypeVar
 
+from modelship.logging import get_logger
 from modelship.openai.mcp import client
 from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome
 from modelship.openai.mcp.credentials import Credentials
+from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientTarget, McpServer
+
+logger = get_logger("mcp")
 
 _Outcome = TypeVar("_Outcome", ListOutcome, CallOutcome)
 
@@ -25,6 +29,33 @@ class McpExecutor(Protocol):
     async def call_tool(self, server: McpServer, name: str, arguments: str) -> CallOutcome: ...
 
 
+@dataclass(frozen=True)
+class ServerListing:
+    """One listing of *server*: the tools it offers a response (its policy's allowed ones, less a configured
+    server's declined ones) and the policy that decides which of them ask for approval; or why it couldn't be
+    listed, in ``outcome``."""
+
+    outcome: ListOutcome
+    policy: ToolPolicy
+
+
+async def list_offered(executor: McpExecutor, server: McpServer) -> ServerListing:
+    """Lists *server* through *executor* and keeps the tools it offers. The Responses loop and the MCP app's
+    ``list_tools`` both list this way."""
+    outcome = await executor.list_tools(server)
+    if outcome.error is None:
+        _warn_declined_unknown(server, outcome.tools)
+        outcome = replace(outcome, tools=server.offered(outcome.tools))
+    return ServerListing(outcome=outcome, policy=server.policy)
+
+
+def _warn_declined_unknown(server: McpServer, tools: list) -> None:
+    if server.configured is None:
+        return
+    if unknown := sorted(server.configured.declined - {tool.name for tool in tools}):
+        logger.warning("mcp server %r offers no tool %s, which declined_tools names", server.label, ", ".join(unknown))
+
+
 class LocalExecutor:
     """Runs each request from this process, over a connection of its own. One
     serves one response: it keeps each server's :class:`Handshake` from its listing
@@ -33,8 +64,10 @@ class LocalExecutor:
     A configured server's bearer comes from *credentials*; when the server refuses
     it, the request runs once more if the secrets file holds another value by then."""
 
-    def __init__(self, credentials: Credentials | None = None) -> None:
-        self._handshakes: dict[str, Handshake] = {}
+    def __init__(
+        self, credentials: Credentials | None = None, *, handshakes: dict[str, Handshake] | None = None
+    ) -> None:
+        self._handshakes: dict[str, Handshake] = dict(handshakes or {})
         self._credentials = credentials
 
     async def list_tools(self, server: McpServer) -> ListOutcome:
@@ -74,4 +107,4 @@ def _with_bearer(target: ClientTarget, token: str | None) -> ClientTarget:
     return replace(target, headers={**target.headers, "Authorization": f"Bearer {token}"})
 
 
-__all__ = ["LocalExecutor", "McpExecutor"]
+__all__ = ["LocalExecutor", "McpExecutor", "ServerListing", "list_offered"]
