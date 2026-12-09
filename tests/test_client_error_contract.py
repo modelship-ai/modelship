@@ -12,7 +12,7 @@ from modelship.infer.model_deployment import ModelDeployment
 from modelship.openai.api import ModelshipAPI, app
 from modelship.openai.protocol import create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
-from tests.conftest import InProcessMcpApp, build_gateway, wire_mcp_app
+from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, wire_mcp_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
 
 MARKER = "secret-internal-detail-7f3a"
@@ -79,7 +79,7 @@ class _FakeMethod:
         return self
 
     def remote(self, *args):
-        return _relay(self._handle.crash, self._method(*args))
+        return CancellableStream(_relay(self._handle.crash, self._method(*args)))
 
 
 async def _relay(crash, items):

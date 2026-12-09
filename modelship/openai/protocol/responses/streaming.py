@@ -53,9 +53,24 @@ from modelship.openai.protocol.responses.schemas import (
     ResponsesRequest,
 )
 
-# Terminal events carrying a complete response object. Both are continuable, so both
-# are worth persisting; ``response.failed`` deliberately is not.
-TERMINAL_EVENT_TYPES = ("response.completed", "response.incomplete")
+# The events that end a Responses stream. A finished one carries a complete, continuable response, so it is
+# persisted; ``response.failed`` is not.
+FINISHED_EVENT_TYPES = ("response.completed", "response.incomplete")
+FAILED_EVENT_TYPE = "response.failed"
+TERMINAL_EVENT_TYPES = (*FINISHED_EVENT_TYPES, FAILED_EVENT_TYPE)
+
+
+def ending(item: Any) -> Literal["finished", "failed"] | None:
+    """How *item* ends a Responses event stream: ``finished`` for ``response.completed`` or
+    ``response.incomplete``, ``failed`` for ``response.failed``, None for any other item."""
+    if not isinstance(item, dict):
+        return None
+    kind = item.get("type")
+    if kind in FINISHED_EVENT_TYPES:
+        return "finished"
+    if kind == FAILED_EVENT_TYPE:
+        return "failed"
+    return None
 
 
 def store_failure_event(terminal_payload: dict[str, Any], message: str) -> dict[str, Any]:
@@ -115,7 +130,7 @@ def failure_event_from_frames(created_frame: Any, last_frame: Any, message: str,
     }
 
 
-RESPONSE_FAILED_SSE_PREFIX = "event: response.failed\n"
+RESPONSE_FAILED_SSE_PREFIX = f"event: {FAILED_EVENT_TYPE}\n"
 
 
 def encode_sse_event(event: dict[str, Any]) -> str:

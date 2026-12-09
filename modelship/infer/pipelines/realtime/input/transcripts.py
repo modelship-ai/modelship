@@ -20,7 +20,7 @@ from modelship.openai.protocol import (
     TranscriptionResponse,
     TranscriptionResponseVerbose,
 )
-from modelship.openai.protocol.realtime import InputAudio, RealtimeSession, UserMessage, server_event
+from modelship.openai.protocol.realtime import InputAudio, RealtimeError, RealtimeSession, UserMessage, server_event
 
 logger = get_logger("realtime")
 
@@ -75,7 +75,7 @@ class Transcript:
     """A turn's transcription: its *text*, or the *error* the client's failed event carries."""
 
     text: str | None = None
-    error: dict | None = None
+    error: RealtimeError | None = None
 
 
 class TurnAudio(Protocol):
@@ -120,9 +120,9 @@ class RecordedTurn:
                 context.remember_language(result.language)
             return Transcript(text=result.text)
         if isinstance(result, ErrorResponse):
-            return Transcript(error=result.error.model_dump(include={"type", "code", "message", "param"}))
+            return Transcript(error=RealtimeError.of(result))
         message = f"Model {context.model!r} didn't answer."
-        return Transcript(error={"type": "server_error", "code": "server_error", "message": message})
+        return Transcript(error=RealtimeError.server(message))
 
     def abandon(self) -> None:
         pass
@@ -214,9 +214,9 @@ class TranscriptionQueue:
                 "conversation.item.input_audio_transcription.failed",
                 item_id=item.id,
                 content_index=0,
-                error=transcript.error,
+                error=transcript.error.model_dump(mode="json", exclude={"event_id"}) if transcript.error else None,
             )
         await self._send(event)
-        if self._conversation.get(item.id) is not None:
-            before = self._conversation.before(item.id)
-            await self._send(server_event("conversation.item.done", previous_item_id=before, item=item))
+        done = self._conversation.done_event(item.id)
+        if done is not None:
+            await self._send(done)

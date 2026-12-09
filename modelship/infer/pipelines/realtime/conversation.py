@@ -10,6 +10,7 @@ from modelship.openai.protocol.realtime import (
     McpCall,
     McpListTools,
     UserMessage,
+    server_event,
 )
 from modelship.openai.protocol.responses.adapter import DENIED_CALL_RESULT, mcp_function_name
 from modelship.utils import random_uuid
@@ -90,6 +91,14 @@ class Conversation:
         """The id of the item before *item_id*, None when it is first."""
         position = next(i for i, item in enumerate(self._items) if item.id == item_id)
         return self._items[position - 1].id if position else None
+
+    def done_event(self, item_id: str) -> dict | None:
+        """``conversation.item.done`` for the item *item_id* names, as the conversation holds it; None once it has
+        left the conversation."""
+        item = self.get(item_id)
+        if item is None:
+            return None
+        return server_event("conversation.item.done", previous_item_id=self.before(item_id), item=item)
 
     def insert(self, item: Item, previous_item_id: str | None = None) -> str | None:
         """Puts *item* after the item *previous_item_id* names: first for "root", last for None. The id of the item

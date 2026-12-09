@@ -124,9 +124,9 @@ class McpCallRunner:
             ended = "response.mcp_call.failed"
         call.item.status = "completed"
         await self._send(server_event(ended, **where))
-        if self._conversation.get(call.item.id) is not None:
-            before = self._conversation.before(call.item.id)
-            await self._send(server_event("conversation.item.done", previous_item_id=before, item=call.item))
+        done = self._conversation.done_event(call.item.id)
+        if done is not None:
+            await self._send(done)
         await self._send(
             server_event(
                 "response.output_item.done",

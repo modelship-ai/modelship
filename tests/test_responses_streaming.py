@@ -20,7 +20,7 @@ from modelship.openai.protocol import (
     UsageInfo,
     create_error_response,
 )
-from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator, error_ws_frame, frame_sse
+from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator, ending, error_ws_frame, frame_sse
 
 
 def _req(**overrides) -> ResponsesRequest:
@@ -397,3 +397,18 @@ class TestErrorWsFrame:
         err = create_error_response("boom", err_type="api_error", status_code=500)
         frame = json.loads(error_ws_frame(err))
         assert frame["error"]["code"] == "api_error"
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ({"type": "response.completed"}, "finished"),
+        ({"type": "response.incomplete"}, "finished"),
+        ({"type": "response.failed"}, "failed"),
+        ({"type": "response.output_text.delta"}, None),
+        ("event: response.completed\n", None),
+        (None, None),
+    ],
+)
+def test_ending_tells_how_an_item_ends_the_stream(item, expected):
+    assert ending(item) == expected

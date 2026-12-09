@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 from ray import serve
-from ray.exceptions import RayActorError, RayTaskError
+from ray.exceptions import RayActorError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
@@ -68,15 +68,15 @@ from modelship.openai.protocol import (
     failure_event_from_frames,
     frame_sse,
     server_error,
-    validation_error_from_cause,
 )
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError
-from modelship.openai.protocol.responses.streaming import RESPONSE_FAILED_SSE_PREFIX
+from modelship.openai.protocol.responses.streaming import RESPONSE_FAILED_SSE_PREFIX, ending
 from modelship.openai.realtime_relay import serve_relay
 from modelship.openai.state.responses import mcp_listings_in
 from modelship.openai.utils import affinity
 from modelship.openai.utils import responses as responses_utils
 from modelship.openai.utils.audio import transcript_render_plan
+from modelship.openai.utils.remote_stream import validation_error_of
 from modelship.state import get_state_store
 from modelship.utils import random_uuid
 
@@ -205,11 +205,7 @@ def _is_failure_chunk(chunk: Any) -> bool:
     return isinstance(chunk, str) and chunk.startswith((ERROR_SSE_PREFIX, RESPONSE_FAILED_SSE_PREFIX))
 
 
-_FINAL_SSE_PREFIXES = (
-    "data: [DONE]",
-    RESPONSE_FAILED_SSE_PREFIX,
-    *(f"event: {kind}\n" for kind in TERMINAL_EVENT_TYPES),
-)
+_FINAL_SSE_PREFIXES = ("data: [DONE]", *(f"event: {kind}\n" for kind in TERMINAL_EVENT_TYPES))
 
 
 def _is_final_chunk(chunk: Any) -> bool:
@@ -500,15 +496,12 @@ class ModelshipAPI:
         ``compact_response``."""
         try:
             return await response_gen.__anext__(), None
-        except RayTaskError as e:
-            cause = e.cause if isinstance(e.cause, BaseException) else None
-            if isinstance(cause, ValueError):
-                logger.info("Validation error for model=%s: %s", model, cause)
-                return _error_response(validation_error_from_cause(cause)), "validation_error"
-            logger.exception("Initial response generation failed for model=%s", model)
-            return _error_response(server_error()), "unhandled"
-        except Exception:
-            # Catch failures during initial generator creation or the very first yield
+        except Exception as e:
+            # also a failure creating the generator or before its first item
+            error = validation_error_of(e)
+            if error is not None:
+                logger.info("Validation error for model=%s: %s", model, error.error.message)
+                return _error_response(error), "validation_error"
             logger.exception("Initial response generation failed for model=%s", model)
             return _error_response(server_error()), "unhandled"
 
@@ -1009,28 +1002,23 @@ class ModelshipAPI:
                 if not isinstance(item, dict):
                     continue  # pragma: no cover - ResponseObject is unreachable; WS always forces stream=True
                 await websocket.send_text(json.dumps(item))
-                event_type = item.get("type")
-                tracker.chunk_sent(event_type == "response.failed" or event_type in TERMINAL_EVENT_TYPES)
-                if event_type == "response.failed":
+                end = ending(item)
+                tracker.chunk_sent(end is not None)
+                if end == "failed":
                     status, error_type = "error", "stream_error"
-                elif event_type in TERMINAL_EVENT_TYPES:
+                elif end == "finished":
                     terminal_response = item.get("response")
         except WebSocketDisconnect:
             if status == "ok":
                 status, error_type = "cancelled", None
-        except RayTaskError as exc:
-            cause = exc.cause if isinstance(exc.cause, BaseException) else None
-            if isinstance(cause, ValueError):
+        except Exception as exc:
+            err = validation_error_of(exc)
+            if err is not None:
                 status, error_type = "error", "validation_error"
-                err = validation_error_from_cause(cause)
             else:
                 logger.exception("responses request %s failed over websocket", req_id)
                 status, error_type = "error", "unhandled"
                 err = server_error()
-        except Exception:
-            logger.exception("responses request %s failed over websocket", req_id)
-            status, error_type = "error", "unhandled"
-            err = server_error()
         except BaseException:
             if status == "ok":
                 status, error_type = "cancelled", None

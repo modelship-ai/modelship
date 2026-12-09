@@ -98,15 +98,15 @@ class TestRecordedTurn:
 
     @pytest.mark.asyncio
     async def test_the_models_error(self):
-        calls = _Calls(ErrorResponse(error=ErrorInfo(message="bad audio", type="invalid_request_error")))
-        transcript = await RecordedTurn(b"wav", 1.0).transcribe(_context(calls))
+        error = ErrorInfo(message="bad audio", type="invalid_request_error", param="file")
+        transcript = await RecordedTurn(b"wav", 1.0).transcribe(_context(_Calls(ErrorResponse(error=error))))
         assert transcript.text is None and transcript.error is not None
-        assert transcript.error["message"] == "bad audio"
+        assert (transcript.error.message, transcript.error.param) == ("bad audio", "file")
 
     @pytest.mark.asyncio
     async def test_a_failed_call(self):
         transcript = await RecordedTurn(b"wav", 1.0).transcribe(_context(_Calls(RuntimeError("down"))))
-        assert transcript.error is not None and transcript.error["code"] == "server_error"
+        assert transcript.error is not None and transcript.error.code == "server_error"
 
 
 class TestTranscriptionQueue:

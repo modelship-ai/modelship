@@ -11,6 +11,7 @@ from modelship.infer.pipelines.realtime.calls import PipelineCalls
 from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
 from modelship.logging import get_logger
 from modelship.openai.protocol import ErrorResponse, SttStreamOptions, SttStreamText
+from modelship.openai.protocol.realtime import RealtimeError
 
 logger = get_logger("realtime")
 
@@ -62,8 +63,8 @@ class TurnStream:
         self._bound = bound
         # the text sent as deltas so far
         self._said = ""
-        # why the turn can't be transcribed, as an error event's error; None while it can
-        self.failure: dict | None = None
+        # why the turn can't be transcribed; None while it can
+        self.failure: RealtimeError | None = None
         self._push_task: asyncio.Task | None = None
         self._closed = False
 
@@ -92,7 +93,7 @@ class TurnStream:
             await self._delta(added)
         self.push_ready()
 
-    async def finish(self, pcm: bytes) -> SttStreamText | dict:
+    async def finish(self, pcm: bytes) -> SttStreamText | RealtimeError:
         """Ends the stream with *pcm*, the turn's audio not pushed yet: its final text, or the error it failed with."""
         if self._push_task is not None:
             await asyncio.wait([self._push_task])
@@ -129,7 +130,7 @@ class TurnStream:
         except Exception as e:
             return self._fail(f"the call failed: {e!r}")
         if isinstance(result, ErrorResponse):
-            return self._fail(result.error.message, result.error.model_dump(include={"type", "code", "message"}))
+            return self._fail(result.error.message, RealtimeError.of(result))
         if result is None:
             return self._fail("nothing serves the model")
         sent_ms = self._sent_bytes / 2 / self.rate * 1000
@@ -137,10 +138,8 @@ class TurnStream:
             return self._fail(f"it holds {result.audio_ms:.0f} ms of the {sent_ms:.0f} ms sent")
         return result
 
-    def _fail(self, cause: str, error: dict | None = None) -> None:
+    def _fail(self, cause: str, error: RealtimeError | None = None) -> None:
         logger.warning("Streamed transcription %s on %s failed: %s", self.key, self._target.model, cause)
-        self.failure = error or {
-            "type": "server_error",
-            "code": "server_error",
-            "message": f"Model {self._target.model!r} failed to transcribe the turn as it streamed.",
-        }
+        self.failure = error or RealtimeError.server(
+            f"Model {self._target.model!r} failed to transcribe the turn as it streamed."
+        )

@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.protocol import ErrorResponse
+from modelship.openai.protocol.responses.streaming import ending
 
 _FUNCTION_CALL = "function_call"
 _CALL_EVENTS = ("response.function_call_arguments.delta", "response.function_call_arguments.done")
@@ -125,11 +126,12 @@ class Stitcher:
             etype = event.get("type")
             if etype in ("response.created", "response.in_progress"):
                 continue
-            if etype == "response.failed":
+            end = ending(event)
+            if end == "failed":
                 result.failed = event.get("response") or {}
                 result.read_to_end = True
                 return
-            if etype in ("response.completed", "response.incomplete"):
+            if end == "finished":
                 response = event.get("response") or {}
                 if etype == "response.incomplete":
                     result.incomplete = response.get("incomplete_details") or {}

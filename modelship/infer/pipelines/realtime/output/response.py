@@ -35,6 +35,7 @@ from modelship.openai.protocol.realtime import (
     response_event,
     server_event,
 )
+from modelship.openai.protocol.responses.streaming import ending
 
 logger = get_logger("realtime")
 
@@ -44,8 +45,6 @@ RunCalls = Callable[[list[PendingCall]], None]
 CancelReason = Literal["turn_detected", "client_cancelled"]
 # where an event is in the response: its response, item, output index and, for a part's events, content index
 Where = dict[str, Any]
-
-_TERMINAL = frozenset({"response.completed", "response.incomplete", "response.failed"})
 
 
 def _usage(usage: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -67,8 +66,7 @@ def _usage(usage: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _server_error() -> RealtimeError:
-    return RealtimeError(message="Internal error during generation.", type="server_error", code="server_error")
+_GENERATION_FAILED = "Internal error during generation."
 
 
 @dataclass(frozen=True)
@@ -310,7 +308,7 @@ class ActiveResponse:
             failure = _Failure(failed.error, "tts_error")
         except Exception:
             logger.exception("Realtime response %s failed", self.response.id)
-            failure = _Failure(_server_error(), "unhandled")
+            failure = _Failure(RealtimeError.server(_GENERATION_FAILED), "unhandled")
         self._finishing = True
         failure = failure or self._terminal_failure()
         if failure is not None:
@@ -334,7 +332,7 @@ class ActiveResponse:
         """The failure the loader's last event says, or that it sent none."""
         terminal = self._terminal
         if terminal is None:
-            return _Failure(_server_error(), "stream_error")
+            return _Failure(RealtimeError.server(_GENERATION_FAILED), "stream_error")
         if terminal.get("status") != "failed":
             return None
         error = terminal.get("error") or {}
@@ -352,17 +350,14 @@ class ActiveResponse:
         async with contextlib.aclosing(started) as answer:
             async for event in answer:
                 if isinstance(event, ErrorResponse):
-                    error = event.error
-                    failure = _Failure(
-                        RealtimeError(message=error.message, type=error.type, code=error.code), "inference_error"
-                    )
+                    failure = _Failure(RealtimeError.of(event), "inference_error")
                     continue
                 await self._on_event(event)
         return failure
 
     async def _on_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
-        if kind in _TERMINAL:
+        if ending(event) is not None:
             self._terminal = event["response"]
             return
         if kind == "response.output_item.added":
@@ -467,8 +462,9 @@ class ActiveResponse:
         if self._conversation is not None and isinstance(stored, AssistantMessage | FunctionCall):
             # a truncated message is stored as a cut copy
             stored.status = item.status
-            before = self._conversation.before(item.id)
-            await self._send(server_event("conversation.item.done", previous_item_id=before, item=stored))
+            done = self._conversation.done_event(item.id)
+            if done is not None:
+                await self._send(done)
 
     async def _end(self, status: ResponseStatus, details: StatusDetails | None) -> None:
         await self._output.end()

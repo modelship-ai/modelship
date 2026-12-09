@@ -47,6 +47,7 @@ from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpListToolsItem, McpListToolsTool, ResponsesRequest
 from modelship.openai.utils import affinity
+from modelship.openai.utils.remote_stream import RemoteStream
 from modelship.openai.utils.responses import ResponsesApiError, as_input_items
 
 logger = get_logger("openai.mcp.loop")
@@ -338,14 +339,10 @@ class McpResponse:
             ),
         )
         result = TurnResult()
-        try:
-            async for event in self._stitcher.run_turn(inner_gen, result, self._queue):
+        # stopped at a call that ends the turn, or closed early: the model stops too
+        async with RemoteStream(inner_gen, ended=lambda: result.read_to_end) as events:
+            async for event in self._stitcher.run_turn(events, result, self._queue):
                 yield event
-        finally:
-            if not result.read_to_end:
-                # Stopped at a call that ends the turn, or closed early: the model stops too.
-                with contextlib.suppress(Exception):
-                    inner_gen.cancel()
 
         if result.error is not None:
             self._failure = result.error

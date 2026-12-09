@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from ray.exceptions import RayTaskError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.infer.infer_config import get_disconnect_registry
@@ -29,7 +28,6 @@ from modelship.openai.protocol import (
     UsageInfo,
     create_error_response,
     server_error,
-    validation_error_from_cause,
 )
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.adapter import (
@@ -48,9 +46,10 @@ from modelship.openai.protocol.responses.schemas import (
     ResponseReasoningItem,
     ResponseReasoningSummary,
 )
-from modelship.openai.protocol.responses.streaming import TERMINAL_EVENT_TYPES, store_failure_event
+from modelship.openai.protocol.responses.streaming import ending, store_failure_event
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils.chat import ParsedChatOutput
+from modelship.openai.utils.remote_stream import remote_items, validation_error_of
 from modelship.state import StateStore, StateStoreUnavailableError
 
 if TYPE_CHECKING:
@@ -311,7 +310,7 @@ async def persist_response(
             yield item
             continue
 
-        if not isinstance(item, dict) or item.get("type") not in TERMINAL_EVENT_TYPES:
+        if ending(item) != "finished":
             yield item
             continue
 
@@ -396,8 +395,6 @@ _HEARTBEAT_INTERVAL_S = 5.0
 # for new entries.
 _TAIL_POLL_INTERVAL_S = 0.25
 
-_TERMINAL_EVENT_OR_FAILED = (*TERMINAL_EVENT_TYPES, "response.failed")
-
 # Held so a fire-and-forget buffer-append task isn't GC'd mid-write.
 _pending_buffer_appends: set[asyncio.Task] = set()
 
@@ -441,7 +438,7 @@ async def buffer_stream_events(gen, buffer: _StreamBuffer):
     async for item in gen:
         if isinstance(item, dict):
             buffer.append(item)
-            if item.get("type") in _TERMINAL_EVENT_OR_FAILED:
+            if ending(item) is not None:
                 await buffer.flush_and_discard()
         yield item
 
@@ -472,7 +469,7 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
             for event in events:
                 after_sequence = event.get("sequence_number", after_sequence)
                 yield event
-            if events[-1].get("type") in _TERMINAL_EVENT_OR_FAILED:
+            if ending(events[-1]) is not None:
                 return
             continue
 
@@ -587,11 +584,13 @@ async def run_background(
                     mcp_app, handle, request, context, headers, registry, req_id, identity, response_id
                 )
             else:
-                response_gen = cast(
-                    "DeploymentResponseGenerator[Any]",
-                    handle.respond.options(stream=True, session_id=affinity.responses_key(request, identity)).remote(
-                        request, headers, registry, req_id, identity, response_id
-                    ),
+                response_gen = remote_items(
+                    cast(
+                        "DeploymentResponseGenerator[Any]",
+                        handle.respond.options(
+                            stream=True, session_id=affinity.responses_key(request, identity)
+                        ).remote(request, headers, registry, req_id, identity, response_id),
+                    )
                 )
         except Exception:
             logger.exception("background response %s: dispatch failed", response_id)
@@ -612,13 +611,10 @@ async def run_background(
                 drain_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await drain_task
-                if isinstance(response_gen, DeploymentResponseGenerator):
-                    response_gen.cancel()  # best-effort abort; registry signal above is the primary path
-                else:
-                    # run_on_mcp_app: a plain async generator, not a Ray one; aclose()
-                    # throws GeneratorExit into it, which cancels the MCP app's stream.
-                    with contextlib.suppress(Exception):
-                        await response_gen.aclose()
+                # best-effort abort, the registry signal is the primary path: closing either generator cancels
+                # its Ray stream
+                with contextlib.suppress(Exception):
+                    await response_gen.aclose()
                 return
             saw_ok_terminal, failed_response, error_type = drain_task.result()
         except Exception:
@@ -672,18 +668,16 @@ async def _drain_background_stream(piped, response_id: str) -> tuple[bool, dict 
             if isinstance(item, ErrorResponse):
                 failed_response, error_type = item, "inference_error"
                 continue
-            if not isinstance(item, dict):
-                continue
-            event_type = item.get("type")
-            if event_type in TERMINAL_EVENT_TYPES:
+            end = ending(item)
+            if end == "finished":
                 saw_ok_terminal = True
-            elif event_type == "response.failed":
+            elif end == "failed":
                 failed_response = item.get("response")
     except Exception as exc:
-        cause = exc.cause if isinstance(exc, RayTaskError) else None
-        if not started and isinstance(cause, ValueError):
-            logger.info("background response %s: validation error: %s", response_id, cause)
-            failed_response, error_type = validation_error_from_cause(cause), "validation_error"
+        error = validation_error_of(exc) if not started else None
+        if error is not None:
+            logger.info("background response %s: validation error: %s", response_id, error.error.message)
+            failed_response, error_type = error, "validation_error"
         else:
             logger.exception("background response %s: event stream raised mid-drain", response_id)
     return saw_ok_terminal, failed_response, error_type

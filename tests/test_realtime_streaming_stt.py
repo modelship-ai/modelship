@@ -168,7 +168,7 @@ class TestClientCommits:
             _append(ws, _pcm(0.5))
             events = _commit(ws)
         [failed] = [event for event in events if event["type"] == FAILED]
-        assert failed["error"] == {"type": "server_error", "code": None, "message": "decoder blew up"}
+        assert failed["error"] == {"type": "server_error", "code": None, "message": "decoder blew up", "param": None}
         assert [op for op, _, _ in stt.calls] == ["push", "close"]
         assert COMPLETED not in [event["type"] for event in events]
 
