@@ -6,12 +6,13 @@ from modelship.infer.pipelines.realtime.mcp.calls import PendingCall
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
 from modelship.openai.mcp.client import McpFailure
 from modelship.openai.mcp.offer import Ask, CutOff, ForClient, Run
-from modelship.openai.protocol.realtime import McpCall, RealtimeError, ToolChoiceMcp
+from modelship.openai.protocol.realtime import McpApprovalRequest, McpCall, RealtimeError, ToolChoiceMcp
 from modelship.openai.protocol.responses.adapter import mcp_function_name
 
 _NO_TOOL = "you cannot require a tool call for a tool that is not available"
 _UNFINISHED = "The model didn't finish writing the call's arguments."
 _FAILED_RESPONSE = "The response failed before the call could run."
+_NO_APPROVAL = "A response outside the conversation can't ask the client to approve a call."
 
 
 def no_such_tool(param: str) -> RealtimeError:
@@ -52,9 +53,13 @@ class McpTurn:
                 return None
         return None
 
-    def pending(self, call: McpCall, response_id: str, index: int, *, response_failed: bool) -> PendingCall:
-        """*call*, which its response ended with, as it runs: it fails at once when the response failed or the model
-        left its arguments unfinished; else it runs on the server it was offered from."""
+    def pending(
+        self, call: McpCall, response_id: str, index: int, *, response_failed: bool, in_conversation: bool
+    ) -> PendingCall:
+        """*call*, which its response ended with, as it runs: it fails at once when the response failed, the model left
+        its arguments unfinished, or it needs the client's approval and the response is outside the conversation,
+        which the client can't answer from; else it runs on the server it was offered from, once approved when its
+        tool needs that."""
         served = self._served.get(call.server_label)
         ref = served.ref if served is not None else None
         handshake = served.handshake if served is not None else None
@@ -65,7 +70,13 @@ class McpTurn:
             failure = McpFailure("tool_execution_error", _UNFINISHED)
         elif ref is None:
             failure = McpFailure("tool_execution_error", f"The MCP server {call.server_label!r} wasn't offered.")
-        return PendingCall(call, response_id, index, ref, handshake, failure)
+        request = None
+        if failure is None and isinstance(self._offer.decide(function_name(call), complete=True), Ask):
+            if in_conversation:
+                request = McpApprovalRequest(server_label=call.server_label, name=call.name, arguments=call.arguments)
+            else:
+                failure = McpFailure("tool_execution_error", _NO_APPROVAL)
+        return PendingCall(call, response_id, index, ref, handshake, failure, request)
 
 
 def function_name(call: McpCall) -> str:

@@ -4,6 +4,7 @@ and truncating a spoken answer to what the client played of it."""
 from collections.abc import Awaitable, Callable
 
 from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.mcp.approvals import McpApprovals
 from modelship.infer.pipelines.realtime.output.speech import Spoken
 from modelship.openai.protocol.realtime import (
     AssistantMessage,
@@ -13,6 +14,7 @@ from modelship.openai.protocol.realtime import (
     ItemDelete,
     ItemRetrieve,
     ItemTruncate,
+    McpApprovalResponse,
     OutputAudio,
     RealtimeError,
     UserMessage,
@@ -46,7 +48,8 @@ def audio_in_item(item: Item, param: str) -> RealtimeError | None:
 
 class ConversationItems:
     """Handles the `conversation.item.*` events on *conversation*, answering through *send*. *spoken* holds what
-    each spoken message said, by item id, *stopped_playing* hears of each message the client truncates and *deleted* of each item it deletes."""
+    each spoken message said, by item id, *stopped_playing* hears of each message the client truncates and *deleted* of
+    each item it deletes. An `mcp_approval_response` it creates answers its request on *approvals*."""
 
     def __init__(
         self,
@@ -55,16 +58,20 @@ class ConversationItems:
         spoken: dict[str, Spoken],
         stopped_playing: StoppedPlaying,
         deleted: Deleted,
+        approvals: McpApprovals,
     ):
         self._conversation = conversation
         self._send = send
         self._spoken = spoken
         self._stopped_playing = stopped_playing
         self._deleted = deleted
+        self._approvals = approvals
 
     async def create(self, event: ItemCreate) -> RealtimeError | None:
         item, previous = event.item, event.previous_item_id
         if (error := audio_in_item(item, "item")) is not None:
+            return error
+        if isinstance(item, McpApprovalResponse) and (error := self._approvals.check(item.approval_request_id)):
             return error
         if previous is not None and previous != "root" and self._conversation.get(previous) is None:
             return missing_item(previous, "previous_item_id")
@@ -75,6 +82,9 @@ class ConversationItems:
         before = self._conversation.insert(item, previous)
         await self._send(server_event("conversation.item.added", previous_item_id=before, item=item))
         await self._send(server_event("conversation.item.done", previous_item_id=before, item=item))
+        if isinstance(item, McpApprovalResponse):
+            # after its events: the call it releases sends its own next
+            self._approvals.answer(item)
         return None
 
     async def retrieve(self, event: ItemRetrieve) -> RealtimeError | None:

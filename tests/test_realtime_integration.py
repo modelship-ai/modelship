@@ -275,15 +275,19 @@ def dice_server():
 
 @pytest.mark.integration
 class TestMcpTools:
-    """The pipeline's LLM selects the configured MCP server `dice`: the session lists it as it opens, the model calls
-    its tool, the call runs after the response and the next answer reads its output."""
+    """The pipeline's LLM selects the configured MCP servers `dice` and `ask` (the same server, the second needing
+    approval): the session lists them as it opens, the model calls a tool, the call runs after the response (`ask`'s once
+    the client approves it) and the next answer reads its output."""
 
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer, tmp_path_factory, dice_server):
         config = tmp_path_factory.mktemp("realtime-mcp") / "models.yaml"
-        model = {**LLM, "mcp_servers": ["dice"]}
-        server = {"name": "dice", "url": dice_server, "require_approval": "never"}
-        document = {"models": [model], "pipelines": [CHAT], "mcp": {"servers": [server]}}
+        model = {**LLM, "mcp_servers": ["dice", "ask"]}
+        servers = [
+            {"name": "dice", "url": dice_server, "require_approval": "never"},
+            {"name": "ask", "url": dice_server, "require_approval": "always"},
+        ]
+        document = {"models": [model], "pipelines": [CHAT], "mcp": {"servers": servers}}
         config.write_text(yaml.dump(document))
         model_deployer.run("--config", str(config), "--reconcile", log_name="realtime-mcp")
         model_deployer.forget()
@@ -292,9 +296,7 @@ class TestMcpTools:
 
     def test_the_model_calls_the_tool_and_the_next_answer_reads_its_output(self):
         with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
-            listed = _until(ws, "mcp_list_tools.completed")
-            _until(ws, "conversation.item.done")
-            assert listed[-1]["type"] == "mcp_list_tools.completed"
+            _servers_listed(ws)
             _say(ws, "Roll 2 dice with the roll tool.")
             choice = {"type": "mcp", "server_label": "dice", "name": "roll"}
             _send(ws, {"type": "response.create", "response": {"tool_choice": choice}})
@@ -309,6 +311,56 @@ class TestMcpTools:
             answered = _until(ws, "response.done")[-1]["response"]
         assert answered["status"] == "completed"
         assert _text(answered)
+
+    def test_a_call_that_needs_approval_runs_once_the_client_approves_it(self):
+        with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
+            _servers_listed(ws)
+            _say(ws, "Roll 2 dice with the roll tool.")
+            choice = {"type": "mcp", "server_label": "ask", "name": "roll"}
+            _send(ws, {"type": "response.create", "response": {"tool_choice": choice}})
+            _until(ws, "response.done")
+            request = _until(ws, "conversation.item.done")[-1]["item"]
+            assert (request["type"], request["server_label"], request["name"]) == (
+                "mcp_approval_request",
+                "ask",
+                "roll",
+            )
+            answer = {"type": "mcp_approval_response", "approval_request_id": request["id"], "approve": True}
+            _send(ws, {"type": "conversation.item.create", "item": answer})
+            ran = _until(ws, "response.output_item.done")
+            call = ran[-1]["item"]
+            assert "response.mcp_call.completed" in [e["type"] for e in ran]
+            assert call["output"] == f"total: {int(json.loads(call['arguments'])['num_dice']) * 3}"
+
+    def test_a_rejected_call_is_told_to_the_model_and_never_runs(self):
+        with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
+            _servers_listed(ws)
+            _say(ws, "Roll 2 dice with the roll tool.")
+            choice = {"type": "mcp", "server_label": "ask", "name": "roll"}
+            _send(ws, {"type": "response.create", "response": {"tool_choice": choice}})
+            _until(ws, "response.done")
+            request = _until(ws, "conversation.item.done")[-1]["item"]
+            answer = {
+                "type": "mcp_approval_response",
+                "approval_request_id": request["id"],
+                "approve": False,
+                "reason": "the user said no",
+            }
+            _send(ws, {"type": "conversation.item.create", "item": answer})
+            _until(ws, "conversation.item.done")
+            _say(ws, "Was the tool run? Answer yes or no.")
+            _send(ws, {"type": "response.create", "response": {"tool_choice": "none"}})
+            answered = _until(ws, "response.done")[-1]["response"]
+        assert answered["status"] == "completed"
+        assert _text(answered)
+
+
+def _servers_listed(ws) -> None:
+    """Reads the listings of the configured servers a session lists as it opens."""
+    done = 0
+    while done < 2:
+        event = json.loads(ws.recv(timeout=120))
+        done += event["type"] == "conversation.item.done" and event["item"]["type"] == "mcp_list_tools"
 
 
 @pytest.mark.integration

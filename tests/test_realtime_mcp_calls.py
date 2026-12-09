@@ -140,14 +140,17 @@ class TestOffer:
             mcp_function_name("lamps", "turn_off"),
         ]
 
-    def test_a_configured_server_that_asks_for_approval_offers_nothing_yet(self):
+    def test_a_server_whose_tools_need_approval_offers_them_too(self):
         llm = _Llm(_answer("Hi."))
         mcp = FakeMcpApp({"lamps": LIGHTS}, configured={"qwen": ["lamps"]}, policies={"lamps": ToolPolicy()})
         with _session(llm, mcp) as ws:
             _open(ws)
             _listing(ws)
             _respond(ws)
-        assert llm.requests[0].tools is None
+        assert [t["name"] for t in llm.requests[0].tools] == [
+            mcp_function_name("lamps", "turn_on"),
+            mcp_function_name("lamps", "turn_off"),
+        ]
 
 
 class TestCollisions:

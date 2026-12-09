@@ -31,6 +31,7 @@ from modelship.infer.pipelines.realtime.input.turn_end import TurnClassifier, Tu
 from modelship.infer.pipelines.realtime.input.turn_input import RecordedInput, StreamedInput, TurnInput
 from modelship.infer.pipelines.realtime.input.turns import MAX_TURN_MS, TurnDetector, VadStream, VadStreamFactory
 from modelship.infer.pipelines.realtime.items import ConversationItems
+from modelship.infer.pipelines.realtime.mcp.approvals import McpApprovals
 from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner
 from modelship.infer.pipelines.realtime.mcp.config import check_tools
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
@@ -208,11 +209,12 @@ class Session:
         self.listings = McpListings(mcp, self.conversation, self.send, self._listing_tasks)
         # the calls the model made to MCP tools, which run after their response
         self._call_tasks = BackgroundTasks()
-        self._call_runner = McpCallRunner(mcp, self.conversation, self.send, self._call_tasks)
+        self._approvals = McpApprovals()
+        self._call_runner = McpCallRunner(mcp, self._approvals, self.conversation, self.send, self._call_tasks)
         llm = self.realtime.llm
         self._configured = mcp.configured_servers(llm) if llm is not None and self.state.type == "realtime" else []
         self.items = ConversationItems(
-            self.conversation, self.send, spoken, self._stopped_playing, self.listings.forget
+            self.conversation, self.send, spoken, self._stopped_playing, self._item_deleted, self._approvals
         )
         self.responder = Responder(
             config,
@@ -315,6 +317,11 @@ class Session:
         )
         await self.send(error_event(error))
         await self.channel.close(CLOSE_EXPIRED)
+
+    def _item_deleted(self, item_id: str) -> None:
+        """The client deleted the item *item_id*: a listing it came from or a call waiting for approval stops."""
+        self.listings.forget(item_id)
+        self._call_runner.forget(item_id)
 
     async def send(self, event: dict) -> None:
         """Sends *event*, unless the client has left. A response sends from its own task."""

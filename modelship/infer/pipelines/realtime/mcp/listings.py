@@ -120,14 +120,11 @@ class McpListings:
 
     def offer(self) -> tuple[McpOffer, dict[str, Served]]:
         """The tools a response made now offers its model, and where a call to each server runs: those of every server
-        whose listing finished and whose tools never ask for approval, which the session doesn't take yet."""
+        whose listing finished."""
         offer = McpOffer()
         served: dict[str, Served] = {}
         for label, listing in self._listings.items():
             if listing.item_id is None:
-                continue
-            if listing.policy.require_approval != "never":
-                logger.warning("MCP server %r asks for approval, which realtime sessions don't take yet", label)
                 continue
             offer.add(listing.server(label), listing.offered())
             served[label] = Served(listing.ref, listing.handshake)

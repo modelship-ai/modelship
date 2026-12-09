@@ -173,7 +173,7 @@ async def test_a_call_runs_on_the_server_its_response_was_offered_even_if_the_en
     rig.listings.update([_entry(server_url="https://elsewhere.example/mcp")])
     await rig.settle()
     call = McpCall(type="mcp_call", server_label="home", name="turn_on", arguments="{}", status="completed")
-    pending = turn.pending(call, "resp_1", 0, response_failed=False)
+    pending = turn.pending(call, "resp_1", 0, response_failed=False, in_conversation=True)
     assert pending.failure is None
     assert pending.ref is not None and pending.ref.target.url == "https://ha.example/mcp"
 
