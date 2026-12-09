@@ -1057,7 +1057,7 @@ class ModelshipAPI:
                         label: listing
                         for label, listing in {
                             **mcp_listings,
-                            **mcp_listings_in(terminal_response, context.configured),
+                            **mcp_listings_in(terminal_response, context.servers),
                         }.items()
                         if listing is not None
                     },

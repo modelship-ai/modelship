@@ -41,7 +41,7 @@ async def relay_events(
     terminal: dict[str, Any] | None = None
     async for item in stream:
         if isinstance(item, McpOutcome):
-            context.asked, context.configured = item.asked, item.configured
+            context.asked, context.servers, context.configured = item.asked, item.servers, item.configured
         elif request.stream:
             yield item
         elif isinstance(item, ErrorResponse):

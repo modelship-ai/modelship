@@ -53,11 +53,11 @@ class TestState:
     def test_answering_moves_the_pending_id_to_answered(self):
         state = _pending(answered=["mcpr_0"])
         approvals = resolve_approvals(state, [_answer("mcpr_1")], _LABELS)
-        assert state.after(approvals, None, {}) == McpState(pending=None, answered=["mcpr_0", "mcpr_1"])
+        assert state.after(approvals, None, {}, []) == McpState(pending=None, answered=["mcpr_0", "mcpr_1"])
 
     def test_a_response_that_asks_leaves_its_request_pending(self):
         asked = _ask("mcpr_2")
-        assert McpState(answered=["mcpr_1"]).after([], asked, {}) == McpState(pending=asked, answered=["mcpr_1"])
+        assert McpState(answered=["mcpr_1"]).after([], asked, {}, []) == McpState(pending=asked, answered=["mcpr_1"])
 
     def test_it_round_trips_through_its_stored_form(self):
         state = _pending(answered=["mcpr_0"])

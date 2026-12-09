@@ -374,7 +374,10 @@ class TestPreviousResponseIdResolution:
         def respond(request, model_app, context, *args):
             received.append(context.mcp_listings)
             output = [listing] if len(received) == 1 else []
-            return _events(McpOutcome(asked=None), _terminal(f"resp_{len(received)}", output=output, tools=[tool]))
+            return _events(
+                McpOutcome(asked=None, servers={"dice": "fp1"}),
+                _terminal(f"resp_{len(received)}", output=output, tools=[tool]),
+            )
 
         _wire(api, "m", _events())
         app = MagicMock()
@@ -386,7 +389,7 @@ class TestPreviousResponseIdResolution:
             frame = _frame(store=False, tools=[tool], previous_response_id=previous)
             await api._run_ws_turn(ws, "unscoped", {}, frame, conn_cache, MagicMock(), f"req-{n}")
 
-        stored = {"dice": {"server_url": "https://dice/mcp", "allowed_tools": None, "tools": listing["tools"]}}
+        stored = {"dice": {"fingerprint": "fp1", "allowed_tools": None, "tools": listing["tools"]}}
         assert received == [{}, stored, stored]
 
     @pytest.mark.asyncio

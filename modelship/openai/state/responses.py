@@ -269,10 +269,11 @@ def _items(entries: list[dict]) -> list[dict]:
     return [item for entry in entries for item in (*entry["input"], *entry["output"])]
 
 
-def mcp_listings_in(response: dict, configured: dict[str, str]) -> dict[str, dict | None]:
+def mcp_listings_in(response: dict, servers: dict[str, str]) -> dict[str, dict | None]:
     """The tool listings *response*'s output holds, by server label, as the MCP loop reuses them; None for a failed
-    one. A client server's listing carries its echoed ``server_url`` and ``allowed_tools``, a configured server's
-    the fingerprint *configured* gives it, since configured servers are never echoed."""
+    one, or one of a server *servers* (label -> fingerprint) doesn't name. A listing carries its server's fingerprint,
+    and a client server's also its echoed ``allowed_tools``, which filtered the tools the item shows; a configured
+    server's tools are never echoed."""
     tools = {tool.get("server_label"): tool for tool in response.get("tools") or [] if tool.get("type") == "mcp"}
     listings: dict[str, dict | None] = {}
     for item in response.get("output") or []:
@@ -280,18 +281,13 @@ def mcp_listings_in(response: dict, configured: dict[str, str]) -> dict[str, dic
             continue
         label = item.get("server_label")
         listed = item.get("tools") or []
-        if item.get("error"):
+        if item.get("error") or label not in servers:
             listings[label] = None
-        elif label in configured:
-            listings[label] = {"fingerprint": configured[label], "tools": listed}
-        elif (tool := tools.get(label)) is not None:
-            listings[label] = {
-                "server_url": tool.get("server_url"),
-                "allowed_tools": tool.get("allowed_tools"),
-                "tools": listed,
-            }
         else:
-            listings[label] = None
+            listing = {"fingerprint": servers[label], "tools": listed}
+            if (tool := tools.get(label)) is not None:
+                listing["allowed_tools"] = tool.get("allowed_tools")
+            listings[label] = listing
     return listings
 
 
@@ -307,8 +303,8 @@ async def _mcp_listings(store: StateStore, identity: str, record: dict, entries:
         else:
             origin = await _read_record(store, identity, response_id) if response_id else None
         tools = origin["response"].get("tools") if origin else None
-        configured = McpState.from_dict(origin.get("mcp")).configured if origin else {}
-        for label, listing in mcp_listings_in({"output": entry["output"], "tools": tools}, configured).items():
+        servers = McpState.from_dict(origin.get("mcp")).servers if origin else {}
+        for label, listing in mcp_listings_in({"output": entry["output"], "tools": tools}, servers).items():
             found.setdefault(label, listing)
     return {label: listing for label, listing in found.items() if listing is not None}
 

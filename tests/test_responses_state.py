@@ -205,7 +205,11 @@ def _mcp_turn(response_id: str, output: list[dict], **tool) -> dict:
 class TestMcpListings:
     @pytest.mark.asyncio
     async def test_the_newest_listing_comes_with_the_tool_that_produced_it(self, store):
-        await _write(store, response=_mcp_turn("resp_1", [_LISTING], allowed_tools=["roll"]))
+        await _write(
+            store,
+            response=_mcp_turn("resp_1", [_LISTING], allowed_tools=["roll"]),
+            mcp=McpState(servers={"dice": "fp1"}),
+        )
         await _write(
             store, response_id="resp_2", response=_mcp_turn("resp_2", []), parent={"log": "resp_1", "depth": 1}
         )
@@ -214,7 +218,7 @@ class TestMcpListings:
         history = await _resolve(store, "resp_3")
 
         assert history.mcp_listings == {
-            "dice": {"server_url": "http://dice/mcp", "allowed_tools": ["roll"], "tools": _LISTING["tools"]}
+            "dice": {"fingerprint": "fp1", "allowed_tools": ["roll"], "tools": _LISTING["tools"]}
         }
 
     @pytest.mark.asyncio

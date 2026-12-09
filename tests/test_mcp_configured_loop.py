@@ -185,7 +185,7 @@ class TestReuse:
     async def test_a_client_servers_listing_is_never_reused_for_a_configured_one(self):
         handle = FakeHandle([_answer_turn("ok")])
         executor = _Executor({"home": _listed("turn_on")})
-        listing = {"server_url": HOME_URL, "allowed_tools": None, "tools": []}
+        listing = {"fingerprint": ClientTarget(HOME_URL).fingerprint(), "allowed_tools": None, "tools": []}
         await _run(handle, _req(), executor, [_home()], mcp_loop.McpLoopContext(mcp_listings={"home": listing}))
         assert executor.listed == ["home"]
 
@@ -193,8 +193,9 @@ class TestReuse:
         handle = FakeHandle([_answer_turn("ok")])
         context = mcp_loop.McpLoopContext()
         await _run(handle, _req(), _Executor({"home": _listed("turn_on")}), [_home()], context)
-        assert context.configured == {"home": "fp1"}
-        assert context.next_state().configured == {"home": "fp1"}
+        assert (context.servers, context.configured) == ({"home": "fp1"}, ["home"])
+        state = context.next_state()
+        assert (state.servers, state.configured) == ({"home": "fp1"}, ["home"])
 
 
 class TestApprovals:
@@ -219,5 +220,5 @@ class TestApprovals:
         assert call["error"] is not None
 
     def test_the_state_says_which_servers_were_configured(self):
-        state = McpState.from_dict(McpState(configured={"home": "fp1"}).to_dict())
-        assert state.configured == {"home": "fp1"}
+        state = McpState.from_dict(McpState(servers={"home": "fp1", "dice": "fp2"}, configured=["home"]).to_dict())
+        assert (state.servers, state.configured) == ({"home": "fp1", "dice": "fp2"}, ["home"])

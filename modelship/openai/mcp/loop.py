@@ -78,16 +78,11 @@ def _mcp_error(message: str) -> ResponsesApiError:
 
 
 def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsTool] | None:
-    """The tools of *listing*, a stored one of *server*'s label, while it still describes *server*: a configured
-    server's by its fingerprint, a client's by its URL and ``allowed_tools``."""
-    if listing is None:
+    """The tools of *listing*, a stored one of *server*'s label, while it still describes *server*: it must carry the
+    server's fingerprint and, for a client's server, the ``allowed_tools`` the listing was filtered by."""
+    if listing is None or listing.get("fingerprint") != server.fingerprint:
         return None
-    if server.configured is not None:
-        if listing.get("fingerprint") != server.configured.fingerprint:
-            return None
-    elif listing.get("server_url") != server.target.url or not server.policy.same_allowed_tools(
-        listing.get("allowed_tools")
-    ):
+    if server.configured is None and not server.policy.same_allowed_tools(listing.get("allowed_tools")):
         return None
     try:
         tools = [McpListToolsTool.model_validate(tool) for tool in listing["tools"]]
@@ -105,27 +100,29 @@ class McpLoopContext:
     connection cache.
 
     The loop sets ``asked`` when the response ends with an approval request, and
-    ``configured`` to the configured servers it had (label -> fingerprint);
+    ``servers`` to the servers it had (label -> fingerprint), ``configured`` the labels of the operator's;
     :meth:`next_state` is then the approval state the gateway stores with it."""
 
     mcp_listings: dict[str, dict] = field(default_factory=dict)
     state: McpState = field(default_factory=McpState)
     approvals: list[Approval] = field(default_factory=list)
     asked: dict[str, Any] | None = None
-    configured: dict[str, str] = field(default_factory=dict)
+    servers: dict[str, str] = field(default_factory=dict)
+    configured: list[str] = field(default_factory=list)
 
     def next_state(self) -> McpState:
-        return self.state.after(self.approvals, self.asked, self.configured)
+        return self.state.after(self.approvals, self.asked, self.servers, self.configured)
 
 
 @dataclass(frozen=True)
 class McpOutcome:
     """What the gateway needs of a response the MCP app ran, streamed just before its terminal event and never sent
-    to the client: the approval request it ended with, if any, and its configured servers, label -> fingerprint,
-    which the gateway stores with the response."""
+    to the client: the approval request it ended with, if any, and its servers, label -> fingerprint, with the labels
+    of the configured ones, which the gateway stores with the response."""
 
     asked: dict[str, Any] | None
-    configured: dict[str, str] = field(default_factory=dict)
+    servers: dict[str, str] = field(default_factory=dict)
+    configured: list[str] = field(default_factory=list)
 
 
 class TurnOutcome(enum.Enum):
@@ -197,7 +194,7 @@ class McpResponse:
             async for event in self._turns():
                 yield event
         final = self._failure if self._failure is not None else self.finish()
-        yield McpOutcome(asked=self._context.asked, configured=self._context.configured)
+        yield McpOutcome(asked=self._context.asked, servers=self._context.servers, configured=self._context.configured)
         yield final
 
     def check(self) -> ErrorResponse | None:
@@ -239,7 +236,8 @@ class McpResponse:
         """List each server's tools, or reuse the listing the conversation holds. A client server that can't be
         listed fails the response; a configured one is left out of it."""
         stamp = self._stamper.stamp
-        self._context.configured = {s.label: s.configured.fingerprint for s in self._configured if s.configured}
+        self._context.servers = {server.label: server.fingerprint for server in self._servers}
+        self._context.configured = [server.label for server in self._configured]
         for server in self._servers:
             tools = _stored_tools(server, self._context.mcp_listings.get(server.label))
             if tools is None:

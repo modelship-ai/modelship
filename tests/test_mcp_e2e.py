@@ -405,7 +405,8 @@ def _request(server_url: str) -> ResponsesRequest:
 
 def _stored(server_url: str, overrides: dict | None = None) -> dict[str, dict]:
     tools = [{"name": "roll", "input_schema": {"type": "object"}, "description": "Roll num_dice six-sided dice."}]
-    return {"dice": {"server_url": server_url, "allowed_tools": None, "tools": tools, **(overrides or {})}}
+    fingerprint = ClientTarget(server_url).fingerprint()
+    return {"dice": {"fingerprint": fingerprint, "allowed_tools": None, "tools": tools, **(overrides or {})}}
 
 
 def _context(server_url: str, overrides: dict | None = None) -> mcp_loop.McpLoopContext:
@@ -460,7 +461,14 @@ class TestConnectionsAndStoredListings:
         assert output[0]["output"] == "total: 6"
         assert sorted(dice_requests) == ["server/discover", "tools/call"]
 
-    @pytest.mark.parametrize("changed", [{"server_url": "http://127.0.0.1:1/mcp"}, {"allowed_tools": ["roll"]}])
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            {"fingerprint": ClientTarget("http://127.0.0.1:1/mcp").fingerprint()},
+            {"fingerprint": ClientTarget("http://x", {"Authorization": "Bearer old"}).fingerprint()},
+            {"allowed_tools": ["roll"]},
+        ],
+    )
     @pytest.mark.asyncio
     async def test_a_listing_stored_under_other_settings_is_fetched_again(self, dice_server, dice_requests, changed):
         handle = FakeHandle([_final_answer_turn()])
