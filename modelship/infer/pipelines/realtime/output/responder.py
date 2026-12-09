@@ -7,14 +7,14 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from modelship.infer.pipelines.assistant.calls import Answer, PipelineCalls
-from modelship.infer.pipelines.assistant.conversation import Conversation, as_input
-from modelship.infer.pipelines.assistant.items import audio_in_item, missing_item
-from modelship.infer.pipelines.assistant.output.playback import Playback
-from modelship.infer.pipelines.assistant.output.response import ActiveResponse, Send
-from modelship.infer.pipelines.assistant.output.speech import Spoken
-from modelship.infer.pipelines.assistant.output.tts_voice import TtsVoice
-from modelship.infer.pipelines.assistant.session_config import no_tts
+from modelship.infer.pipelines.realtime.calls import Answer, PipelineCalls
+from modelship.infer.pipelines.realtime.conversation import Conversation, as_input
+from modelship.infer.pipelines.realtime.items import audio_in_item, missing_item
+from modelship.infer.pipelines.realtime.output.playback import Playback
+from modelship.infer.pipelines.realtime.output.response import ActiveResponse, Send
+from modelship.infer.pipelines.realtime.output.speech import Spoken
+from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
+from modelship.infer.pipelines.realtime.session_config import no_tts
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import (
     Item,
@@ -28,7 +28,7 @@ from modelship.openai.protocol.realtime import (
 )
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.utils import random_uuid
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
 logger = get_logger("realtime")
 
@@ -63,7 +63,7 @@ class Responder:
 
     def __init__(
         self,
-        config: AssistantPipelineConfig,
+        config: RealtimePipelineConfig,
         calls: PipelineCalls,
         state: RealtimeSession,
         conversation: Conversation,
@@ -90,7 +90,7 @@ class Responder:
         items = self._conversation.items if params.input is None else self._input(params.input)
         if isinstance(items, RealtimeError):
             return items
-        llm = self._config.assistant_config.llm
+        llm = self._config.realtime_config.llm
         assert llm is not None
         max_output_tokens = params.max_output_tokens or state.max_output_tokens or "inf"
         call = _LlmCall(self._calls, llm, state.id, items, self._request_fields(params, max_output_tokens), pending)
@@ -127,7 +127,7 @@ class Responder:
     def _voice(self, params: ResponseParams, response: RealtimeResponse) -> TtsVoice:
         """The voice a spoken *response* says its answer in: the response's own format and voice, else the
         session's; it sets them on *response*."""
-        tts = self._config.assistant_config.tts
+        tts = self._config.realtime_config.tts
         output = self._state.audio.output
         assert tts is not None and output is not None
         given = params.audio.output if params.audio is not None else None

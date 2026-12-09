@@ -63,7 +63,7 @@ A `transcription` model routes with `StickyRouter` instead: a streamed transcrip
 
 ## Pipelines and the Realtime API (experimental)
 
-A [pipeline](model-configuration.md#pipelines-experimental) chains models the gateway already serves, as a deployment of its own that reserves no CPU or GPU. Its one type, `assistant`, serves `WS /v1/realtime`.
+A [pipeline](model-configuration.md#pipelines-experimental) chains models the gateway already serves, as a deployment of its own that reserves no CPU or GPU. Its one type, `realtime`, serves `WS /v1/realtime`.
 
 - **The gateway relays** — it opens a stream on the pipeline's deployment for the session's life and forwards the client's WebSocket frames. The session itself lives in the pipeline replica, in memory: its conversation, turn detection and responses
 - **One replica per session** — the pipeline's deployment routes with `StickyRouter`, so every call of a session reaches the replica that holds it
@@ -178,7 +178,7 @@ An unsatisfiable deploy pends. Ray Serve's slow-start warning lists only the rep
 | `modelship/infer/whispercpp/` | whisper.cpp STT wrapper |
 | `modelship/infer/sherpa_onnx/` | sherpa-onnx TTS, offline and streaming STT |
 | `modelship/openai/realtime_relay.py` | The gateway's relay of a `/v1/realtime` WebSocket to its pipeline replica |
-| `modelship/infer/pipeline_deployment.py`, `infer/pipelines/` | Ray Serve pipeline actor; the `assistant` pipeline's sessions, turn detection and responses |
+| `modelship/infer/pipeline_deployment.py`, `infer/pipelines/` | Ray Serve pipeline actor; the `realtime` pipeline's sessions, turn detection and responses |
 | `modelship/infer/mcp_deployment.py` | Ray Serve MCP app, `<gateway>.mcp`: every gateway has one; runs every `/v1/responses` request with `mcp` tools |
 | `modelship/openai/mcp/relay.py` | The gateway's relay of the MCP app's stream |
 | `config/examples/` | Example model configurations, for `--config` |

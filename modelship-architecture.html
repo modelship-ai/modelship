@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Modelship Architecture Diagram</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'JetBrains Mono', monospace;
+      background: #020617;
+      min-height: 100vh;
+      padding: 2rem;
+      color: white;
+    }
+    .container { max-width: 1480px; margin: 0 auto; }
+    .header { margin-bottom: 2rem; }
+    .header-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
+    .pulse-dot { width: 12px; height: 12px; background: #22d3ee; border-radius: 50%; animation: pulse 2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+    h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.025em; }
+    .subtitle { color: #94a3b8; font-size: 0.875rem; margin-left: 1.75rem; }
+    .diagram-container {
+      background: rgba(15, 23, 42, 0.5);
+      border-radius: 1rem;
+      border: 1px solid #1e293b;
+      padding: 1.5rem;
+      overflow-x: auto;
+    }
+    svg { width: 100%; min-width: 1000px; display: block; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-top: 2rem; }
+    .card { background: rgba(15, 23, 42, 0.5); border-radius: 0.75rem; border: 1px solid #1e293b; padding: 1.25rem; }
+    .card-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+    .card-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.emerald { background: #34d399; }
+    .card-dot.violet { background: #a78bfa; }
+    .card-dot.amber { background: #fbbf24; }
+    .card-dot.rose { background: #fb7185; }
+    .card h3 { font-size: 0.875rem; font-weight: 600; }
+    .card ul { list-style: none; color: #94a3b8; font-size: 0.75rem; }
+    .card li { margin-bottom: 0.375rem; }
+    .footer { text-align: center; margin-top: 1.5rem; color: #475569; font-size: 0.75rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-row">
+        <div class="pulse-dot"></div>
+        <h1>Modelship Architecture</h1>
+      </div>
+      <p class="subtitle">OpenAI-compatible FastAPI gateway on Ray Serve — six inference loaders, capability-aware scheduling, all-or-nothing deploys</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1400 1180">
+        <defs>
+          <marker id="ah-slate" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#64748b"/>
+          </marker>
+          <marker id="ah-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee"/>
+          </marker>
+          <marker id="ah-amber" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#fbbf24"/>
+          </marker>
+          <marker id="ah-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa"/>
+          </marker>
+          <marker id="ah-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185"/>
+          </marker>
+          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+          </pattern>
+        </defs>
+
+        <rect width="100%" height="100%" fill="url(#grid)"/>
+
+        <!-- ============ ARROWS (drawn first, behind boxes) ============ -->
+        <!-- client -> http proxy -->
+        <line x1="750" y1="88" x2="750" y2="176" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <text x="762" y="135" fill="#94a3b8" font-size="8">HTTP :8000</text>
+        <!-- http proxy -> gateway -->
+        <line x1="750" y1="228" x2="750" y2="266" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <!-- cli -> deploy coordinator -->
+        <line x1="1170" y1="88" x2="1170" y2="298" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#ah-amber)"/>
+        <text x="1182" y="160" fill="#94a3b8" font-size="8">deploy request</text>
+        <!-- remote head -> deploy coordinator (ray job, dashed) -->
+        <path d="M 240 88 L 240 118 L 1210 118 L 1210 298" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,5" marker-end="url(#ah-rose)"/>
+        <text x="700" y="112" fill="#fb7185" font-size="8" text-anchor="middle">mship deploy --ray-dashboard-url — runs the same request as a Ray job on another cluster's head</text>
+        <!-- gateway -> model deployments -->
+        <line x1="620" y1="470" x2="620" y2="596" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <text x="632" y="535" fill="#94a3b8" font-size="8">RawRequestProxy · conversation-affinity routing</text>
+        <!-- gateway -> pipeline (realtime relay, left corridor) -->
+        <path d="M 440 440 L 60 440 L 60 832 L 92 832" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <text x="52" y="640" fill="#94a3b8" font-size="8" transform="rotate(-90 52 640)">WS /v1/realtime relay</text>
+        <!-- deploy worker -> serve apps (right corridor) -->
+        <path d="M 1036 382 L 975 382 L 975 700 L 962 700" fill="none" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#ah-amber)"/>
+        <text x="1005" y="374" fill="#94a3b8" font-size="8" text-anchor="middle">Serve apps</text>
+        <!-- gateway coordinator -> gateway -->
+        <line x1="1034" y1="438" x2="962" y2="438" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#ah-amber)"/>
+        <text x="998" y="430" fill="#94a3b8" font-size="8" text-anchor="middle">model → deployment table (1 Hz)</text>
+        <!-- gateway -> state store -->
+        <path d="M 940 470 L 990 470 L 990 655 L 1018 655" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#ah-violet)"/>
+        <text x="1001" y="560" fill="#94a3b8" font-size="8" transform="rotate(-90 1001 560)">ledger · responses state</text>
+        <!-- deploy coordinator -> state store (far-right corridor) -->
+        <path d="M 1304 326 L 1340 326 L 1340 655 L 1322 655" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#ah-violet)"/>
+        <text x="1331" y="500" fill="#94a3b8" font-size="8" transform="rotate(-90 1331 500)">commit version</text>
+
+        <!-- ============ TOP ROW: EXTERNAL ============ -->
+        <rect x="80" y="24" width="320" height="64" rx="6" fill="#0f172a"/>
+        <rect x="80" y="24" width="320" height="64" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="240" y="50" fill="white" font-size="11" font-weight="600" text-anchor="middle">Remote cluster head</text>
+        <text x="240" y="68" fill="#94a3b8" font-size="9" text-anchor="middle">Ray dashboard :8265 — job submission</text>
+
+        <rect x="560" y="24" width="380" height="64" rx="6" fill="#0f172a"/>
+        <rect x="560" y="24" width="380" height="64" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="750" y="50" fill="white" font-size="11" font-weight="600" text-anchor="middle">OpenAI-compatible clients</text>
+        <text x="750" y="68" fill="#94a3b8" font-size="9" text-anchor="middle">openai SDK · any HTTP client · WebSocket</text>
+
+        <rect x="1000" y="24" width="320" height="64" rx="6" fill="#0f172a"/>
+        <rect x="1000" y="24" width="320" height="64" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1160" y="50" fill="white" font-size="11" font-weight="600" text-anchor="middle">mship CLI — modelship/launcher.py</text>
+        <text x="1160" y="68" fill="#94a3b8" font-size="9" text-anchor="middle">start · join · deploy · stop · info</text>
+
+        <!-- ============ RAY CLUSTER REGION ============ -->
+        <rect x="40" y="140" width="1320" height="960" rx="12" fill="rgba(251, 191, 36, 0.05)" stroke="#fbbf24" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="56" y="162" fill="#fbbf24" font-size="10" font-weight="600">Ray Cluster — head (mship start) + workers (mship join) · one Serve HTTP proxy (8000) · metrics :8079</text>
+
+        <!-- Ray Serve HTTP proxy -->
+        <rect x="500" y="180" width="400" height="48" rx="6" fill="#0f172a"/>
+        <rect x="500" y="180" width="400" height="48" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5"/>
+        <text x="700" y="199" fill="white" font-size="11" font-weight="600" text-anchor="middle">Ray Serve HTTP proxy</text>
+        <text x="700" y="216" fill="#94a3b8" font-size="8" text-anchor="middle">mounts /modelship/v1/... per gateway — one port per cluster</text>
+
+        <!-- ============ GATEWAY GROUP ============ -->
+        <rect x="440" y="270" width="520" height="200" rx="8" fill="#0f172a"/>
+        <rect x="440" y="270" width="520" height="200" rx="8" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+        <text x="456" y="290" fill="white" font-size="11" font-weight="600">FastAPI Gateway — Ray Serve app 'modelship' (replicas)</text>
+
+        <rect x="456" y="302" width="240" height="48" rx="6" fill="#0f172a"/>
+        <rect x="456" y="302" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="576" y="319" fill="white" font-size="10" font-weight="600" text-anchor="middle">OpenAI endpoints</text>
+        <text x="576" y="334" fill="#94a3b8" font-size="8" text-anchor="middle">chat · responses · embeddings · audio · images</text>
+
+        <rect x="704" y="302" width="240" height="48" rx="6" fill="#0f172a"/>
+        <rect x="704" y="302" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="824" y="319" fill="white" font-size="10" font-weight="600" text-anchor="middle">Conversation routing</text>
+        <text x="824" y="334" fill="#94a3b8" font-size="8" text-anchor="middle">AffinityRouter · StickyRouter (transcription)</text>
+
+        <rect x="456" y="358" width="240" height="48" rx="6" fill="#0f172a"/>
+        <rect x="456" y="358" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="576" y="375" fill="white" font-size="10" font-weight="600" text-anchor="middle">MCP loop</text>
+        <text x="576" y="390" fill="#94a3b8" font-size="8" text-anchor="middle">server-side MCP · streamable HTTP · ≤10 turns</text>
+
+        <rect x="704" y="358" width="240" height="48" rx="6" fill="#0f172a"/>
+        <rect x="704" y="358" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="824" y="375" fill="white" font-size="10" font-weight="600" text-anchor="middle">Responses state</text>
+        <text x="824" y="390" fill="#94a3b8" font-size="8" text-anchor="middle">store · previous_response_id · background runs</text>
+
+        <rect x="456" y="414" width="240" height="48" rx="6" fill="#0f172a"/>
+        <rect x="456" y="414" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="576" y="431" fill="white" font-size="10" font-weight="600" text-anchor="middle">Realtime relay</text>
+        <text x="576" y="446" fill="#94a3b8" font-size="8" text-anchor="middle">WS /v1/realtime → pipeline replica</text>
+
+        <rect x="704" y="414" width="240" height="48" rx="6" fill="#0f172a"/>
+        <rect x="704" y="414" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="824" y="431" fill="white" font-size="10" font-weight="600" text-anchor="middle">Proxies</text>
+        <text x="824" y="446" fill="#94a3b8" font-size="8" text-anchor="middle">RawRequestProxy · DisconnectRegistry</text>
+
+        <!-- ============ COORDINATION GROUP (head node) ============ -->
+        <rect x="1020" y="270" width="300" height="330" rx="8" fill="#0f172a"/>
+        <rect x="1020" y="270" width="300" height="330" rx="8" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="1036" y="290" fill="white" font-size="11" font-weight="600">Coordination — actors pinned to head node</text>
+
+        <rect x="1036" y="302" width="268" height="48" rx="6" fill="#0f172a"/>
+        <rect x="1036" y="302" width="268" height="48" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="1170" y="319" fill="white" font-size="10" font-weight="600" text-anchor="middle">DeployCoordinator</text>
+        <text x="1170" y="333" fill="#94a3b8" font-size="8" text-anchor="middle">deploy requests · one diff per request</text>
+        <text x="1170" y="345" fill="#94a3b8" font-size="8" text-anchor="middle">node load lease · routing version</text>
+
+        <rect x="1036" y="358" width="268" height="48" rx="6" fill="#0f172a"/>
+        <rect x="1036" y="358" width="268" height="48" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="1170" y="375" fill="white" font-size="10" font-weight="600" text-anchor="middle">Deploy worker actor</text>
+        <text x="1170" y="390" fill="#94a3b8" font-size="8" text-anchor="middle">runs the diff: add · replace · rescale · switch</text>
+        <text x="1170" y="402" fill="#94a3b8" font-size="8" text-anchor="middle">rollback on failure or cancel</text>
+
+        <rect x="1036" y="414" width="268" height="48" rx="6" fill="#0f172a"/>
+        <rect x="1036" y="414" width="268" height="48" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="1170" y="431" fill="white" font-size="10" font-weight="600" text-anchor="middle">GatewayCoordinator</text>
+        <text x="1170" y="446" fill="#94a3b8" font-size="8" text-anchor="middle">model → deployment table from Serve (1 Hz)</text>
+
+        <rect x="1036" y="470" width="268" height="48" rx="6" fill="#0f172a"/>
+        <rect x="1036" y="470" width="268" height="48" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="1170" y="487" fill="white" font-size="10" font-weight="600" text-anchor="middle">DownloadLeases</text>
+        <text x="1170" y="502" fill="#94a3b8" font-size="8" text-anchor="middle">one weight download per source (cluster-wide)</text>
+
+        <rect x="1036" y="526" width="268" height="48" rx="6" fill="#0f172a"/>
+        <rect x="1036" y="526" width="268" height="48" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="1170" y="543" fill="white" font-size="10" font-weight="600" text-anchor="middle">HeartbeatRegistry</text>
+        <text x="1170" y="558" fill="#94a3b8" font-size="8" text-anchor="middle">background-run liveness</text>
+
+        <!-- State store -->
+        <rect x="1020" y="620" width="300" height="70" rx="6" fill="#0f172a"/>
+        <rect x="1020" y="620" width="300" height="70" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+        <text x="1170" y="646" fill="white" font-size="11" font-weight="600" text-anchor="middle">State store — modelship.state</text>
+        <text x="1170" y="666" fill="#94a3b8" font-size="8" text-anchor="middle">memory:// (detached Ray actor) · redis:// — ledger + responses</text>
+
+        <!-- ============ MODEL DEPLOYMENTS GROUP ============ -->
+        <rect x="80" y="600" width="880" height="330" rx="8" fill="#0f172a"/>
+        <rect x="80" y="600" width="880" height="330" rx="8" fill="rgba(6, 78, 59, 0.25)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="96" y="620" fill="white" font-size="11" font-weight="600">Model Deployments — one Ray Serve app per model (ModelDeployment actor)</text>
+
+        <rect x="96" y="640" width="272" height="64" rx="6" fill="#0f172a"/>
+        <rect x="96" y="640" width="272" height="64" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="232" y="658" fill="white" font-size="10" font-weight="600" text-anchor="middle">vllm</text>
+        <text x="232" y="674" fill="#94a3b8" font-size="8" text-anchor="middle">vLLM engine — chat · embeddings · transcription</text>
+        <text x="232" y="688" fill="#94a3b8" font-size="8" text-anchor="middle">in-process · GPU or CPU</text>
+
+        <rect x="384" y="640" width="272" height="64" rx="6" fill="#0f172a"/>
+        <rect x="384" y="640" width="272" height="64" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="520" y="658" fill="white" font-size="10" font-weight="600" text-anchor="middle">llama_server</text>
+        <text x="520" y="674" fill="#94a3b8" font-size="8" text-anchor="middle">llama-server subprocess — GGUF chat/embed/vision</text>
+        <text x="520" y="688" fill="#94a3b8" font-size="8" text-anchor="middle">CPU or GPU (n_gpu_layers, fractional ok)</text>
+
+        <rect x="672" y="640" width="272" height="64" rx="6" fill="#0f172a"/>
+        <rect x="672" y="640" width="272" height="64" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="808" y="658" fill="white" font-size="10" font-weight="600" text-anchor="middle">diffusers</text>
+        <text x="808" y="674" fill="#94a3b8" font-size="8" text-anchor="middle">HF Diffusers — image generation</text>
+        <text x="808" y="688" fill="#94a3b8" font-size="8" text-anchor="middle">cuda variant only</text>
+
+        <rect x="96" y="720" width="272" height="64" rx="6" fill="#0f172a"/>
+        <rect x="96" y="720" width="272" height="64" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="232" y="738" fill="white" font-size="10" font-weight="600" text-anchor="middle">stable_diffusion_cpp</text>
+        <text x="232" y="754" fill="#94a3b8" font-size="8" text-anchor="middle">sd-server subprocess — GGUF SD1.5/SDXL/Flux</text>
+        <text x="232" y="768" fill="#94a3b8" font-size="8" text-anchor="middle">CUDA · Vulkan · Metal · CPU</text>
+
+        <rect x="384" y="720" width="272" height="64" rx="6" fill="#0f172a"/>
+        <rect x="384" y="720" width="272" height="64" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="520" y="738" fill="white" font-size="10" font-weight="600" text-anchor="middle">whispercpp</text>
+        <text x="520" y="754" fill="#94a3b8" font-size="8" text-anchor="middle">pywhispercpp — STT</text>
+        <text x="520" y="768" fill="#94a3b8" font-size="8" text-anchor="middle">CPU everywhere · Metal on Apple Silicon</text>
+
+        <rect x="672" y="720" width="272" height="64" rx="6" fill="#0f172a"/>
+        <rect x="672" y="720" width="272" height="64" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="808" y="738" fill="white" font-size="10" font-weight="600" text-anchor="middle">sherpa_onnx</text>
+        <text x="808" y="754" fill="#94a3b8" font-size="8" text-anchor="middle">sherpa-onnx — TTS (Kokoro) · STT (Parakeet)</text>
+        <text x="808" y="768" fill="#94a3b8" font-size="8" text-anchor="middle">CPU only (num_gpus forced 0)</text>
+
+        <rect x="96" y="800" width="560" height="64" rx="6" fill="#0f172a"/>
+        <rect x="96" y="800" width="560" height="64" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="376" y="820" fill="white" font-size="10" font-weight="600" text-anchor="middle">Pipeline deployment — assistant (realtime, experimental)</text>
+        <text x="376" y="836" fill="#94a3b8" font-size="8" text-anchor="middle">session in replica · Silero VAD · Smart Turn · microWakeWord (CPU)</text>
+        <text x="376" y="850" fill="#94a3b8" font-size="8" text-anchor="middle">calls stt/llm/tts models via the gateway's model table</text>
+
+        <rect x="672" y="800" width="272" height="64" rx="6" fill="#0f172a"/>
+        <rect x="672" y="800" width="272" height="64" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1"/>
+        <text x="808" y="820" fill="white" font-size="10" font-weight="600" text-anchor="middle">Scheduling</text>
+        <text x="808" y="836" fill="#94a3b8" font-size="8" text-anchor="middle">num_gpus budgeting · PG (STRICT_PACK) for tp*pp&gt;1</text>
+        <text x="808" y="850" fill="#94a3b8" font-size="8" text-anchor="middle">label selector + node_selector per model</text>
+
+        <text x="96" y="890" fill="#94a3b8" font-size="8">Replicas hold a node load lease (one model load per node) and a cluster-wide DownloadLeases lease per weight source.</text>
+        <text x="96" y="908" fill="#94a3b8" font-size="8">tool_choice: none strips tools before the loader · vLLM prefix cache is salted per caller identity</text>
+
+        <!-- ============ NODE VARIANTS ROW ============ -->
+        <text x="60" y="964" fill="#fbbf24" font-size="10" font-weight="600">Node variants — Ray label selector modelship/variant (capability-aware scheduling; a model's node_selector can override)</text>
+
+        <rect x="60" y="976" width="248" height="96" rx="6" fill="#0f172a"/>
+        <rect x="60" y="976" width="248" height="96" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="184" y="998" fill="white" font-size="10" font-weight="600" text-anchor="middle">cuda</text>
+        <text x="184" y="1018" fill="#94a3b8" font-size="8" text-anchor="middle">GPU: vllm · diffusers · llama_server · sd_cpp</text>
+        <text x="184" y="1034" fill="#94a3b8" font-size="8" text-anchor="middle">CPU: + whispercpp · sherpa_onnx</text>
+
+        <rect x="318" y="976" width="248" height="96" rx="6" fill="#0f172a"/>
+        <rect x="318" y="976" width="248" height="96" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="442" y="998" fill="white" font-size="10" font-weight="600" text-anchor="middle">cpu</text>
+        <text x="442" y="1018" fill="#94a3b8" font-size="8" text-anchor="middle">vllm (Linux) · llama_server · sd_cpp</text>
+        <text x="442" y="1034" fill="#94a3b8" font-size="8" text-anchor="middle">whispercpp · sherpa_onnx</text>
+
+        <rect x="576" y="976" width="248" height="96" rx="6" fill="#0f172a"/>
+        <rect x="576" y="976" width="248" height="96" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="700" y="998" fill="white" font-size="10" font-weight="600" text-anchor="middle">vulkan</text>
+        <text x="700" y="1018" fill="#94a3b8" font-size="8" text-anchor="middle">GPU: llama_server · stable_diffusion_cpp</text>
+        <text x="700" y="1034" fill="#94a3b8" font-size="8" text-anchor="middle">CPU: + vllm (Linux) · whispercpp · sherpa_onnx</text>
+
+        <rect x="834" y="976" width="248" height="96" rx="6" fill="#0f172a"/>
+        <rect x="834" y="976" width="248" height="96" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="958" y="998" fill="white" font-size="10" font-weight="600" text-anchor="middle">metal</text>
+        <text x="958" y="1018" fill="#94a3b8" font-size="8" text-anchor="middle">llama_server · stable_diffusion_cpp · whispercpp</text>
+        <text x="958" y="1034" fill="#94a3b8" font-size="8" text-anchor="middle">sherpa_onnx</text>
+
+        <rect x="1092" y="976" width="248" height="96" rx="6" fill="#0f172a"/>
+        <rect x="1092" y="976" width="248" height="96" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="1216" y="998" fill="white" font-size="10" font-weight="600" text-anchor="middle">thin</text>
+        <text x="1216" y="1018" fill="#94a3b8" font-size="8" text-anchor="middle">coordinator only — no torch, no loaders</text>
+        <text x="1216" y="1034" fill="#94a3b8" font-size="8" text-anchor="middle">advertises 0 CPU / 0 GPU</text>
+
+        <!-- ============ LEGEND (outside all boundaries) ============ -->
+        <text x="60" y="1124" fill="white" font-size="10" font-weight="600">Legend</text>
+
+        <rect x="60" y="1130" width="16" height="10" rx="2" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1"/>
+        <text x="82" y="1138" fill="#94a3b8" font-size="8">External / client</text>
+        <rect x="200" y="1130" width="16" height="10" rx="2" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="222" y="1138" fill="#94a3b8" font-size="8">Gateway (FastAPI replicas)</text>
+        <rect x="390" y="1130" width="16" height="10" rx="2" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="412" y="1138" fill="#94a3b8" font-size="8">Model deployment (loader)</text>
+        <rect x="580" y="1130" width="16" height="10" rx="2" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="602" y="1138" fill="#94a3b8" font-size="8">Coordination (head node)</text>
+        <rect x="770" y="1130" width="16" height="10" rx="2" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1"/>
+        <text x="792" y="1138" fill="#94a3b8" font-size="8">State store</text>
+        <rect x="900" y="1130" width="16" height="10" rx="2" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1"/>
+        <text x="922" y="1138" fill="#94a3b8" font-size="8">Ray Serve HTTP proxy</text>
+        <rect x="1080" y="1130" width="16" height="10" rx="2" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="1102" y="1138" fill="#94a3b8" font-size="8">Node variant</text>
+
+        <line x1="60" y1="1155" x2="76" y2="1155" stroke="#22d3ee" stroke-width="1.5"/>
+        <text x="82" y="1158" fill="#94a3b8" font-size="8">Request / data flow</text>
+        <line x1="220" y1="1155" x2="236" y2="1155" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="242" y="1158" fill="#94a3b8" font-size="8">Deploy / control flow</text>
+        <line x1="400" y1="1155" x2="416" y2="1155" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="3,3"/>
+        <text x="422" y="1158" fill="#94a3b8" font-size="8">Remote deploy (Ray job)</text>
+        <line x1="590" y1="1155" x2="606" y2="1155" stroke="#a78bfa" stroke-width="1.5"/>
+        <text x="612" y="1158" fill="#94a3b8" font-size="8">State read / write</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot cyan"></div>
+          <h3>Request path</h3>
+        </div>
+        <ul>
+          <li>• Client → Serve HTTP proxy → gateway replica → model deployment, via RawRequestProxy (serializable headers)</li>
+          <li>• AffinityRouter pins a conversation to the replica whose prefix cache most likely holds its earlier turns; StickyRouter pins streamed transcriptions</li>
+          <li>• 404 for unknown models, 503 while a configured model has no running replica; responses stream back as JSON or SSE</li>
+          <li>• /v1/responses adds gateway-side state: conversation store, background runs, server-side MCP, and the realtime WS relay to the pipeline replica</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot amber"></div>
+          <h3>Deploying models</h3>
+        </div>
+        <ul>
+          <li>• mship deploy queues a request on DeployCoordinator; mship start converges the gateway on its config</li>
+          <li>• One diff per request: each model gets add / replace / rescale / redeploy / remove / keep, executed in a fixed order by a worker actor</li>
+          <li>• All or nothing: the new version commits to the state store only once every gateway replica has switched; failure or cancel rolls back</li>
+          <li>• Replicas take a node load lease (one load per node) and a cluster-wide DownloadLeases lease per weight source</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot violet"></div>
+          <h3>Cluster &amp; scheduling</h3>
+        </div>
+        <ul>
+          <li>• Head (mship start) + workers (mship join); nodes self-label modelship/variant (cuda, cpu, vulkan, metal, thin), os, hostname</li>
+          <li>• Every deployment carries a Ray label selector so a loader only lands on variants that run it on its device; node_selector can override</li>
+          <li>• num_gpus sets the VRAM budget; tp*pp &gt; 1 vLLM builds a STRICT_PACK placement group (one whole-GPU bundle per slot)</li>
+          <li>• Multiple gateways share one cluster via --gateway-name, each mounted at its own route under the single proxy port</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="footer">
+      Modelship — OpenAI-compatible gateway on Ray Serve · generated from docs/architecture.md
+    </p>
+  </div>
+</body>
+</html>

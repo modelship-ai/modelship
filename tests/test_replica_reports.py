@@ -8,7 +8,7 @@ import pytest
 
 from modelship.deploy import replica_reports
 from modelship.infer.pipeline_deployment import PipelineDeployment
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ class TestStoppingReport:
 
 # Bypass the @serve.deployment wrapper; its cloudpickled __init__ carries its own globals.
 _Pipeline = PipelineDeployment.func_or_class
-_CHAT = AssistantPipelineConfig(name="chat", type="assistant", assistant_config={"llm": "qwen"})
+_CHAT = RealtimePipelineConfig(name="chat", type="realtime", realtime_config={"llm": "qwen"})
 
 
 def _pipeline_globals(pipeline, reports: list, **overrides):

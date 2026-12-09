@@ -1,4 +1,4 @@
-"""The `assistant` pipeline in its replica: each `/v1/realtime` session it holds runs here, over a `RelayChannel`
+"""The `realtime` pipeline in its replica: each `/v1/realtime` session it holds runs here, over a `RelayChannel`
 the gateway feeds with the client's frames and drains of the session's."""
 
 import asyncio
@@ -7,10 +7,10 @@ from collections.abc import AsyncIterator
 
 from modelship.infer.base_pipeline import BasePipeline
 from modelship.infer.infer_config import get_disconnect_registry
-from modelship.infer.pipelines.assistant.calls import PipelineCalls
-from modelship.infer.pipelines.assistant.input.turns import VadStreamFactory
-from modelship.infer.pipelines.assistant.model_calls import ModelCalls
-from modelship.infer.pipelines.assistant.session import refuse, serve_session
+from modelship.infer.pipelines.realtime.calls import PipelineCalls
+from modelship.infer.pipelines.realtime.input.turns import VadStreamFactory
+from modelship.infer.pipelines.realtime.model_calls import ModelCalls
+from modelship.infer.pipelines.realtime.session import refuse, serve_session
 from modelship.infer.pipelines.relay import (
     CLOSE_FAILED,
     ClientFrame,
@@ -23,7 +23,7 @@ from modelship.infer.pipelines.relay import (
 from modelship.infer.pipelines.routes import ModelRoutes
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import RealtimeError
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 from modelship.utils.smart_turn import SmartTurnLoader, smart_turn_source
 from modelship.utils.vad import SileroModel, silero_vad_source
 from modelship.utils.voice import VoiceDetector
@@ -91,10 +91,10 @@ class RelayChannel:
             return
 
 
-class AssistantPipeline(BasePipeline):
-    config: AssistantPipelineConfig
+class RealtimePipeline(BasePipeline):
+    config: RealtimePipelineConfig
 
-    def __init__(self, config: AssistantPipelineConfig, routes: ModelRoutes):
+    def __init__(self, config: RealtimePipelineConfig, routes: ModelRoutes):
         super().__init__(config)
         self.routes = routes
         # Silero, shared by every session's server turn detection; None without an stt
@@ -107,8 +107,8 @@ class AssistantPipeline(BasePipeline):
         self._channels: dict[str, RelayChannel] = {}
 
     async def start(self) -> None:
-        assistant = self.config.assistant_config
-        if assistant.stt is not None:
+        realtime = self.config.realtime_config
+        if realtime.stt is not None:
             from modelship.utils.downloads import locked_download
 
             path = await locked_download(silero_vad_source(), self.config.name)
@@ -116,8 +116,8 @@ class AssistantPipeline(BasePipeline):
             # fetched now, so a missing model fails the pipeline at start
             path = await locked_download(smart_turn_source(), self.config.name)
             self._smart_turn = SmartTurnLoader(path)
-        if assistant.wake is not None:
-            self._wake = await asyncio.to_thread(WakeWords, assistant.wake.words)
+        if realtime.wake is not None:
+            self._wake = await asyncio.to_thread(WakeWords, realtime.wake.words)
 
     def _vad_factory(self) -> VadStreamFactory | None:
         """How a session's server VAD opens a VoiceDetector, which hears the wake words too when asked; None

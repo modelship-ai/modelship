@@ -16,9 +16,9 @@ from fastapi import FastAPI, WebSocket
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from modelship.infer.pipelines.assistant.assistant_pipeline import AssistantPipeline
-from modelship.infer.pipelines.assistant.output.response import ActiveResponse
-from modelship.infer.pipelines.assistant.session import Session
+from modelship.infer.pipelines.realtime.output.response import ActiveResponse
+from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline
+from modelship.infer.pipelines.realtime.session import Session
 from modelship.infer.pipelines.relay import RealtimeOpening
 from modelship.openai.protocol import (
     ChatCompletionResponseStreamChoice,
@@ -41,15 +41,15 @@ from modelship.openai.protocol.realtime import RealtimeResponse
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
 from modelship.openai.realtime_relay import serve_relay
-from modelship.utils.config_schema import AssistantPipelineConfig, parse_pipeline
+from modelship.utils.config_schema import RealtimePipelineConfig, parse_pipeline
 from tests.test_realtime_turns import Classifier, FakeVad, wake_word
 
-ASSISTANT = {"name": "assistant", "stt": "whisper", "llm": "qwen", "session_defaults": {"instructions": "Be brief."}}
+REALTIME = {"name": "assistant", "stt": "whisper", "llm": "qwen", "session_defaults": {"instructions": "Be brief."}}
 SCRIBE = {"name": "scribe", "stt": "whisper"}
 SPEAKER = {"name": "speaker", "stt": "whisper", "llm": "qwen", "tts": "kokoro"}
-# ASSISTANT with the client committing each turn
+# REALTIME with the client committing each turn
 MANUAL = {
-    **ASSISTANT,
+    **REALTIME,
     "session_defaults": {"instructions": "Be brief.", "audio": {"input": {"turn_detection": None}}},
 }
 MODELS = ("whisper", "qwen", "kokoro")
@@ -280,7 +280,7 @@ def _client(
         if sessions is not None:
             sessions.append(calls)
         config = parse_pipeline(pipelines[name]["config"])
-        assert isinstance(config, AssistantPipelineConfig)
+        assert isinstance(config, RealtimePipelineConfig)
         return _Link(_Pipeline(config, calls))
 
     @app.websocket("/v1/realtime")
@@ -311,10 +311,10 @@ class Loader:
         return self.classifier
 
 
-class _Pipeline(AssistantPipeline):
+class _Pipeline(RealtimePipeline):
     """The assistant pipeline, calling *calls* and finding speech and turn ends with their *vad* and *classifier*."""
 
-    def __init__(self, config: AssistantPipelineConfig, calls: _Calls):
+    def __init__(self, config: RealtimePipelineConfig, calls: _Calls):
         super().__init__(config, _Routes())  # type: ignore[arg-type]
         self.calls = calls
         given = calls.classifier
@@ -330,7 +330,7 @@ class _Pipeline(AssistantPipeline):
 class _Link:
     """The gateway's link to *pipeline*: a direct call where Ray would be."""
 
-    def __init__(self, pipeline: AssistantPipeline):
+    def __init__(self, pipeline: RealtimePipeline):
         self.pipeline = pipeline
         self.stream = None
 
@@ -350,9 +350,9 @@ class _Link:
 
 
 def _route(raw: dict, ready: bool = True) -> dict:
-    """The routing entry of an assistant *raw* describes flat: its name, and the rest its assistant_config."""
+    """The routing entry of an assistant *raw* describes flat: its name, and the rest its realtime_config."""
     own = {key: value for key, value in raw.items() if key != "name"}
-    config = {"name": raw["name"], "type": "assistant", "assistant_config": own}
+    config = {"name": raw["name"], "type": "realtime", "realtime_config": own}
     return {raw["name"]: {"config": config, "app": "gw.x-p0123456789", "ready": ready}}
 
 
@@ -403,7 +403,7 @@ def _text(item: dict) -> str:
 
 class TestOpening:
     def test_a_known_pipeline_opens_with_its_defaults(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             event = ws.receive_json()
             conversation = ws.receive_json()
         assert event["type"] == "session.created"
@@ -425,13 +425,13 @@ class TestOpening:
 
     def test_a_session_expires_an_hour_after_it_opens(self):
         opened = time.time()
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             session = _open(ws)
         assert opened + 3600 - 1 <= session["expires_at"] <= time.time() + 3600
 
     def test_an_expired_session_says_so_and_closes(self, monkeypatch):
-        monkeypatch.setattr("modelship.infer.pipelines.assistant.session.MAX_SESSION_S", 0.3)
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        monkeypatch.setattr("modelship.infer.pipelines.realtime.session.MAX_SESSION_S", 0.3)
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             error = ws.receive_json()["error"]
             with pytest.raises(WebSocketDisconnect) as closed:
@@ -447,26 +447,26 @@ class TestOpening:
         assert error["message"].startswith("Your session hit the maximum duration of ")
 
     def test_without_a_model_it_is_refused(self):
-        error = _refused(_client(_route(ASSISTANT)), "")
+        error = _refused(_client(_route(REALTIME)), "")
         assert (error["code"], error["param"]) == ("missing_required_parameter", "model")
 
     def test_an_unknown_pipeline_is_refused(self):
-        error = _refused(_client(_route(ASSISTANT)), "?model=nope")
+        error = _refused(_client(_route(REALTIME)), "?model=nope")
         assert error["code"] == "model_not_found"
         assert "No pipeline 'nope'" in error["message"]
 
     def test_a_pipeline_whose_model_the_gateway_lacks_is_refused_naming_it(self):
-        error = _refused(_client(_route(ASSISTANT), known=("whisper",)), "?model=assistant")
+        error = _refused(_client(_route(REALTIME), known=("whisper",)), "?model=assistant")
         assert error["code"] == "model_not_found"
         assert "uses model 'qwen', which this gateway doesn't have" in error["message"]
 
     def test_a_pipeline_whose_model_is_not_serving_yet_is_refused(self):
-        error = _refused(_client(_route(ASSISTANT), serving=("whisper",)), "?model=assistant")
+        error = _refused(_client(_route(REALTIME), serving=("whisper",)), "?model=assistant")
         assert (error["type"], error["code"]) == ("server_error", None)
         assert "'qwen', which isn't ready yet" in error["message"]
 
     def test_a_pipeline_whose_audio_app_is_not_ready_is_refused(self):
-        error = _refused(_client(_route(ASSISTANT, ready=False)), "?model=assistant")
+        error = _refused(_client(_route(REALTIME, ready=False)), "?model=assistant")
         assert error == {
             **error,
             "type": "server_error",
@@ -479,7 +479,7 @@ class TestSttCapabilities:
     def test_a_session_asks_its_stt_model_once_and_keeps_the_answer(self):
         sessions: list[_Calls] = []
         llm = _Llm(_answer("Hi."))
-        with _client(_route(ASSISTANT), llm=llm, sessions=sessions).websocket_connect(
+        with _client(_route(REALTIME), llm=llm, sessions=sessions).websocket_connect(
             "/v1/realtime?model=assistant"
         ) as ws:
             _open(ws)
@@ -496,12 +496,12 @@ class TestSttCapabilities:
         assert sessions[0].asked == []
 
     def test_an_stt_model_that_does_not_transcribe_refuses_the_session(self):
-        error = _refused(_client(_route(ASSISTANT), stt=None), "?model=assistant")
+        error = _refused(_client(_route(REALTIME), stt=None), "?model=assistant")
         assert (error["code"], error["param"]) == ("invalid_value", "model")
         assert "uses model 'whisper' as stt, which doesn't transcribe" in error["message"]
 
     def test_an_stt_model_that_fails_to_answer_refuses_the_session(self):
-        error = _refused(_client(_route(ASSISTANT), stt=RuntimeError("replica died")), "?model=assistant")
+        error = _refused(_client(_route(REALTIME), stt=RuntimeError("replica died")), "?model=assistant")
         assert error == {
             **error,
             "type": "server_error",
@@ -512,7 +512,7 @@ class TestSttCapabilities:
 
 class TestSessionUpdate:
     def test_session_update_answers_with_the_updated_session(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             update = {"type": "realtime", "instructions": "Speak French.", "reasoning": {"effort": "low"}}
             ws.send_json({"type": "session.update", "session": update})
@@ -522,7 +522,7 @@ class TestSessionUpdate:
         assert event["session"]["reasoning"] == {"effort": "low"}
 
     def test_session_fields_not_used_yet_are_ignored(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "session.update", "session": {"tracing": "auto", "audio": {"noise": "near"}}})
             event = ws.receive_json()
@@ -531,14 +531,14 @@ class TestSessionUpdate:
         assert "noise" not in event["session"]["audio"]
 
     def test_the_session_type_cannot_change(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "session.update", "event_id": "e1", "session": {"type": "transcription"}})
             error = ws.receive_json()["error"]
         assert (error["param"], error["event_id"]) == ("session.type", "e1")
 
     def test_an_invalid_field_names_its_param(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "session.update", "session": {"output_modalities": ["video"]}})
             error = ws.receive_json()["error"]
@@ -546,7 +546,7 @@ class TestSessionUpdate:
         assert error["param"].startswith("session.output_modalities")
 
     def test_an_unknown_reasoning_effort_is_refused(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "session.update", "session": {"reasoning": {"effort": "turbo"}}})
             error = ws.receive_json()["error"]
@@ -554,7 +554,7 @@ class TestSessionUpdate:
         assert error["param"].startswith("session.reasoning.effort")
 
     def test_audio_output_needs_a_tts_model(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "session.update", "session": {"output_modalities": ["audio"]}})
             error = ws.receive_json()["error"]
@@ -562,7 +562,7 @@ class TestSessionUpdate:
         assert error["message"] == "Pipeline 'assistant' has no tts model to speak with; ask for text output."
 
     def test_max_output_tokens_below_one_is_refused(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "session.update", "session": {"max_output_tokens": 0}})
             error = ws.receive_json()["error"]
@@ -574,7 +574,7 @@ class TestSessionUpdate:
 
 class TestEvents:
     def test_an_event_type_it_does_not_take_is_an_invalid_value_and_the_session_stays_open(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "output_audio_buffer.clear", "event_id": "e2"})
             error = ws.receive_json()["error"]
@@ -622,14 +622,14 @@ class TestEvents:
         ],
     )
     def test_a_malformed_event_is_an_error(self, frame, code, param):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_text(frame)
             error = ws.receive_json()["error"]
         assert (error["type"], error["code"], error["param"]) == ("invalid_request_error", code, param)
 
     def test_a_binary_frame_is_an_error(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_bytes(b"\x00\x01")
             event = ws.receive_json()
@@ -638,7 +638,7 @@ class TestEvents:
 
 class TestConversation:
     def test_items_are_added_in_order_and_retrieved(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             first = _say(ws, "Hi")
             second = _say(ws, "Be nice.", role="system")
@@ -658,7 +658,7 @@ class TestConversation:
         assert retrieved == {**retrieved, "type": "conversation.item.retrieved", "item": first["item"]}
 
     def test_an_item_goes_after_its_previous_item_or_first_at_root(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             _say(ws, "one", id="a")
             _say(ws, "three", id="c")
@@ -667,7 +667,7 @@ class TestConversation:
         assert (middle["previous_item_id"], first["previous_item_id"]) == ("a", None)
 
     def test_a_deleted_item_is_gone(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             _say(ws, "Hi", id="a")
             ws.send_json({"type": "conversation.item.delete", "item_id": "a"})
@@ -699,14 +699,14 @@ class TestConversation:
         ],
     )
     def test_an_item_it_cannot_hold_is_refused(self, item, code, param):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "conversation.item.create", "item": item})
             error = ws.receive_json()["error"]
         assert (error["code"], error["param"]) == (code, param)
 
     def test_an_unknown_previous_item_or_a_taken_id_is_refused(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             _say(ws, "Hi", id="a")
             item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "x"}]}
@@ -719,7 +719,7 @@ class TestConversation:
 
 
 class TestResponses:
-    def _session(self, llm: _Llm, pipeline: dict = ASSISTANT):
+    def _session(self, llm: _Llm, pipeline: dict = REALTIME):
         return _client(_route(pipeline), llm=llm).websocket_connect(f"/v1/realtime?model={pipeline['name']}")
 
     def test_a_response_answers_the_conversation_and_joins_it(self):
@@ -800,7 +800,7 @@ class TestResponses:
     @pytest.mark.parametrize("effort", ["off", "none", "max"])
     def test_the_pipelines_reasoning_effort_reaches_the_llm(self, effort):
         llm = _Llm(_answer("A."))
-        pipeline = {**ASSISTANT, "session_defaults": {"reasoning": {"effort": effort}}}
+        pipeline = {**REALTIME, "session_defaults": {"reasoning": {"effort": effort}}}
         with _client(_route(pipeline), llm=llm).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             _say(ws, "Hi")
@@ -979,7 +979,7 @@ class TestResponses:
         assert (error["code"], error["param"]) == ("invalid_value", param)
 
     def test_an_llm_that_stopped_serving_fails_the_response(self):
-        with _client(_route(ASSISTANT)).websocket_connect("/v1/realtime?model=assistant") as ws:
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
             ws.send_json({"type": "response.create"})
             events = _until(ws, "response.done")
@@ -1021,7 +1021,7 @@ def _tool_call(name: str, *arguments: str):
 
 class TestTools:
     def _session(self, llm: _Llm):
-        return _client(_route(ASSISTANT), llm=llm).websocket_connect("/v1/realtime?model=assistant")
+        return _client(_route(REALTIME), llm=llm).websocket_connect("/v1/realtime?model=assistant")
 
     def test_a_function_call_streams_its_arguments_and_joins_the_conversation(self):
         llm = _Llm(_tool_call("turn_on", '{"room":', ' "kitchen"}'))
@@ -1259,7 +1259,7 @@ class TestAudioInput:
 
     def test_the_buffer_refuses_audio_past_its_cap_in_bytes(self, monkeypatch):
         # 2 s of G.711, decoded to 16-bit PCM at 8 kHz
-        monkeypatch.setattr("modelship.infer.pipelines.assistant.input.input_buffer.MAX_BYTES", 2 * 8000 * 2)
+        monkeypatch.setattr("modelship.infer.pipelines.realtime.input.input_buffer.MAX_BYTES", 2 * 8000 * 2)
         with self._session(_Stt()) as ws:
             _open(ws)
             self._g711(ws)
@@ -1438,7 +1438,7 @@ class TestAudioOutput:
         }
 
     def test_a_pipeline_without_tts_answers_in_text_and_a_transcription_session_has_no_output(self):
-        with self._session(_Llm(), _Tts(), pipeline=ASSISTANT) as ws:
+        with self._session(_Llm(), _Tts(), pipeline=REALTIME) as ws:
             assistant = _open(ws)
         with self._session(_Llm(), _Tts(), pipeline=SCRIBE) as ws:
             scribe = _open(ws)
@@ -1688,7 +1688,7 @@ class TestServerVad:
         self,
         stt: _Stt,
         llm: _Llm | None = None,
-        pipeline: dict = ASSISTANT,
+        pipeline: dict = REALTIME,
         vad: FakeVad | None = None,
         classifier: "Classifier | Loader | None" = None,
     ):
@@ -1723,14 +1723,14 @@ class TestServerVad:
         ],
     )
     def test_the_pipelines_defaults_set_the_turn_detection(self, given, expected):
-        pipeline = {**ASSISTANT, "session_defaults": {"audio": {"input": {"turn_detection": given}}}}
+        pipeline = {**REALTIME, "session_defaults": {"audio": {"input": {"turn_detection": given}}}}
         with self._session(_Stt(), pipeline=pipeline) as ws:
             session = _open(ws)
         assert session["audio"]["input"]["turn_detection"] == expected
 
     def test_the_pipelines_defaults_can_ask_for_semantic_vad(self):
         detection = {"type": "semantic_vad", "eagerness": "high"}
-        pipeline = {**ASSISTANT, "session_defaults": {"audio": {"input": {"turn_detection": detection}}}}
+        pipeline = {**REALTIME, "session_defaults": {"audio": {"input": {"turn_detection": detection}}}}
         with self._session(_Stt(), pipeline=pipeline, classifier=Classifier(0.9)) as ws:
             session = _open(ws)
         assert session["audio"]["input"]["turn_detection"] == SEMANTIC_VAD | {"eagerness": "high"}
@@ -1778,7 +1778,7 @@ class TestServerVad:
 
     def test_a_session_whose_defaults_ask_for_semantic_vad_is_refused_when_its_classifier_fails_to_load(self):
         detection = {"type": "semantic_vad"}
-        pipeline = {**ASSISTANT, "session_defaults": {"audio": {"input": {"turn_detection": detection}}}}
+        pipeline = {**REALTIME, "session_defaults": {"audio": {"input": {"turn_detection": detection}}}}
         client = _client(_route(pipeline), transcriber=_Stt())
         error = _refused(client, f"?model={pipeline['name']}")
         assert error["code"] == "turn_classifier_unavailable"
@@ -1850,7 +1850,7 @@ class TestServerVad:
         llm = _Llm(_answer("Let me think", finish=None))
         stt = _Stt("Lights on.", "Thanks.")
         detection = {"type": "server_vad", "interrupt_response": False}
-        pipeline = {**ASSISTANT, "session_defaults": {"audio": {"input": {"turn_detection": detection}}}}
+        pipeline = {**REALTIME, "session_defaults": {"audio": {"input": {"turn_detection": detection}}}}
         with self._session(stt, llm, pipeline=pipeline) as ws:
             _open(ws)
             _stream(ws, _quiet(1), _tone(1), _quiet(1))
@@ -1866,7 +1866,7 @@ class TestServerVad:
     def test_without_create_response_turns_are_committed_but_not_answered(self):
         llm = _Llm(_answer("Done."))
         pipeline = {
-            **ASSISTANT,
+            **REALTIME,
             "session_defaults": {
                 "audio": {"input": {"turn_detection": {"type": "server_vad", "create_response": False}}}
             },
@@ -1959,7 +1959,7 @@ def _messages(request: ResponsesRequest) -> list[str]:
 
 
 class TestBargeIn:
-    def _session(self, stt: _Stt, llm: _Llm, pipeline: dict = ASSISTANT, tts: _Tts | None = None):
+    def _session(self, stt: _Stt, llm: _Llm, pipeline: dict = REALTIME, tts: _Tts | None = None):
         client = _client(_route(pipeline), llm=llm, transcriber=stt, speaker=tts)
         return client.websocket_connect(f"/v1/realtime?model={pipeline['name']}")
 
@@ -2089,7 +2089,7 @@ def _kinds(events: list[dict]) -> list[str]:
 
 
 class TestWakeWords:
-    def _session(self, stt: _Stt, llm: _Llm | None = None, pipeline: dict = ASSISTANT, tts: _Tts | None = None):
+    def _session(self, stt: _Stt, llm: _Llm | None = None, pipeline: dict = REALTIME, tts: _Tts | None = None):
         client = _client(_route(pipeline), llm=llm, transcriber=stt, speaker=tts)
         return client.websocket_connect(f"/v1/realtime?model={pipeline['name']}")
 
@@ -2101,7 +2101,7 @@ class TestWakeWords:
 
     def test_speech_without_the_wake_word_starts_no_turn(self):
         stt, llm = _Stt("Lights on."), _Llm(_answer("Done."))
-        with self._session(stt, llm, pipeline=_wake(ASSISTANT)) as ws:
+        with self._session(stt, llm, pipeline=_wake(REALTIME)) as ws:
             _open(ws)
             _stream(ws, _quiet(1), _tone(1), _quiet(1))
             events = self._settle(ws)
@@ -2110,7 +2110,7 @@ class TestWakeWords:
 
     def test_the_wake_word_opens_the_turn_where_it_ends_and_the_speech_after_it_is_answered(self):
         stt, llm = _Stt("Lights on."), _Llm(_answer("Done."))
-        with self._session(stt, llm, pipeline=_wake(ASSISTANT)) as ws:
+        with self._session(stt, llm, pipeline=_wake(REALTIME)) as ws:
             _open(ws)
             _stream(ws, _quiet(0.5), wake_word(0.6), _quiet(0.2), _tone(1), _quiet(1))
             events = _until(ws, "response.done")
@@ -2123,7 +2123,7 @@ class TestWakeWords:
 
     def test_a_wake_word_nobody_follows_commits_an_empty_turn_untranscribed_and_unanswered(self):
         stt, llm = _Stt("Lights on."), _Llm(_answer("Done."))
-        with self._session(stt, llm, pipeline=_wake(ASSISTANT, listen_s=1)) as ws:
+        with self._session(stt, llm, pipeline=_wake(REALTIME, listen_s=1)) as ws:
             _open(ws)
             _stream(ws, _quiet(0.5), wake_word(0.6), _quiet(2))
             events = _until(ws, "conversation.item.done") + self._settle(ws)
@@ -2142,7 +2142,7 @@ class TestWakeWords:
 
     def test_one_wake_word_starts_one_turn(self):
         stt = _Stt("Lights on.", "And the oven.")
-        with self._session(stt, _Llm(_answer("Done.")), pipeline=_wake(ASSISTANT)) as ws:
+        with self._session(stt, _Llm(_answer("Done.")), pipeline=_wake(REALTIME)) as ws:
             _open(ws)
             _stream(ws, _quiet(0.5), wake_word(0.6), _quiet(0.2), _tone(1), _quiet(1))
             _until(ws, "response.done")
@@ -2165,7 +2165,7 @@ class TestWakeWords:
     ):
         stt = _Stt("Lights on.", "The kitchen.")
         llm = _Llm(_answer(answer), _answer("Ok."))
-        pipeline = _wake(ASSISTANT, follow_up={"mode": mode, "listen_s": 5})
+        pipeline = _wake(REALTIME, follow_up={"mode": mode, "listen_s": 5})
         with self._session(stt, llm, pipeline=pipeline) as ws:
             _open(ws)
             _stream(ws, _quiet(0.5), wake_word(0.6), _quiet(0.2), _tone(1), _quiet(1))
@@ -2177,7 +2177,7 @@ class TestWakeWords:
 
     def test_the_follow_up_window_closes_after_its_listen_s(self):
         stt = _Stt("Lights on.", "The kitchen.")
-        pipeline = _wake(ASSISTANT, follow_up={"mode": "always", "listen_s": 0.5})
+        pipeline = _wake(REALTIME, follow_up={"mode": "always", "listen_s": 0.5})
         with self._session(stt, _Llm(_answer("Done."), _answer("Ok.")), pipeline=pipeline) as ws:
             _open(ws)
             _stream(ws, _quiet(0.5), wake_word(0.6), _quiet(0.2), _tone(1), _quiet(1))
@@ -2328,7 +2328,7 @@ class TestTruncate:
         assert (error["code"], error["param"]) == (code, param)
 
     def test_a_text_answer_holds_no_audio_to_truncate(self):
-        with self._session(_Llm(_answer(TRAIN)), pipeline=ASSISTANT) as ws:
+        with self._session(_Llm(_answer(TRAIN)), pipeline=REALTIME) as ws:
             _open(ws)
             item_id = self._spoken_answer(ws)
             ws.send_json(_truncate(item_id, 0))
@@ -2363,7 +2363,7 @@ class TestTruncate:
 
 
 def test_g711_tables_match_audioop():
-    from modelship.infer.pipelines.assistant.codecs import to_pcm16
+    from modelship.infer.pipelines.realtime.codecs import to_pcm16
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)

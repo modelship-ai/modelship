@@ -4,10 +4,10 @@ keeps what each message said, which truncation reads."""
 
 from collections.abc import Callable
 
-from modelship.infer.pipelines.assistant.calls import PipelineCalls
-from modelship.infer.pipelines.assistant.codecs import G711_RATE, bytes_per_second, from_wav
-from modelship.infer.pipelines.assistant.output.playback import Playback
-from modelship.infer.pipelines.assistant.output.speech import SendAudio, Speech, Spoken
+from modelship.infer.pipelines.realtime.calls import PipelineCalls
+from modelship.infer.pipelines.realtime.codecs import G711_RATE, bytes_per_second, from_wav
+from modelship.infer.pipelines.realtime.output.playback import Playback
+from modelship.infer.pipelines.realtime.output.speech import SendAudio, Speech, Spoken
 from modelship.logging import get_logger
 from modelship.openai.protocol import ErrorResponse, RawSpeechResponse, SpeechRequest
 from modelship.openai.protocol.realtime import AudioG711, AudioPcm, RealtimeError, Voice, VoiceId

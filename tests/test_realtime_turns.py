@@ -8,10 +8,10 @@ import threading
 import numpy as np
 import pytest
 
-from modelship.infer.pipelines.assistant.input import turns as turns_module
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
-from modelship.infer.pipelines.assistant.input.turn_end import SemanticEnd, SilenceEnd, TurnEnd
-from modelship.infer.pipelines.assistant.input.turns import ANYWHERE, MAX_TURN_MS, TurnDetector, Window
+from modelship.infer.pipelines.realtime.input import turns as turns_module
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.turn_end import SemanticEnd, SilenceEnd, TurnEnd
+from modelship.infer.pipelines.realtime.input.turns import ANYWHERE, MAX_TURN_MS, TurnDetector, Window
 from modelship.openai.protocol.realtime import SemanticVad, ServerVad
 from modelship.utils.vad import SpeechSegment
 

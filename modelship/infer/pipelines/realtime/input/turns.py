@@ -16,8 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
-from modelship.infer.pipelines.assistant.input.turn_end import TurnClassifierError, TurnEnd
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.turn_end import TurnClassifierError, TurnEnd
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import item_id
 from modelship.utils.vad import SpeechSegment

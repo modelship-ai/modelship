@@ -1,4 +1,4 @@
-"""One `/v1/realtime` session, held by an assistant pipeline's replica; the gateway relays the client's WebSocket
+"""One `/v1/realtime` session, held by a realtime pipeline's replica; the gateway relays the client's WebSocket
 to it as a `Channel`, and the pipeline names the models it runs over. A session holds a conversation of text and of
 the client's audio turns, which the client commits or server VAD finds and the pipeline's stt model transcribes,
 and answers it with the pipeline's LLM, in text or spoken by its tts model. A turn server VAD finds cuts the answer
@@ -15,33 +15,33 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from modelship.infer.base_pipeline import CLOSE_REFUSED
-from modelship.infer.pipelines.assistant.calls import PipelineCalls
-from modelship.infer.pipelines.assistant.client_events import parse_event
-from modelship.infer.pipelines.assistant.codecs import G711_RATE, to_pcm16
-from modelship.infer.pipelines.assistant.conversation import Conversation
-from modelship.infer.pipelines.assistant.input.gate import TurnGate
-from modelship.infer.pipelines.assistant.input.input_buffer import MIN_SECONDS, InputAudioBuffer
-from modelship.infer.pipelines.assistant.input.transcripts import (
+from modelship.infer.pipelines.realtime.calls import PipelineCalls
+from modelship.infer.pipelines.realtime.client_events import parse_event
+from modelship.infer.pipelines.realtime.codecs import G711_RATE, to_pcm16
+from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.input.gate import TurnGate
+from modelship.infer.pipelines.realtime.input.input_buffer import MIN_SECONDS, InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.transcripts import (
     SilentTurn,
     SttContext,
     TranscriptionQueue,
     TurnAudio,
 )
-from modelship.infer.pipelines.assistant.input.turn_end import TurnClassifier, TurnClassifierLoader, turn_end
-from modelship.infer.pipelines.assistant.input.turn_input import RecordedInput, StreamedInput, TurnInput
-from modelship.infer.pipelines.assistant.input.turns import MAX_TURN_MS, TurnDetector, VadStream, VadStreamFactory
-from modelship.infer.pipelines.assistant.items import ConversationItems
-from modelship.infer.pipelines.assistant.output.playback import Playback
-from modelship.infer.pipelines.assistant.output.responder import Responder
-from modelship.infer.pipelines.assistant.output.response import ActiveResponse
-from modelship.infer.pipelines.assistant.output.speech import Spoken
-from modelship.infer.pipelines.assistant.session_config import (
+from modelship.infer.pipelines.realtime.input.turn_end import TurnClassifier, TurnClassifierLoader, turn_end
+from modelship.infer.pipelines.realtime.input.turn_input import RecordedInput, StreamedInput, TurnInput
+from modelship.infer.pipelines.realtime.input.turns import MAX_TURN_MS, TurnDetector, VadStream, VadStreamFactory
+from modelship.infer.pipelines.realtime.items import ConversationItems
+from modelship.infer.pipelines.realtime.output.playback import Playback
+from modelship.infer.pipelines.realtime.output.responder import Responder
+from modelship.infer.pipelines.realtime.output.response import ActiveResponse
+from modelship.infer.pipelines.realtime.output.speech import Spoken
+from modelship.infer.pipelines.realtime.session_config import (
     apply_update,
     asks_semantic_vad,
     check_update,
     new_session,
 )
-from modelship.infer.pipelines.assistant.tasks import BackgroundTasks
+from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
 from modelship.openai.protocol import SttCapabilities
 from modelship.openai.protocol.realtime import (
@@ -61,7 +61,7 @@ from modelship.openai.protocol.realtime import (
     server_event,
     session_event,
 )
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
 logger = get_logger("realtime")
 
@@ -95,7 +95,7 @@ class Channel(Protocol):
         ...
 
 
-def _refusal(config: AssistantPipelineConfig, calls: PipelineCalls) -> RealtimeError | None:
+def _refusal(config: RealtimePipelineConfig, calls: PipelineCalls) -> RealtimeError | None:
     """Why a session on *config* can't open now, or None: each of its models has to be serving."""
     for model in config.models():
         state = calls.model_state(model)
@@ -113,10 +113,10 @@ def _refusal(config: AssistantPipelineConfig, calls: PipelineCalls) -> RealtimeE
 
 
 async def _stt_capabilities(
-    config: AssistantPipelineConfig, calls: PipelineCalls
+    config: RealtimePipelineConfig, calls: PipelineCalls
 ) -> SttCapabilities | RealtimeError | None:
     """What the pipeline's stt model can do, asked once for the session; None without one."""
-    stt = config.assistant_config.stt
+    stt = config.realtime_config.stt
     if stt is None:
         return None
     try:
@@ -143,7 +143,7 @@ async def refuse(channel: Channel, error: RealtimeError) -> None:
 
 async def serve_session(
     channel: Channel,
-    config: AssistantPipelineConfig,
+    config: RealtimePipelineConfig,
     calls: PipelineCalls,
     vad: VadStreamFactory | None = None,
     classifiers: TurnClassifierLoader | None = None,
@@ -173,7 +173,7 @@ class Session:
     def __init__(
         self,
         channel: Channel,
-        config: AssistantPipelineConfig,
+        config: RealtimePipelineConfig,
         calls: PipelineCalls,
         stt: SttCapabilities | None,
         vad: VadStreamFactory | None = None,
@@ -181,8 +181,8 @@ class Session:
     ):
         self.channel = channel
         self.config = config
-        # the pipeline's assistant settings
-        self.assistant = config.assistant_config
+        # the pipeline's realtime settings
+        self.realtime = config.realtime_config
         self._vad = vad
         self._classifiers = classifiers
         # built when the session first asks for semantic VAD
@@ -202,15 +202,15 @@ class Session:
         # how the turns reach the stt model, and their transcription; a session without one takes no audio
         self.input: TurnInput = RecordedInput(self.buffer)
         self.transcriptions: TranscriptionQueue | None = None
-        if stt is not None and self.assistant.stt is not None:
-            context = SttContext(calls, self.assistant.stt, stt, self.state)
+        if stt is not None and self.realtime.stt is not None:
+            context = SttContext(calls, self.realtime.stt, stt, self.state)
             self.transcriptions = TranscriptionQueue(context, self.conversation, self.send)
             if context.streams:
                 self.input = StreamedInput(context, self.buffer, lambda: self.turns, self.send)
         # the wake words a realtime session's server VAD turns start at; None for none
-        wake = self.assistant.wake if self.state.type == "realtime" else None
-        self.gate = TurnGate(self.assistant, wake, self.buffer, self.playback, self._answering)
-        if wake is not None and self.assistant.duplex == "half":
+        wake = self.realtime.wake if self.state.type == "realtime" else None
+        self.gate = TurnGate(self.realtime, wake, self.buffer, self.playback, self._answering)
+        if wake is not None and self.realtime.duplex == "half":
             # the wake words are heard in the audio the session mutes while its answer plays
             self.buffer.keep_sent()
         # automatic responses waiting for their turn's transcript
@@ -306,7 +306,7 @@ class Session:
             kind
             for kind in self._handlers
             if (self.state.type == "realtime" or kind not in _REALTIME_ONLY)
-            and (self.assistant.stt is not None or kind not in _STT_ONLY)
+            and (self.realtime.stt is not None or kind not in _STT_ONLY)
         ]
 
     async def _session_update(self, event: SessionUpdate) -> RealtimeError | None:
@@ -370,7 +370,7 @@ class Session:
         audio_format = self.state.audio.input.format
         rate = audio_format.rate if isinstance(audio_format, AudioPcm) else G711_RATE
         pcm = sent = to_pcm16(audio, audio_format.type)
-        if self.assistant.duplex == "half" and self.playback.playing():
+        if self.realtime.duplex == "half" and self.playback.playing():
             # the answer's echo: silence in its place keeps the timeline
             pcm = bytes(len(pcm))
         problem = self.buffer.append(pcm, rate, sent)

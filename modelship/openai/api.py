@@ -650,7 +650,7 @@ class ModelshipAPI:
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
 
     def _pipeline_cards(self) -> list[OpenAiModelCard]:
-        """A card for each pipeline whose app can serve; clients pass an assistant's name to /v1/realtime."""
+        """A card for each pipeline whose app can serve; clients pass a realtime pipeline's name to /v1/realtime."""
         return [
             OpenAiModelCard(id=name, owned_by="modelship-pipeline")
             for name, pipeline in sorted(self.pipelines.items())
@@ -659,7 +659,7 @@ class ModelshipAPI:
 
     @app.websocket("/v1/realtime")
     async def realtime_ws(self, websocket: WebSocket):
-        """OpenAI Realtime over WebSocket, relayed to an assistant pipeline: `/v1/realtime?model=<pipeline>`.
+        """OpenAI Realtime over WebSocket, relayed to a realtime pipeline: `/v1/realtime?model=<pipeline>`.
         Experimental."""
         self._ensure_watching()
         identity = self._set_identity(websocket)

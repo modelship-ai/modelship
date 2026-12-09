@@ -8,7 +8,7 @@ import time
 
 from modelship.openai.protocol import ErrorInfo, ErrorResponse, SttCapabilities, SttStreamText
 from tests.test_realtime_session import (
-    ASSISTANT,
+    REALTIME,
     SCRIBE,
     _append,
     _client,
@@ -300,7 +300,7 @@ class TestServerVad:
 
 # a realtime session whose turns start at the wake word, answering none of them
 WOKEN = {
-    **ASSISTANT,
+    **REALTIME,
     "wake": {"words": ["hey_jarvis"], "listen_s": 1},
     "session_defaults": {"audio": {"input": {"turn_detection": {"type": "server_vad", "create_response": False}}}},
 }

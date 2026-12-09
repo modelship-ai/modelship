@@ -6,11 +6,11 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
-from modelship.infer.pipelines.assistant.input.stt_stream import StreamTarget, TurnStream
-from modelship.infer.pipelines.assistant.input.transcripts import RecordedTurn, StreamedTurn, SttContext, TurnAudio
-from modelship.infer.pipelines.assistant.input.turns import TurnDetector
-from modelship.infer.pipelines.assistant.tasks import BackgroundTasks
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.stt_stream import StreamTarget, TurnStream
+from modelship.infer.pipelines.realtime.input.transcripts import RecordedTurn, StreamedTurn, SttContext, TurnAudio
+from modelship.infer.pipelines.realtime.input.turns import TurnDetector
+from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.openai.protocol import SttStreamOptions
 from modelship.openai.protocol.realtime import server_event
 from modelship.utils import random_uuid

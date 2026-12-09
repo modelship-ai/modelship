@@ -50,7 +50,7 @@ class ModelUsecase(StrEnum):
     translation = "translation"
     tts = "tts"
     image = "image"
-    # an assistant pipeline's; no loader serves it yet
+    # a realtime pipeline's; no loader serves it yet
     realtime = "realtime"
 
 
@@ -442,7 +442,7 @@ class ModelshipModelConfig(_StrictModel):
     def check_usecase_has_a_loader(self):
         if self.usecase is ModelUsecase.realtime:
             raise ValueError(
-                f"model '{self.name}': no loader serves usecase 'realtime'; an assistant pipeline serves it."
+                f"model '{self.name}': no loader serves usecase 'realtime'; a realtime pipeline serves it."
             )
         return self
 
@@ -754,8 +754,8 @@ class Wake(_StrictModel):
         return value
 
 
-class AssistantConfig(_StrictModel):
-    """An assistant's own settings, as a model's loader keeps its settings in `<loader>_config`."""
+class RealtimeConfig(_StrictModel):
+    """A realtime pipeline's own settings, as a model's loader keeps its settings in `<loader>_config`."""
 
     # model names, from the gateway's models
     stt: str | None = None
@@ -770,59 +770,59 @@ class AssistantConfig(_StrictModel):
     wake: Wake | None = None
 
 
-class AssistantPipelineConfig(PipelineConfig):
-    """`type: assistant`, a `/v1/realtime` session over speech to text, an LLM and text to speech, each optional
+class RealtimePipelineConfig(PipelineConfig):
+    """`type: realtime`, a `/v1/realtime` session over speech to text, an LLM and text to speech, each optional
     but the first two not both."""
 
     USECASE: ClassVar[ModelUsecase] = ModelUsecase.realtime
 
-    type: Literal["assistant"]
-    assistant_config: AssistantConfig
+    type: Literal["realtime"]
+    realtime_config: RealtimeConfig
 
     @model_validator(mode="after")
     def check_stt_or_llm(self):
-        if self.assistant_config.stt is None and self.assistant_config.llm is None:
+        if self.realtime_config.stt is None and self.realtime_config.llm is None:
             raise ValueError(
-                f"pipeline {self.name!r} names no stt and no llm model in assistant_config: set at least one."
+                f"pipeline {self.name!r} names no stt and no llm model in realtime_config: set at least one."
             )
         return self
 
     @model_validator(mode="after")
     def check_audio_output_has_tts(self):
-        assistant = self.assistant_config
-        modalities = assistant.session_defaults.output_modalities if assistant.session_defaults is not None else None
-        if modalities is not None and "audio" in modalities and assistant.tts is None:
+        realtime = self.realtime_config
+        modalities = realtime.session_defaults.output_modalities if realtime.session_defaults is not None else None
+        if modalities is not None and "audio" in modalities and realtime.tts is None:
             raise ValueError(
-                f"pipeline {self.name!r}: assistant_config.session_defaults.output_modalities asks for audio, but it"
+                f"pipeline {self.name!r}: realtime_config.session_defaults.output_modalities asks for audio, but it"
                 " names no tts model to speak with."
             )
         return self
 
     @model_validator(mode="after")
     def check_turn_detection_has_stt(self):
-        defaults = self.assistant_config.session_defaults
+        defaults = self.realtime_config.session_defaults
         given = defaults.audio.input if defaults is not None and defaults.audio is not None else None
-        if given is not None and given.turn_detection is not None and self.assistant_config.stt is None:
+        if given is not None and given.turn_detection is not None and self.realtime_config.stt is None:
             raise ValueError(
-                f"pipeline {self.name!r}: assistant_config.session_defaults.audio.input.turn_detection needs an stt"
+                f"pipeline {self.name!r}: realtime_config.session_defaults.audio.input.turn_detection needs an stt"
                 " model to take audio."
             )
         return self
 
     @model_validator(mode="after")
     def check_wake_has_stt(self):
-        if self.assistant_config.wake is not None and self.assistant_config.stt is None:
-            raise ValueError(f"pipeline {self.name!r}: assistant_config.wake needs an stt model to hear the user.")
+        if self.realtime_config.wake is not None and self.realtime_config.stt is None:
+            raise ValueError(f"pipeline {self.name!r}: realtime_config.wake needs an stt model to hear the user.")
         return self
 
     def models(self) -> list[str]:
-        assistant = self.assistant_config
-        return [model for model in (assistant.stt, assistant.llm, assistant.tts) if model is not None]
+        realtime = self.realtime_config
+        return [model for model in (realtime.stt, realtime.llm, realtime.tts) if model is not None]
 
 
 # every pipeline type; `type` tells them apart once there is more than one
-AnyPipelineConfig = AssistantPipelineConfig
-PIPELINE_TYPES: tuple[type[PipelineConfig], ...] = (AssistantPipelineConfig,)
+AnyPipelineConfig = RealtimePipelineConfig
+PIPELINE_TYPES: tuple[type[PipelineConfig], ...] = (RealtimePipelineConfig,)
 _PIPELINE_ADAPTER: TypeAdapter[AnyPipelineConfig] = TypeAdapter(AnyPipelineConfig)
 
 

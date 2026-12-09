@@ -8,7 +8,7 @@ import math
 import re
 from collections.abc import Awaitable, Callable
 
-from modelship.infer.pipelines.assistant.output.chunker import MAX_CHARS, Chunker, separator, speakable
+from modelship.infer.pipelines.realtime.output.chunker import MAX_CHARS, Chunker, separator, speakable
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import RealtimeError
 

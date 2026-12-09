@@ -97,9 +97,7 @@ class TestAppName:
         assert app_kind(name) is AppKind.model
 
     def test_a_pipeline_named_mcp_is_a_pipeline(self):
-        name = parse_pipeline({"name": "mcp", "type": "assistant", "assistant_config": {"llm": "a"}}).deployment_name(
-            "g"
-        )
+        name = parse_pipeline({"name": "mcp", "type": "realtime", "realtime_config": {"llm": "a"}}).deployment_name("g")
         assert parse_mcp_app_name(name) is None
         assert app_kind(name) is AppKind.pipeline
 

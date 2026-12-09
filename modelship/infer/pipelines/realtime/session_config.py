@@ -17,7 +17,7 @@ from modelship.openai.protocol.realtime import (
     server_vad,
 )
 from modelship.utils import random_uuid
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
 # the top-level session fields a session.update sets as given
 UPDATABLE = (
@@ -36,11 +36,11 @@ _SERVER_VAD_ONLY = frozenset({"threshold", "prefix_padding_ms", "silence_duratio
 _SEMANTIC_ONLY = frozenset({"eagerness"})
 
 
-def _turn_detection(config: AssistantPipelineConfig) -> ServerVad | SemanticVad | None:
+def _turn_detection(config: RealtimePipelineConfig) -> ServerVad | SemanticVad | None:
     """A new session's turn detection: server VAD on a pipeline with stt, unless its defaults say otherwise."""
-    if config.assistant_config.stt is None:
+    if config.realtime_config.stt is None:
         return None
-    defaults = config.assistant_config.session_defaults
+    defaults = config.realtime_config.session_defaults
     given = defaults.audio.input if defaults is not None and defaults.audio is not None else None
     if given is None or "turn_detection" not in given.model_fields_set:
         return server_vad()
@@ -49,16 +49,16 @@ def _turn_detection(config: AssistantPipelineConfig) -> ServerVad | SemanticVad 
     return TURN_DETECTION.validate_python(given.turn_detection.model_dump())
 
 
-def new_session(config: AssistantPipelineConfig, lifetime_s: float) -> RealtimeSession:
+def new_session(config: RealtimePipelineConfig, lifetime_s: float) -> RealtimeSession:
     """The settings a session on *config* opens with, expiring after *lifetime_s*: a realtime session with an llm,
     a transcription session without, each from the pipeline's session defaults."""
-    assistant = config.assistant_config
-    kind = "realtime" if assistant.llm is not None else "transcription"
-    defaults = assistant.session_defaults
+    realtime = config.realtime_config
+    kind = "realtime" if realtime.llm is not None else "transcription"
+    defaults = realtime.session_defaults
     fields = defaults.model_dump(exclude_none=True, exclude={"audio"}) if defaults is not None else {}
     audio = SessionAudio(input=AudioInput(turn_detection=_turn_detection(config)))
     if kind == "realtime":
-        fields.setdefault("output_modalities", ["audio"] if assistant.tts is not None else ["text"])
+        fields.setdefault("output_modalities", ["audio"] if realtime.tts is not None else ["text"])
         audio.output = AudioOutput()
     fields["audio"] = audio
     return RealtimeSession(
@@ -71,9 +71,9 @@ def new_session(config: AssistantPipelineConfig, lifetime_s: float) -> RealtimeS
     )
 
 
-def no_tts(config: AssistantPipelineConfig, param: str) -> RealtimeError | None:
+def no_tts(config: RealtimePipelineConfig, param: str) -> RealtimeError | None:
     """The error for asking, at *param*, for audio output from a pipeline without a tts model; None with one."""
-    if config.assistant_config.tts is not None:
+    if config.realtime_config.tts is not None:
         return None
     return RealtimeError(
         message=f"Pipeline {config.name!r} has no tts model to speak with; ask for text output.",
@@ -95,7 +95,7 @@ def asks_semantic_vad(update: SessionFields) -> bool:
 
 
 def check_update(
-    state: RealtimeSession, update: SessionFields, config: AssistantPipelineConfig, buffered: bool
+    state: RealtimeSession, update: SessionFields, config: RealtimePipelineConfig, buffered: bool
 ) -> RealtimeError | None:
     """Why *update* can't apply to the session *state*, or None. *buffered* says whether the input audio buffer holds
     audio, which a change of format needs cleared."""
@@ -119,7 +119,7 @@ def _misplaced_field(detection: ServerVad | SemanticVad) -> str | None:
 
 
 def _check_audio_input(
-    state: RealtimeSession, given: AudioInput, config: AssistantPipelineConfig, buffered: bool
+    state: RealtimeSession, given: AudioInput, config: RealtimePipelineConfig, buffered: bool
 ) -> RealtimeError | None:
     param = "session.audio.input.turn_detection"
     detection = given.turn_detection
@@ -136,7 +136,7 @@ def _check_audio_input(
                 code="invalid_value",
                 param=f"{param}.idle_timeout_ms",
             )
-        if config.assistant_config.stt is None:
+        if config.realtime_config.stt is None:
             return RealtimeError(
                 message=f"Pipeline {config.name!r} has no stt model to take audio.",
                 code="invalid_value",

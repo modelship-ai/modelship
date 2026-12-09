@@ -7,8 +7,8 @@ from typing import ClassVar
 import pytest
 
 from modelship.infer.pipelines import relay
-from modelship.infer.pipelines.assistant.client_events import parse_event
-from modelship.infer.pipelines.assistant.tasks import BackgroundTasks
+from modelship.infer.pipelines.realtime.client_events import parse_event
+from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.infer.pipelines.relay import FrameQueue
 from modelship.openai.protocol.realtime import AudioClear, RealtimeError
 

@@ -15,15 +15,15 @@ from modelship.infer.model_deployment import ModelDeployment
 from modelship.infer.pipeline_deployment import load_pipeline
 from modelship.infer.pipelines import relay
 from modelship.infer.pipelines import routes as routes_module
-from modelship.infer.pipelines.assistant import assistant_pipeline
-from modelship.infer.pipelines.assistant.assistant_pipeline import AssistantPipeline, RelayChannel
+from modelship.infer.pipelines.realtime import realtime_pipeline
+from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline, RelayChannel
 from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, RealtimeOpening
 from modelship.infer.pipelines.routes import ModelRoutes
 from modelship.openai.protocol import ErrorInfo, ErrorResponse, SttStreamOptions, SttStreamText
 from modelship.utils import downloads, smart_turn
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
-CHAT = AssistantPipelineConfig(name="chat", type="assistant", assistant_config={"llm": "qwen"})
+CHAT = RealtimePipelineConfig(name="chat", type="realtime", realtime_config={"llm": "qwen"})
 
 
 async def _settle() -> None:
@@ -93,12 +93,12 @@ class _Routes:
 class TestAssistantPipeline:
     @pytest.mark.asyncio
     async def test_a_session_it_doesnt_hold_takes_no_frames(self):
-        pipeline = AssistantPipeline(CHAT, _Routes())  # type: ignore[arg-type]
+        pipeline = RealtimePipeline(CHAT, _Routes())  # type: ignore[arg-type]
         assert await pipeline.realtime_event("nope", ["{}"]) is False
 
     @pytest.mark.asyncio
     async def test_a_pipeline_without_its_model_table_refuses_the_session(self, monkeypatch):
-        pipeline = AssistantPipeline(CHAT, _Routes(ready=False))  # type: ignore[arg-type]
+        pipeline = RealtimePipeline(CHAT, _Routes(ready=False))  # type: ignore[arg-type]
         frames = [frame async for frame in pipeline.realtime(RealtimeOpening(key="k1"))]
         assert frames[0] == RealtimeOpened()
         error = json.loads(frames[1])["error"]
@@ -114,9 +114,9 @@ class TestAssistantPipeline:
             await channel.send(await channel.receive())
             await channel.receive()
 
-        monkeypatch.setattr(assistant_pipeline, "serve_session", serve)
-        monkeypatch.setattr(assistant_pipeline, "get_disconnect_registry", lambda: "registry")
-        pipeline = AssistantPipeline(CHAT, _Routes())  # type: ignore[arg-type]
+        monkeypatch.setattr(realtime_pipeline, "serve_session", serve)
+        monkeypatch.setattr(realtime_pipeline, "get_disconnect_registry", lambda: "registry")
+        pipeline = RealtimePipeline(CHAT, _Routes())  # type: ignore[arg-type]
         stream = pipeline.realtime(RealtimeOpening(key="k1", headers={"x-device": "kitchen"}, identity="caller"))
         assert await anext(stream) == RealtimeOpened()
         assert await pipeline.realtime_event("k1", ["hello"]) is True
@@ -142,9 +142,9 @@ class TestAssistantPipeline:
                 loaded.append(path)
 
         monkeypatch.setattr(downloads, "locked_download", download)
-        monkeypatch.setattr(assistant_pipeline, "SileroModel", Silero)
-        voice = AssistantPipelineConfig(name="voice", type="assistant", assistant_config={"stt": "parakeet"})
-        pipeline = AssistantPipeline(voice, _Routes())  # type: ignore[arg-type]
+        monkeypatch.setattr(realtime_pipeline, "SileroModel", Silero)
+        voice = RealtimePipelineConfig(name="voice", type="realtime", realtime_config={"stt": "parakeet"})
+        pipeline = RealtimePipeline(voice, _Routes())  # type: ignore[arg-type]
         await pipeline.start()
         open_vad = pipeline._vad_factory()
         assert open_vad is not None
@@ -169,10 +169,10 @@ class TestAssistantPipeline:
                 built.append(path)
 
         monkeypatch.setattr(downloads, "locked_download", download)
-        monkeypatch.setattr(assistant_pipeline, "SileroModel", lambda path: object())
+        monkeypatch.setattr(realtime_pipeline, "SileroModel", lambda path: object())
         monkeypatch.setattr(smart_turn, "SmartTurnModel", SmartTurn)
-        voice = AssistantPipelineConfig(name="voice", type="assistant", assistant_config={"stt": "parakeet"})
-        pipeline = AssistantPipeline(voice, _Routes())  # type: ignore[arg-type]
+        voice = RealtimePipelineConfig(name="voice", type="realtime", realtime_config={"stt": "parakeet"})
+        pipeline = RealtimePipeline(voice, _Routes())  # type: ignore[arg-type]
         await pipeline.start()
         assert "turn/smart-turn-v3.2-cpu-2bb02631.onnx" in fetched
         assert built == []
@@ -195,11 +195,11 @@ class TestAssistantPipeline:
                 return ("stream", start_ms)
 
         monkeypatch.setattr(downloads, "locked_download", download)
-        monkeypatch.setattr(assistant_pipeline, "SileroModel", lambda path: object())
-        monkeypatch.setattr(assistant_pipeline, "WakeWords", Words)
+        monkeypatch.setattr(realtime_pipeline, "SileroModel", lambda path: object())
+        monkeypatch.setattr(realtime_pipeline, "WakeWords", Words)
         config = {"stt": "parakeet", "wake": {"words": ["hey_jarvis"]}}
-        voice = AssistantPipelineConfig(name="voice", type="assistant", assistant_config=config)
-        pipeline = AssistantPipeline(voice, _Routes())  # type: ignore[arg-type]
+        voice = RealtimePipelineConfig(name="voice", type="realtime", realtime_config=config)
+        pipeline = RealtimePipeline(voice, _Routes())  # type: ignore[arg-type]
         await pipeline.start()
         open_vad = pipeline._vad_factory()
         assert open_vad is not None
@@ -207,8 +207,8 @@ class TestAssistantPipeline:
         # a transcription session hears no wake words
         assert open_vad(24000, 500.0, False)._wake is None
 
-    def test_an_assistant_config_loads_the_assistant(self):
-        assert isinstance(load_pipeline(CHAT, MagicMock()), AssistantPipeline)
+    def test_an_realtime_config_loads_the_assistant(self):
+        assert isinstance(load_pipeline(CHAT, MagicMock()), RealtimePipeline)
 
 
 class _Coordinator:

@@ -50,7 +50,7 @@ def _app(status=ApplicationStatus.RUNNING, running=1, deployed_at=0.0):
 
 OLD, NEW = _raw("a", num_cpus=1), _raw("a", num_cpus=2)
 LOADING = _app(ApplicationStatus.DEPLOYING, running=0, deployed_at=1)
-VOICE = {"name": "voice", "type": "assistant", "assistant_config": {"stt": "m"}}
+VOICE = {"name": "voice", "type": "realtime", "realtime_config": {"stt": "m"}}
 
 
 @pytest.fixture(autouse=True)

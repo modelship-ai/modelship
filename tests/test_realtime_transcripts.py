@@ -5,17 +5,17 @@ import asyncio
 
 import pytest
 
-from modelship.infer.pipelines.assistant.conversation import Conversation
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
-from modelship.infer.pipelines.assistant.input.transcripts import (
+from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.transcripts import (
     RecordedTurn,
     SilentTurn,
     SttContext,
     Transcript,
     TranscriptionQueue,
 )
-from modelship.infer.pipelines.assistant.input.turn_input import RecordedInput
-from modelship.infer.pipelines.assistant.session_config import new_session
+from modelship.infer.pipelines.realtime.input.turn_input import RecordedInput
+from modelship.infer.pipelines.realtime.session_config import new_session
 from modelship.openai.protocol import (
     ErrorInfo,
     ErrorResponse,
@@ -25,12 +25,10 @@ from modelship.openai.protocol import (
     TranscriptionUsageAudio,
 )
 from modelship.openai.protocol.realtime import AudioTranscription, InputAudio, UserMessage
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
 DETECTS = SttCapabilities(streaming=False, reports_language=True)
-SCRIBE = AssistantPipelineConfig.model_validate(
-    {"name": "scribe", "type": "assistant", "assistant_config": {"stt": "w"}}
-)
+SCRIBE = RealtimePipelineConfig.model_validate({"name": "scribe", "type": "realtime", "realtime_config": {"stt": "w"}})
 
 
 class _Calls:

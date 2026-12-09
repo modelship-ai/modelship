@@ -6,11 +6,11 @@ import asyncio
 
 import pytest
 
-from modelship.infer.pipelines.assistant.conversation import Conversation
-from modelship.infer.pipelines.assistant.output.playback import Playback
-from modelship.infer.pipelines.assistant.output.responder import Responder
-from modelship.infer.pipelines.assistant.output.response import ActiveResponse
-from modelship.infer.pipelines.assistant.session_config import apply_update, check_update, new_session
+from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.output.playback import Playback
+from modelship.infer.pipelines.realtime.output.responder import Responder
+from modelship.infer.pipelines.realtime.output.response import ActiveResponse
+from modelship.infer.pipelines.realtime.session_config import apply_update, check_update, new_session
 from modelship.openai.protocol.realtime import (
     AudioPcm,
     InputAudio,
@@ -20,12 +20,12 @@ from modelship.openai.protocol.realtime import (
     SessionFields,
     UserMessage,
 )
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
-VOICE = AssistantPipelineConfig.model_validate(
-    {"name": "voice", "type": "assistant", "assistant_config": {"stt": "w", "llm": "qwen", "tts": "kokoro"}}
+VOICE = RealtimePipelineConfig.model_validate(
+    {"name": "voice", "type": "realtime", "realtime_config": {"stt": "w", "llm": "qwen", "tts": "kokoro"}}
 )
-CHAT = AssistantPipelineConfig.model_validate({"name": "chat", "type": "assistant", "assistant_config": {"llm": "q"}})
+CHAT = RealtimePipelineConfig.model_validate({"name": "chat", "type": "realtime", "realtime_config": {"llm": "q"}})
 
 
 class _Calls:
@@ -48,7 +48,7 @@ async def _sent(event: dict) -> None:
     pass
 
 
-def _responder(config: AssistantPipelineConfig = VOICE, calls: _Calls | None = None):
+def _responder(config: RealtimePipelineConfig = VOICE, calls: _Calls | None = None):
     state = new_session(config, 3600)
     conversation = Conversation()
     responder = Responder(config, calls or _Calls(), state, conversation, Playback(), {}, _sent)  # type: ignore[arg-type]

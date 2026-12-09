@@ -7,7 +7,7 @@ from typing import Any, cast
 from ray.exceptions import RayActorError, RayTaskError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
-from modelship.infer.pipelines.assistant.calls import Answer
+from modelship.infer.pipelines.realtime.calls import Answer
 from modelship.infer.pipelines.routes import ModelRoutes, ModelState
 from modelship.logging import get_logger
 from modelship.openai.protocol import (

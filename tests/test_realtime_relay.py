@@ -12,7 +12,7 @@ from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, Real
 from modelship.openai import realtime_relay
 from modelship.openai.realtime_relay import serve_relay
 
-VOICE = {"name": "voice", "type": "assistant", "assistant_config": {"stt": "w"}}
+VOICE = {"name": "voice", "type": "realtime", "realtime_config": {"stt": "w"}}
 READY = {"voice": {"config": VOICE, "app": "gw.voice-p0", "ready": True}}
 
 
