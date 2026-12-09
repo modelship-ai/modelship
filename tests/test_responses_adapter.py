@@ -532,8 +532,13 @@ class TestMcpInputItems:
         messages = chat.messages
         assert messages[-2]["role"] == "assistant"
         assert messages[-2]["tool_calls"][0]["id"] == "mcp_1"
-        assert messages[-2]["tool_calls"][0]["function"]["name"] == "roll"
+        assert messages[-2]["tool_calls"][0]["function"]["name"] == "mcp_dice__roll"
         assert messages[-1] == {"role": "tool", "tool_call_id": "mcp_1", "content": "9"}
+
+    def test_an_mcp_call_without_a_server_label_keeps_its_tool_name(self):
+        item = {"type": "mcp_call", "id": "mcp_1", "name": "roll", "arguments": "{}", "output": "9"}
+        chat = responses_request_to_chat(_req(input=[item]))
+        assert chat.messages[-2]["tool_calls"][0]["function"]["name"] == "roll"
 
     def test_reasoning_goes_with_the_mcp_call_that_follows_it(self):
         chat = responses_request_to_chat(
@@ -648,7 +653,7 @@ class TestMcpInputItems:
             )
         )
         assert chat.messages[-2]["tool_calls"] == [
-            {"id": "mcpr_1", "type": "function", "function": {"name": "roll", "arguments": '{"n":2}'}}
+            {"id": "mcpr_1", "type": "function", "function": {"name": "mcp_dice__roll", "arguments": '{"n":2}'}}
         ]
         assert chat.messages[-1] == {"role": "tool", "tool_call_id": "mcpr_1", "content": content}
 

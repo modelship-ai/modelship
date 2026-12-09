@@ -229,7 +229,7 @@ def _roll_call_turn(*, oi: int = 0):
         "id": "fc_1",
         "type": "function_call",
         "call_id": "call_1",
-        "name": "roll",
+        "name": "mcp_dice__roll",
         "arguments": "",
         "status": "in_progress",
     }
@@ -447,7 +447,7 @@ class TestConnectionsAndStoredListings:
         output = await _output(handle, _request(dice_server), context=_context(dice_server))
 
         assert [o["type"] for o in output] == ["message"]
-        assert [tool["name"] for tool in handle.requests[0].tools] == ["roll"]
+        assert [tool["name"] for tool in handle.requests[0].tools] == ["mcp_dice__roll"]
         assert dice_requests == []
 
     @pytest.mark.asyncio

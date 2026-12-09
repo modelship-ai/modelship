@@ -287,7 +287,7 @@ class TestMcpCallExecutesAndContinues:
     @pytest.mark.asyncio
     async def test_mcp_call_auto_executes_and_turn_continues(self):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":2}', oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments='{"n":2}', oi=0, start_seq=2
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq)]
 
@@ -322,7 +322,7 @@ class TestMcpCallExecutesAndContinues:
     @pytest.mark.parametrize("payload", [{}, {"input": [], "instructions": "Roll when asked."}])
     async def test_every_round_routes_with_the_requests_key(self, payload):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":2}', oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments='{"n":2}', oi=0, start_seq=2
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq)]
         msg_events, msg_item, seq2 = _message_events(oi=0, text="You rolled a 9.", start_seq=2)
@@ -340,7 +340,7 @@ class TestMcpCallExecutesAndContinues:
         # Output order must match the turn's own interleaving, not tool-calls-last.
         msg1_events, msg1_item, seq = _message_events(oi=0, text="Rolling...", start_seq=2)
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":2}', oi=1, start_seq=seq
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments='{"n":2}', oi=1, start_seq=seq
         )
         msg2_events, msg2_item, seq = _message_events(oi=2, text="Got it.", start_seq=seq)
         turn1 = [
@@ -371,7 +371,7 @@ class TestMcpCallExecutesAndContinues:
         # tool_choice forcing only applies to the first turn — reapplying it every
         # turn would force endless tool calls.
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments="{}", oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq)]
         msg_events, msg_item, seq2 = _message_events(oi=0, text="Done.", start_seq=2)
@@ -388,7 +388,7 @@ class TestMcpCallExecutesAndContinues:
     @pytest.mark.asyncio
     async def test_failed_mcp_call_records_error_and_continues(self, executor):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments="{}", oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq)]
         msg_events, msg_item, seq2 = _message_events(oi=0, text="Sorry, that failed.", start_seq=2)
@@ -411,7 +411,7 @@ class TestApprovalRequired:
     @pytest.mark.asyncio
     async def test_approval_required_terminates_completed_without_executing(self, executor):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments="{}", oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq)]
         handle = FakeHandle([turn1])
@@ -610,7 +610,7 @@ class TestTurnEndsAtTheClient:
 
     @pytest.mark.asyncio
     async def test_calls_after_an_approval_are_dropped_and_the_turn_cancelled(self, executor, _two_servers):
-        handle = FakeHandle([_calls_turn("gated", "free", "gated_too")])
+        handle = FakeHandle([_calls_turn("mcp_ask__gated", "mcp_auto__free", "mcp_ask__gated_too")])
         context = mcp_loop.McpLoopContext()
         result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
 
@@ -627,7 +627,7 @@ class TestTurnEndsAtTheClient:
 
     @pytest.mark.asyncio
     async def test_a_free_call_before_the_approval_runs_first(self, executor, _two_servers):
-        handle = FakeHandle([_calls_turn("free", "gated")])
+        handle = FakeHandle([_calls_turn("mcp_auto__free", "mcp_ask__gated")])
         context = mcp_loop.McpLoopContext()
         executor.call_tool.return_value = CallOutcome(output="ok")
         result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
@@ -640,7 +640,7 @@ class TestTurnEndsAtTheClient:
 
     @pytest.mark.asyncio
     async def test_a_call_whose_name_comes_late_still_ends_the_turn_there(self, executor, _two_servers):
-        handle = FakeHandle([_calls_turn("gated", "free", nameless_first=True)])
+        handle = FakeHandle([_calls_turn("mcp_ask__gated", "mcp_auto__free", nameless_first=True)])
         result = await _run(handle, _req(tools=_TWO_SERVERS))
 
         executor.call_tool.assert_not_called()
@@ -693,7 +693,7 @@ class TestCaps:
         turns = []
         for i in range(mcp_loop.DEFAULT_TURN_CAP):
             tc_events, tc_item, seq = _tool_call_events(
-                call_id=f"call_{i}", fc_id=f"fc_{i}", name="roll", arguments="{}", oi=0, start_seq=2
+                call_id=f"call_{i}", fc_id=f"fc_{i}", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
             )
             turns.append([_created(f"i{i}"), _in_progress(f"i{i}"), *tc_events, _terminal(f"i{i}", [tc_item], seq=seq)])
         handle = FakeHandle(turns)
@@ -709,7 +709,7 @@ class TestCaps:
     @pytest.mark.asyncio
     async def test_max_tool_calls_caps_before_turn_limit(self):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments="{}", oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq)]
         handle = FakeHandle([turn1])
@@ -774,7 +774,13 @@ class TestIncompleteTurn:
     @pytest.mark.asyncio
     async def test_a_cut_off_mcp_call_is_not_run_and_ends_the_loop(self, executor):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":', oi=0, start_seq=2, status="incomplete"
+            call_id="call_1",
+            fc_id="fc_1",
+            name="mcp_dice__roll",
+            arguments='{"n":',
+            oi=0,
+            start_seq=2,
+            status="incomplete",
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _cut_off_terminal("i1", [tc_item], seq=seq)]
         handle = FakeHandle([turn1])
@@ -794,7 +800,7 @@ class TestIncompleteTurn:
     @pytest.mark.asyncio
     async def test_finished_calls_in_a_cut_off_turn_still_run(self):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments="{}", oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
         msg_events, msg_item, seq = _message_events(oi=1, text="Rolling", start_seq=seq, status="incomplete")
         turn1 = [
@@ -819,7 +825,13 @@ class TestIncompleteTurn:
     @pytest.mark.asyncio
     async def test_a_cut_off_call_needing_approval_gets_no_approval_request(self, executor):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments='{"n":', oi=0, start_seq=2, status="incomplete"
+            call_id="call_1",
+            fc_id="fc_1",
+            name="mcp_dice__roll",
+            arguments='{"n":',
+            oi=0,
+            start_seq=2,
+            status="incomplete",
         )
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _cut_off_terminal("i1", [tc_item], seq=seq)]
         handle = FakeHandle([turn1])
@@ -846,7 +858,7 @@ class TestOutputBudget:
     @pytest.mark.parametrize(("limit", "expected"), [(100, [100, 70]), (None, [None, None])])
     async def test_each_turn_gets_what_is_left_of_max_output_tokens(self, limit, expected):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments="{}", oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
         usage = {"input_tokens": 1, "output_tokens": 30, "total_tokens": 31}
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq, usage=usage)]
@@ -861,7 +873,7 @@ class TestOutputBudget:
     @pytest.mark.asyncio
     async def test_a_used_up_limit_ends_the_response_incomplete_before_the_next_turn(self):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="roll", arguments="{}", oi=0, start_seq=2
+            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
         usage = {"input_tokens": 1, "output_tokens": 100, "total_tokens": 101}
         turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq, usage=usage)]

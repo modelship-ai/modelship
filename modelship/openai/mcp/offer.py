@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from modelship.openai.mcp.servers import McpServer
+from modelship.openai.protocol.responses.adapter import mcp_function_name
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 
 
@@ -28,31 +29,35 @@ class ForClient:
 
 @dataclass(frozen=True)
 class CutOff:
-    """A call of *server*'s tool the model didn't finish writing."""
+    """A call of *server*'s tool *tool* the model didn't finish writing."""
 
     server: McpServer
+    tool: str
 
 
 @dataclass(frozen=True)
 class Ask:
-    """A call of *server*'s tool that waits for the client's approval."""
+    """A call of *server*'s tool *tool* that waits for the client's approval."""
 
     server: McpServer
+    tool: str
 
 
 @dataclass(frozen=True)
 class Run:
-    """A call of *server*'s tool that needs no approval."""
+    """A call of *server*'s tool *tool* that needs no approval."""
 
     server: McpServer
+    tool: str
 
 
 Decision = ForClient | CutOff | Ask | Run
 
 
 class McpOffer:
-    """The tools the response's servers offer, by name, in the order the servers were added. A name two servers
-    offer belongs to the last one added; :meth:`collision` says whether that happened."""
+    """The tools the response's servers offer, by the function name the model calls them with
+    (``mcp_<label>__<tool>``), in the order the servers were added. A function name two tools end up with belongs
+    to the last one added; :meth:`collision` says whether that happened."""
 
     def __init__(self) -> None:
         self._servers: list[McpServer] = []
@@ -64,7 +69,7 @@ class McpOffer:
         self._servers.append(server)
         self._listed[server.label] = tools
         for tool in tools:
-            self._by_name[tool.name] = (server, tool)
+            self._by_name[mcp_function_name(server.label, tool.name)] = (server, tool)
 
     def functions(self) -> list[dict[str, Any]]:
         """The offered tools as the ``function`` tools the model is given."""
@@ -74,41 +79,43 @@ class McpOffer:
         ]
 
     def decide(self, name: str, *, complete: bool) -> Decision:
-        """What a call of *name* becomes; *complete* is false for a call the model cut off."""
+        """What a call of the function *name* becomes; *complete* is false for a call the model cut off."""
         entry = self._by_name.get(name)
         if entry is None:
             return ForClient()
         server, tool = entry
         if not complete:
-            return CutOff(server)
+            return CutOff(server, tool.name)
         if server.policy.requires_approval(tool):
-            return Ask(server)
-        return Run(server)
+            return Ask(server, tool.name)
+        return Run(server, tool.name)
 
     def approved(self, label: str, name: str, *, configured: bool) -> McpServer | None:
-        """The server an approved call of *name* runs on: the one that asked, while it still offers the tool and is
-        of the same kind (configured or the client's)."""
-        entry = self._by_name.get(name)
+        """The server an approved call of tool *name* of the server *label* runs on: that server, while it still
+        offers the tool and is of the same kind (configured or the client's)."""
+        entry = self._by_name.get(mcp_function_name(label, name))
         if entry is None:
             return None
         server = entry[0]
         return server if server.label == label and (server.configured is not None) == configured else None
 
     def collision(self, client_tools: list[dict[str, Any]]) -> Collision | None:
-        """The first tool name reachable from two servers, or from a server and a client ``function`` tool. A client
-        tool never shadows a configured one: the clash names both."""
+        """The first function name reachable from two servers, or from a server and a client ``function`` tool. The
+        label in a name keeps two servers apart unless their labels and tool names run together (``a__b`` with
+        ``c`` and ``a`` with ``b__c``). A client tool never shadows a configured one: the clash names both."""
         owners: dict[str, McpServer | None] = {
             t["name"]: None for t in client_tools if t.get("type") == "function" and isinstance(t.get("name"), str)
         }
         for server in self._servers:
             for tool in self._listed.get(server.label, []):
-                if tool.name not in owners:
-                    owners[tool.name] = server
+                name = mcp_function_name(server.label, tool.name)
+                if name not in owners:
+                    owners[name] = server
                     continue
-                owner = owners[tool.name]
+                owner = owners[name]
                 if owner is not None and owner.label == server.label:
                     continue
-                return _collision(tool.name, owner, server)
+                return _collision(name, owner, server)
         return None
 
 

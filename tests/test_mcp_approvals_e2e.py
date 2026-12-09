@@ -508,7 +508,9 @@ def _assert_consistent(reply: Reply) -> None:
 class TestOneApproval:
     @pytest.mark.asyncio
     async def test_an_approved_call_runs_once_however_many_turns_follow(self, api, client, tools, ran):
-        model = _serve(api, ScriptedModel([Call("gated", {"n": 1})], [Say("ran it")], [Say("ok")], [Say("still ok")]))
+        model = _serve(
+            api, ScriptedModel([Call("mcp_ask__gated", {"n": 1})], [Say("ran it")], [Say("ok")], [Say("still ok")])
+        )
 
         asked = await client.send(input="go", tools=tools.both)
         assert asked.items == [("mcp_approval_request", "gated")]
@@ -535,7 +537,7 @@ class TestOneApproval:
     @pytest.mark.asyncio
     async def test_a_denied_call_runs_nothing_and_the_model_sees_the_rejection(self, api, client, tools, ran):
         # OpenAI: a denied call emits no mcp_call item [D17].
-        model = _serve(api, ScriptedModel([Call("gated", {"n": 1})], [Say("fine")], [Say("still fine")]))
+        model = _serve(api, ScriptedModel([Call("mcp_ask__gated", {"n": 1})], [Say("fine")], [Say("still fine")]))
         asked = await client.send(input="go", tools=tools.both)
 
         denied = await client.send(
@@ -554,7 +556,7 @@ class TestOneApproval:
     @pytest.mark.asyncio
     async def test_answering_from_the_asking_response_again_runs_the_call_again(self, api, client, tools, ran):
         # OpenAI: a branch from the asking response runs the call again.
-        _serve(api, ScriptedModel([Call("gated", {"n": 1})], [Say("one")], [Say("two")]))
+        _serve(api, ScriptedModel([Call("mcp_ask__gated", {"n": 1})], [Say("one")], [Say("two")]))
         asked = await client.send(input="go", tools=tools.both)
 
         for _ in range(2):
@@ -569,7 +571,7 @@ class TestOneApproval:
     async def test_concurrent_branches_each_run_the_call(self, api, tools, ran):
         # OpenAI: two concurrent branches from the asking response each ran it.
         client = Http(api)
-        _serve(api, ScriptedModel([Call("gated", {"n": 1})], [Say("one")], [Say("two")]))
+        _serve(api, ScriptedModel([Call("mcp_ask__gated", {"n": 1})], [Say("one")], [Say("two")]))
         asked = await client.send(input="go", tools=tools.both)
 
         branches = await asyncio.gather(
@@ -598,7 +600,7 @@ class TestRefusedAnswers:
 
     @pytest.fixture
     def asked(self, api, client, tools):
-        model = _serve(api, ScriptedModel([Call("gated", {"n": 1})], [Say("done")], [Say("again")]))
+        model = _serve(api, ScriptedModel([Call("mcp_ask__gated", {"n": 1})], [Say("done")], [Say("again")]))
 
         async def ask() -> Reply:
             return await client.send(input="go", tools=tools.both)
@@ -736,7 +738,9 @@ class TestTurnEndsAtTheClient:
     @pytest.mark.parametrize("approve", [True, False], ids=["approve", "deny"])
     @pytest.mark.asyncio
     async def test_an_approval_call_then_a_free_call(self, api, client, tools, ran, approve):
-        model = _serve(api, ScriptedModel([Call("gated", {"n": 1}), Call("free", {"n": 2})], [Say("done")]))
+        model = _serve(
+            api, ScriptedModel([Call("mcp_ask__gated", {"n": 1}), Call("mcp_auto__free", {"n": 2})], [Say("done")])
+        )
 
         asked = await client.send(input="go", tools=tools.both)
         assert asked.items == [("mcp_approval_request", "gated")]
@@ -754,7 +758,9 @@ class TestTurnEndsAtTheClient:
     @pytest.mark.parametrize("approve", [True, False], ids=["approve", "deny"])
     @pytest.mark.asyncio
     async def test_a_free_call_then_an_approval_call(self, api, client, tools, ran, approve):
-        model = _serve(api, ScriptedModel([Call("free", {"n": 2}), Call("gated", {"n": 1})], [Say("done")]))
+        model = _serve(
+            api, ScriptedModel([Call("mcp_auto__free", {"n": 2}), Call("mcp_ask__gated", {"n": 1})], [Say("done")])
+        )
 
         asked = await client.send(input="go", tools=tools.both)
         assert asked.items == [("mcp_call", "free"), ("mcp_approval_request", "gated")]
@@ -771,7 +777,9 @@ class TestTurnEndsAtTheClient:
     @pytest.mark.parametrize("approve", [True, False], ids=["approve", "deny"])
     @pytest.mark.asyncio
     async def test_two_approval_calls_ask_for_the_first_only(self, api, client, tools, ran, approve):
-        model = _serve(api, ScriptedModel([Call("gated", {"n": 1}), Call("gated_too", {"n": 2})], [Say("done")]))
+        model = _serve(
+            api, ScriptedModel([Call("mcp_ask__gated", {"n": 1}), Call("mcp_ask__gated_too", {"n": 2})], [Say("done")])
+        )
 
         asked = await client.send(input="go", tools=tools.both)
         assert asked.items == [("mcp_approval_request", "gated")]
@@ -787,7 +795,7 @@ class TestTurnEndsAtTheClient:
 
     @pytest.mark.asyncio
     async def test_a_client_call_then_a_free_call(self, api, client, tools, ran):
-        model = _serve(api, ScriptedModel([Call("lookup", {"q": "x"}), Call("free", {"n": 2})]))
+        model = _serve(api, ScriptedModel([Call("lookup", {"q": "x"}), Call("mcp_auto__free", {"n": 2})]))
 
         reply = await client.send(input="go", tools=[*tools.both, tools.lookup])
 
@@ -797,7 +805,7 @@ class TestTurnEndsAtTheClient:
 
     @pytest.mark.asyncio
     async def test_a_free_call_then_a_client_call(self, api, client, tools, ran):
-        _serve(api, ScriptedModel([Call("free", {"n": 2}), Call("lookup", {"q": "x"})]))
+        _serve(api, ScriptedModel([Call("mcp_auto__free", {"n": 2}), Call("lookup", {"q": "x"})]))
 
         reply = await client.send(input="go", tools=[*tools.both, tools.lookup])
 
@@ -806,7 +814,9 @@ class TestTurnEndsAtTheClient:
 
     @pytest.mark.asyncio
     async def test_the_model_sees_the_answered_call_when_called_again(self, api, client, tools):
-        model = _serve(api, ScriptedModel([Call("gated", {"n": 1}), Call("free", {"n": 2})], [Say("done")]))
+        model = _serve(
+            api, ScriptedModel([Call("mcp_ask__gated", {"n": 1}), Call("mcp_auto__free", {"n": 2})], [Say("done")])
+        )
         asked = await client.send(input="go", tools=tools.both)
 
         await client.send(previous_response_id=asked.id, input=[_answer(asked.approval_id())], tools=tools.both)
@@ -825,7 +835,7 @@ class TestStreamedEvents:
     @pytest.mark.asyncio
     async def test_a_streamed_chain_agrees_with_its_responses(self, api, tools, transport):
         client = transport(api)
-        _serve(api, ScriptedModel([Call("free", {"n": 2}), Call("gated", {"n": 1})], [Say("done")]))
+        _serve(api, ScriptedModel([Call("mcp_auto__free", {"n": 2}), Call("mcp_ask__gated", {"n": 1})], [Say("done")]))
 
         asked = await client.send(input="go", tools=tools.both, stream=True)
         answered = await client.send(
@@ -840,7 +850,7 @@ class TestStreamedEvents:
     async def test_an_mcp_call_is_streamed_in_openais_order(self, api, tools, transport):
         # OpenAI [D18]: emitted when it runs, the whole arguments in one delta.
         client = transport(api)
-        _serve(api, ScriptedModel([Call("free", {"n": 2})], [Say("done")]))
+        _serve(api, ScriptedModel([Call("mcp_auto__free", {"n": 2})], [Say("done")]))
 
         reply = await client.send(input="go", tools=tools.both, stream=True)
 
