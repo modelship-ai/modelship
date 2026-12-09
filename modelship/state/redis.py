@@ -164,8 +164,6 @@ class RedisStateStore(StateStore):
             async with self._async().pipeline(transaction=False) as pipe:
                 for entry in entries:
                     pipe.xadd(slug, {"data": json.dumps(entry.value)}, id=f"{entry.position}-0")
-                if px is not None:
-                    pipe.pexpire(slug, px)
                 results = await pipe.execute(raise_on_error=False)
             for result in results:
                 # an entry not past the log's last one is refused, as in append_async
@@ -173,7 +171,11 @@ class RedisStateStore(StateStore):
                     isinstance(result, ResponseError) and "equal or smaller" in str(result)
                 ):
                     raise result
-        return sum(not isinstance(result, Exception) for result in results[: len(entries)])
+            added = sum(not isinstance(result, Exception) for result in results)
+            # as append_async, only an append refreshes the expiry
+            if added and px is not None:
+                await self._async().pexpire(slug, px)
+        return added
 
     async def append_and_set_async(
         self,

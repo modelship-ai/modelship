@@ -351,6 +351,13 @@ class TestRedisStateStore:
         assert 0 < store._sync_client.pttl("modelship/state/log/a") <= 100_000
 
     @pytest.mark.asyncio
+    async def test_append_many_that_adds_nothing_leaves_the_expiry(self):
+        store = _fake_redis_store()
+        await store.append_async("log/a", 2, {"n": 2}, ttl_seconds=100)
+        await store.append_many_async("log/a", [LogEntry(1, {"n": "late"})], ttl_seconds=900)
+        assert store._sync_client.pttl("modelship/state/log/a") <= 100_000
+
+    @pytest.mark.asyncio
     async def test_append_and_expire_set_native_expiry(self):
         store = _fake_redis_store()
         await store.append_async("log/a", 1, {"n": 1}, ttl_seconds=100)
