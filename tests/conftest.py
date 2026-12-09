@@ -140,7 +140,7 @@ class InProcessMcpApp:
         from modelship.openai.mcp.loop import stream_mcp_response
 
         self.calls.append({"request": request, "model_app": model_app, "context": context, "registry": registry})
-        return _CancellableStream(
+        return CancellableStream(
             stream_mcp_response(
                 self.model,
                 request,
@@ -153,7 +153,7 @@ class InProcessMcpApp:
         )
 
 
-class _CancellableStream:
+class CancellableStream:
     """An async generator with a handle stream's `cancel()`."""
 
     def __init__(self, gen):

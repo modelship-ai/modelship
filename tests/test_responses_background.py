@@ -17,7 +17,7 @@ from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
 from modelship.openai.utils.responses import _StreamBuffer
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
-from tests.conftest import build_gateway, wire_mcp_app
+from tests.conftest import CancellableStream, build_gateway, wire_mcp_app
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -118,9 +118,12 @@ async def _stored_background(
 
 
 def _wire(api, side_effect):
-    """Wire `handle.respond.options(...).remote(...)` to `side_effect`."""
+    """Wire `handle.respond.options(...).remote(...)` to `side_effect`, its stream cancellable as a Serve one."""
     handle = MagicMock()
-    handle.respond.options.return_value.remote.side_effect = side_effect
+    if callable(side_effect):
+        handle.respond.options.return_value.remote.side_effect = lambda *a, **k: CancellableStream(side_effect(*a, **k))
+    else:
+        handle.respond.options.return_value.remote.side_effect = side_effect
     api.models = {"m": {"m-a1b2c": handle}}
     return handle
 

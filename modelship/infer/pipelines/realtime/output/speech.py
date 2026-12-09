@@ -143,9 +143,7 @@ class Speech:
                     return
         except Exception:
             logger.exception("Speaking an answer failed")
-            self.failure = RealtimeError(
-                message="Internal error while speaking the answer.", type="server_error", code="server_error"
-            )
+            self.failure = RealtimeError.server("Internal error while speaking the answer.")
 
     async def _say(self, text: str) -> bool:
         spoken = await self._speak(text)

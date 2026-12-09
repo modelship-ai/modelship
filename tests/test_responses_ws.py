@@ -22,7 +22,7 @@ from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.state import MemoryStoreActor
-from tests.conftest import InProcessMcpApp, build_gateway, wire_mcp_app
+from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, wire_mcp_app
 from tests.test_mcp_loop import _created, _in_progress, _message_events, _tool_call_events
 from tests.test_mcp_loop import _terminal as _inner_terminal
 
@@ -64,7 +64,7 @@ def api():
 
 def _wire(api, model: str, gen):
     handle = MagicMock()
-    handle.respond.options.return_value.remote.return_value = gen
+    handle.respond.options.return_value.remote.return_value = CancellableStream(gen)
     api.models = {model: {f"{model}-a1b2c": handle}}
     wire_mcp_app(api, InProcessMcpApp(handle))
     return handle

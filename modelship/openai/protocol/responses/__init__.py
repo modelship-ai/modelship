@@ -44,9 +44,12 @@ from modelship.openai.protocol.responses.schemas import (
     ResponseUsage,
 )
 from modelship.openai.protocol.responses.streaming import (
+    FAILED_EVENT_TYPE,
+    FINISHED_EVENT_TYPES,
     TERMINAL_EVENT_TYPES,
     ResponsesStreamTranslator,
     encode_sse_event,
+    ending,
     error_ws_frame,
     failure_event_from_frames,
     frame_sse,
@@ -54,6 +57,8 @@ from modelship.openai.protocol.responses.streaming import (
 )
 
 __all__ = [
+    "FAILED_EVENT_TYPE",
+    "FINISHED_EVENT_TYPES",
     "TERMINAL_EVENT_TYPES",
     "CompactRequest",
     "CompactResource",
@@ -78,6 +83,7 @@ __all__ = [
     "ResponsesStreamTranslator",
     "UnsupportedResponsesFeatureError",
     "encode_sse_event",
+    "ending",
     "error_ws_frame",
     "failure_event_from_frames",
     "frame_sse",

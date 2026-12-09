@@ -192,6 +192,6 @@ class McpListings:
             for t in offered
         ]
         await self._send(server_event("mcp_list_tools.completed", item_id=item.id))
-        if self._conversation.get(item.id) is not None:
-            before = self._conversation.before(item.id)
-            await self._send(server_event("conversation.item.done", previous_item_id=before, item=item))
+        done = self._conversation.done_event(item.id)
+        if done is not None:
+            await self._send(done)

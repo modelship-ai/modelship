@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 
 from modelship.openai.mcp.entry import McpEntry
 from modelship.openai.protocol.chat import ReasoningEffort
+from modelship.openai.protocol.error import ErrorResponse
 from modelship.utils import random_uuid
 
 SessionType = Literal["realtime", "transcription"]
@@ -518,6 +519,17 @@ class RealtimeError(BaseModel):
     param: str | None = None
     # the client event this error answers
     event_id: str | None = None
+
+    @classmethod
+    def of(cls, response: ErrorResponse) -> "RealtimeError":
+        """The error a model's *response* carries."""
+        error = response.error
+        return cls(message=error.message, type=error.type, code=error.code, param=error.param)
+
+    @classmethod
+    def server(cls, message: str) -> "RealtimeError":
+        """A ``server_error`` saying *message*."""
+        return cls(message=message, type="server_error", code="server_error")
 
 
 def server_event(kind: str, **fields: Any) -> dict:

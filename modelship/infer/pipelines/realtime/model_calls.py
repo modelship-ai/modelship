@@ -2,6 +2,7 @@
 with the client's headers, identity and the disconnect registry bound."""
 
 from collections.abc import AsyncGenerator
+from functools import partial
 from typing import Any, cast
 
 from ray.exceptions import RayActorError, RayTaskError
@@ -20,9 +21,9 @@ from modelship.openai.protocol import (
     TranscriptionRequest,
     TranscriptionResponse,
     TranscriptionResponseVerbose,
-    validation_error_from_cause,
 )
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
+from modelship.openai.utils.remote_stream import RemoteStream, validation_error_of
 from modelship.utils import random_uuid
 
 logger = get_logger("realtime")
@@ -43,26 +44,22 @@ async def _respond_stream(
         "DeploymentResponseGenerator[Any]",
         handle.respond.options(stream=True, session_id=session_id).remote(request, headers, registry, req_id, identity),
     )
-    finished = False
-    try:
+    # a refusal ends the call in the replica
+    refused = False
+    abandon = partial(_mark_disconnected, registry, req_id)
+    async with RemoteStream(stream, on_abandon=abandon, ended=lambda: refused) as events:
         try:
-            async for event in stream:
+            async for event in events:
                 yield event
         except RayTaskError as exc:
-            cause = exc.cause if isinstance(exc.cause, BaseException) else None
-            if not isinstance(cause, ValueError):
+            error = validation_error_of(exc)
+            if error is None:
                 raise
-            yield validation_error_from_cause(cause)
-        finished = True
-    finally:
-        if not finished:
-            await _stop_call(stream, registry, req_id)
+            refused = True
+            yield error
 
 
-async def _stop_call(stream: DeploymentResponseGenerator, registry: Any, req_id: str) -> None:
-    """Stops the model call behind *stream*, which its caller left early."""
-    # cancelling the task that awaits the stream doesn't reach the replica
-    stream.cancel()
+async def _mark_disconnected(registry: Any, req_id: str) -> None:
     try:
         await registry.set.remote(req_id)
     except RayActorError:
@@ -131,13 +128,8 @@ class ModelCalls:
             "DeploymentResponseGenerator[Any]",
             call.remote(*args, self._headers, self._registry, req_id, self._identity),
         )
-        finished = False
-        try:
-            results = [result async for result in stream]
-            finished = True
-        finally:
-            if not finished:
-                await _stop_call(stream, self._registry, req_id)
+        async with RemoteStream(stream, on_abandon=partial(_mark_disconnected, self._registry, req_id)) as items:
+            results = [result async for result in items]
         return results[0] if results else None
 
     async def _stream_call(self, method: str, model: str, key: str, *args: Any) -> Any:

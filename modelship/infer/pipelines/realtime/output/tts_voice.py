@@ -74,11 +74,8 @@ class TtsVoice:
         if isinstance(result, RawSpeechResponse):
             return result.audio
         if isinstance(result, ErrorResponse):
-            error = result.error
-            return RealtimeError(message=error.message, type=error.type, code=error.code)
-        return RealtimeError(
-            message=f"Pipeline model {self._model!r} didn't speak the answer.", type="server_error", code="server_error"
-        )
+            return RealtimeError.of(result)
+        return RealtimeError.server(f"Pipeline model {self._model!r} didn't speak the answer.")
 
     def encode(self, wav: bytes) -> bytes:
         """The tts model's *wav* in the response's audio format."""
