@@ -1,0 +1,109 @@
+"""Tests for modelship.openai.utils.openai_errors: a pydantic error in OpenAI's code, param and words. No I/O."""
+
+import pytest
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from modelship.openai.utils.openai_errors import given, param_path, problem_of
+
+
+class _Inner(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(pattern=r"^[a-z]+$")
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    label: str = Field(min_length=1)
+    count: int | None = None
+    ratio: float | None = None
+    on: bool | None = None
+    names: list[str] | None = None
+    inner: _Inner | None = None
+
+
+def _problem(**fields):
+    base = {"label": "x"}
+    with pytest.raises(ValidationError) as exc_info:
+        _Model.model_validate({**base, **fields})
+    error = exc_info.value.errors()[0]
+    found = problem_of(error, param_path("p", error["loc"]))
+    return found.code, found.param, found.message
+
+
+class TestProblemOf:
+    def test_a_missing_key(self):
+        with pytest.raises(ValidationError) as exc_info:
+            _Model.model_validate({})
+        error = exc_info.value.errors()[0]
+        found = problem_of(error, "label")
+        assert (found.code, found.message) == ("missing_required_parameter", "Missing required parameter: 'label'.")
+
+    def test_an_unknown_key(self):
+        assert _problem(other=1) == ("unknown_parameter", "p.other", "Unknown parameter: 'p.other'.")
+
+    @pytest.mark.parametrize(
+        ("field", "value", "expected", "got"),
+        [
+            ("label", 3, "a string", "an integer"),
+            ("count", "3", "an integer", "a string"),
+            ("ratio", "1", "a number", "a string"),
+            ("on", "yes", "a boolean", "a string"),
+            ("inner", [], "an object", "an array"),
+            ("names", "a", "an array", "a string"),
+            ("count", True, "an integer", "a boolean"),
+        ],
+    )
+    def test_a_wrong_type_says_what_it_expected_and_what_it_got(self, field, value, expected, got):
+        code, param, message = _problem(**{field: value})
+        assert (code, param) == ("invalid_type", f"p.{field}")
+        assert message == f"Invalid type for 'p.{field}': expected {expected}, but got {got} instead."
+
+    def test_a_list_says_what_it_holds_when_the_caller_knows(self):
+        with pytest.raises(ValidationError) as exc_info:
+            _Model.model_validate({"label": "x", "names": "a"})
+        error = exc_info.value.errors()[0]
+        found = problem_of(error, "p.names", list_of="strings")
+        assert found.message == "Invalid type for 'p.names': expected an array of strings, but got a string instead."
+
+    def test_an_empty_string(self):
+        code, _, message = _problem(label="")
+        assert code == "empty_string"
+        assert message.endswith("Expected a string with minimum length 1, but got an empty string instead.")
+
+    def test_a_pattern_mismatch(self):
+        code, param, message = _problem(inner={"name": "A"})
+        assert (code, param) == ("invalid_value", "p.inner.name")
+        assert message == (
+            "Invalid 'p.inner.name': string does not match pattern. Expected a string that matches the pattern "
+            "'^[a-z]+$'."
+        )
+
+
+class TestParamPath:
+    def test_indexes_are_bracketed_and_names_dotted(self):
+        assert param_path("tools", (0, "allowed_tools", 1)) == "tools[0].allowed_tools[1]"
+
+    def test_no_prefix_starts_at_the_first_name(self):
+        assert param_path("", ("session", "audio")) == "session.audio"
+
+    def test_union_members_are_left_out(self):
+        assert param_path("p", ("allowed_tools", "object", "foo"), {"object"}) == "p.allowed_tools.foo"
+
+
+class TestGiven:
+    @pytest.mark.parametrize(
+        ("value", "kind"),
+        [
+            (None, "a null"),
+            (True, "a boolean"),
+            (1, "an integer"),
+            (1.5, "a number"),
+            ("a", "a string"),
+            ([], "an array"),
+            ({}, "an object"),
+        ],
+    )
+    def test_names_the_kind_of_value(self, value, kind):
+        assert given(value) == kind

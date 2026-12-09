@@ -36,7 +36,7 @@ class ApprovalFilter(BaseModel):
 
 def _shape(value: Any) -> str | None:
     """Which form a policy field takes; None refuses the value as no form at all."""
-    if isinstance(value, dict):
+    if isinstance(value, (dict, ToolFilter, ApprovalFilter)):
         return "object"
     if isinstance(value, list):
         return "names"

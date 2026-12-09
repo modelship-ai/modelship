@@ -439,7 +439,7 @@ def build_response_object(
 def _echo_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Backfill echoed ``tools[]`` so every ``FunctionTool`` carries all five spec keys
     (the request may omit optional ones, but the echo requires them present, nullable).
-    ``mcp`` tools have their credentials scrubbed (OpenAI redacts the same way) since
+    ``mcp`` tools keep each header's key and redact its value and ``authorization``, as OpenAI does, since
     this echo is both returned to the client and written into the state-store record."""
     if not tools:
         return []
@@ -447,9 +447,7 @@ def _echo_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     for tool in tools:
         ttype = tool.get("type")
         if ttype == "mcp":
-            scrubbed = {**tool, "headers": None}
-            scrubbed.pop("authorization", None)
-            out.append(scrubbed)
+            out.append(_redacted_mcp_tool(tool))
             continue
         if ttype != "function":
             out.append(tool)
@@ -464,6 +462,20 @@ def _echo_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+_REDACTED = "<redacted>"
+
+
+def _redacted_mcp_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    """The ``mcp`` tool *tool* as OpenAI echoes it: the keys of its ``headers`` stay, every value of them and its
+    ``authorization`` become ``<redacted>``."""
+    headers = tool.get("headers")
+    return {
+        **tool,
+        "headers": {key: _REDACTED for key in headers} if isinstance(headers, dict) else None,
+        **({"authorization": _REDACTED} if tool.get("authorization") is not None else {}),
+    }
 
 
 def _usage_from_chat(usage: UsageInfo) -> ResponseUsage:

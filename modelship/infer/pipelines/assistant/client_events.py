@@ -5,6 +5,7 @@ import json
 from pydantic import ValidationError
 
 from modelship.openai.protocol.realtime import CLIENT_EVENTS, ClientEvent, RealtimeError
+from modelship.openai.utils.openai_errors import param_path, problem_of
 
 # the union members pydantic names in a validation error's location; they aren't part of the client's param path
 _UNION_TAGS = frozenset(
@@ -56,17 +57,6 @@ def unsupported_type(given: str, accepted: list[str]) -> RealtimeError:
     )
 
 
-def _param(loc: tuple[int | str, ...]) -> str:
-    """A validation error's location as the client's param path, such as `item.content[0].type`."""
-    parts: list[str] = []
-    for part in loc:
-        if isinstance(part, int) and parts:
-            parts[-1] += f"[{part}]"
-        elif part not in _UNION_TAGS:
-            parts.append(str(part))
-    return ".".join(parts)
-
-
 def _missing(param: str) -> RealtimeError:
     return RealtimeError(
         message=f"Missing required parameter: {param!r}.", code="missing_required_parameter", param=param
@@ -85,10 +75,8 @@ def _invalid(error: ValidationError, accepted: list[str]) -> RealtimeError:
             return _missing("type")
         return RealtimeError(message='An event is a JSON object with a "type".')
     # the location's first part is the event's type, which isn't part of the param path
-    param = _param(problem["loc"][1:])
-    if problem["type"] == "missing":
-        return _missing(param)
-    return RealtimeError(message=f"{param}: {problem['msg']}", code="invalid_value", param=param)
+    found = problem_of(problem, param_path("", problem["loc"][1:], _UNION_TAGS))
+    return RealtimeError(message=found.message, code=found.code, param=found.param)
 
 
 def _raw_field(text: str, name: str) -> str | None:
