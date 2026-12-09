@@ -703,7 +703,7 @@ class ModelshipAPI:
             )
             logger.log(TRACE, "chat_completion full request: %s", request.model_dump_json())
             response_gen = handle.generate.options(stream=True, session_id=affinity.chat_key(request, identity)).remote(
-                request, headers, None, req_id, identity
+                request, CallContext(headers, None, req_id, identity)
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1055,7 +1055,7 @@ class ModelshipAPI:
 
             response_gen = handle.generate.options(
                 stream=True, session_id=affinity.chat_key(chat_request, identity)
-            ).remote(chat_request, headers, None, req_id, identity)
+            ).remote(chat_request, CallContext(headers, None, req_id, identity))
             first, error_type = await self._await_first(response_gen, model)
             if isinstance(first, ErrorResponse):
                 logger.info(
@@ -1090,7 +1090,9 @@ class ModelshipAPI:
             handle = self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             logger.info("embeddings model=%s", model)
-            response_gen = handle.embed.options(stream=True).remote(request, headers, None, req_id, identity)
+            response_gen = handle.embed.options(stream=True).remote(
+                request, CallContext(headers, None, req_id, identity)
+            )
             return await self._handle_response(response_gen, tracker)
 
     @app.post("/v1/audio/transcriptions")
@@ -1124,7 +1126,7 @@ class ModelshipAPI:
             dump["response_format"] = internal_format
             request_no_file = TranscriptionRequest.model_construct(**dump)
             response_gen = handle.transcribe.options(stream=True).remote(
-                audio_data, request_no_file, headers, None, req_id, identity
+                audio_data, request_no_file, CallContext(headers, None, req_id, identity)
             )
             return await self._handle_response(response_gen, tracker, render=render)
 
@@ -1159,7 +1161,7 @@ class ModelshipAPI:
             dump["response_format"] = internal_format
             request_no_file = TranslationRequest.model_construct(**dump)
             response_gen = handle.translate.options(stream=True).remote(
-                audio_data, request_no_file, headers, None, req_id, identity
+                audio_data, request_no_file, CallContext(headers, None, req_id, identity)
             )
             return await self._handle_response(response_gen, tracker, render=render)
 
@@ -1174,7 +1176,9 @@ class ModelshipAPI:
         with _recorded(tracker):
             handle = self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
-            response_gen = handle.speak.options(stream=True).remote(request, headers, None, req_id, identity)
+            response_gen = handle.speak.options(stream=True).remote(
+                request, CallContext(headers, None, req_id, identity)
+            )
             return await self._handle_response(response_gen, tracker)
 
     @app.post("/v1/images/generations")
@@ -1189,7 +1193,9 @@ class ModelshipAPI:
         with _recorded(tracker):
             handle = self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
-            response_gen = handle.imagine.options(stream=True).remote(request, headers, None, req_id, identity)
+            response_gen = handle.imagine.options(stream=True).remote(
+                request, CallContext(headers, None, req_id, identity)
+            )
             return await self._handle_response(response_gen, tracker)
 
     @app.post("/v1/images/edits")
@@ -1223,7 +1229,7 @@ class ModelshipAPI:
                     await request.mask.close()
             request_no_file = ImageEditRequest.model_construct(**request.model_dump(exclude={"image", "mask"}))
             response_gen = handle.edit_image.options(stream=True).remote(
-                image_data, mask_data, request_no_file, headers, None, req_id, identity
+                image_data, mask_data, request_no_file, CallContext(headers, None, req_id, identity)
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1247,6 +1253,6 @@ class ModelshipAPI:
                 await request.image.close()
             request_no_file = ImageVariationRequest.model_construct(**request.model_dump(exclude={"image"}))
             response_gen = handle.vary_image.options(stream=True).remote(
-                image_data, request_no_file, headers, None, req_id, identity
+                image_data, request_no_file, CallContext(headers, None, req_id, identity)
             )
             return await self._handle_response(response_gen, tracker)

@@ -1,7 +1,8 @@
 import os
 import time
 import traceback
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from functools import partial
 from typing import Any
 
 import ray
@@ -166,91 +167,46 @@ class ModelDeployment(DeploymentBase):
 
         identity_var.set(identity)
 
-    async def generate(
-        self,
-        request: ChatCompletionRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_chat_completion(request, proxy)
-        if isinstance(result, AsyncGenerator):
-            # Streaming: tokens are produced lazily while we iterate, so observe
-            # after the generator drains (try/finally also captures a mid-stream
-            # client disconnect / cancellation).
-            try:
-                async for chunk in result:
-                    yield client_safe(chunk)
-            finally:
-                GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        else:
-            GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-            yield client_safe(result)
-
-    async def respond(self, request: ResponsesRequest, call: CallContext, response_id: str | None = None):
+    async def _serve(self, call: CallContext, run: Callable[[RawRequestProxy], Awaitable[Any]], duration: Any):
+        """One handle call for *call*: *run* calls the loader with the client's request rebuilt in this replica, and
+        its result is streamed back, a single result as one item. *duration* records how long the call took once
+        its result is fully sent, a streamed one included."""
         self._set_request_id(call.request_id)
         self._set_identity(call.identity)
         start = time.monotonic()
-        result = await self.infer.create_response(request, call.proxy(), response_id=response_id)
-        if isinstance(result, AsyncGenerator):
-            try:
+        result = await run(call.proxy())
+        try:
+            if isinstance(result, AsyncGenerator):
                 async for chunk in result:
                     yield client_safe(chunk)
-            finally:
-                GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        else:
-            GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-            yield client_safe(result)
+            else:
+                yield client_safe(result)
+        finally:
+            duration.observe(time.monotonic() - start, tags={"model": self.config.name})
 
-    async def embed(
-        self,
-        request: EmbeddingRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_embedding(request, proxy)
-        EMBEDDING_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        if isinstance(result, AsyncGenerator):
-            async for chunk in result:
-                yield client_safe(chunk)
-        else:
-            yield client_safe(result)
+    async def generate(self, request: ChatCompletionRequest, call: CallContext):
+        run = partial(self.infer.create_chat_completion, request)
+        async for item in self._serve(call, run, GENERATION_DURATION_SECONDS):
+            yield item
+
+    async def respond(self, request: ResponsesRequest, call: CallContext, response_id: str | None = None):
+        run = partial(self.infer.create_response, request, response_id=response_id)
+        async for item in self._serve(call, run, GENERATION_DURATION_SECONDS):
+            yield item
+
+    async def embed(self, request: EmbeddingRequest, call: CallContext):
+        run = partial(self.infer.create_embedding, request)
+        async for item in self._serve(call, run, EMBEDDING_DURATION_SECONDS):
+            yield item
 
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
         return await self.infer.stt_capabilities()
 
-    async def transcribe(
-        self,
-        audio_data: bytes,
-        request: TranscriptionRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_transcription(audio_data, request, proxy)
-        TRANSCRIPTION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        if isinstance(result, AsyncGenerator):
-            async for chunk in result:
-                yield client_safe(chunk)
-        else:
-            yield client_safe(result)
+    async def transcribe(self, audio_data: bytes, request: TranscriptionRequest, call: CallContext):
+        run = partial(self.infer.create_transcription, audio_data, request)
+        async for item in self._serve(call, run, TRANSCRIPTION_DURATION_SECONDS):
+            yield item
 
     async def transcribe_push(
         self,
@@ -281,106 +237,29 @@ class ModelDeployment(DeploymentBase):
     async def transcribe_close(self, key: str) -> None:
         await self.infer.transcribe_close(key)
 
-    async def translate(
-        self,
-        audio_data: bytes,
-        request: TranslationRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_translation(audio_data, request, proxy)
-        TRANSCRIPTION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        if isinstance(result, AsyncGenerator):
-            async for chunk in result:
-                yield client_safe(chunk)
-        else:
-            yield client_safe(result)
+    async def translate(self, audio_data: bytes, request: TranslationRequest, call: CallContext):
+        run = partial(self.infer.create_translation, audio_data, request)
+        async for item in self._serve(call, run, TRANSCRIPTION_DURATION_SECONDS):
+            yield item
 
-    async def speak(
-        self,
-        request: SpeechRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_speech(request, proxy)
-        TTS_GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        if isinstance(result, AsyncGenerator):
-            async for chunk in result:
-                yield client_safe(chunk)
-        else:
-            yield client_safe(result)
+    async def speak(self, request: SpeechRequest, call: CallContext):
+        run = partial(self.infer.create_speech, request)
+        async for item in self._serve(call, run, TTS_GENERATION_DURATION_SECONDS):
+            yield item
 
-    async def imagine(
-        self,
-        request: ImageGenerationRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_image_generation(request, proxy)
-        IMAGE_GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        if isinstance(result, AsyncGenerator):
-            async for chunk in result:
-                yield client_safe(chunk)
-        else:
-            yield client_safe(result)
+    async def imagine(self, request: ImageGenerationRequest, call: CallContext):
+        run = partial(self.infer.create_image_generation, request)
+        async for item in self._serve(call, run, IMAGE_GENERATION_DURATION_SECONDS):
+            yield item
 
     async def edit_image(
-        self,
-        image_data: bytes,
-        mask_data: bytes | None,
-        request: ImageEditRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
+        self, image_data: bytes, mask_data: bytes | None, request: ImageEditRequest, call: CallContext
     ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_image_edit(image_data, mask_data, request, proxy)
-        IMAGE_GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        if isinstance(result, AsyncGenerator):
-            async for chunk in result:
-                yield client_safe(chunk)
-        else:
-            yield client_safe(result)
+        run = partial(self.infer.create_image_edit, image_data, mask_data, request)
+        async for item in self._serve(call, run, IMAGE_GENERATION_DURATION_SECONDS):
+            yield item
 
-    async def vary_image(
-        self,
-        image_data: bytes,
-        request: ImageVariationRequest,
-        request_headers: dict[str, str],
-        disconnect_registry: Any,
-        request_id: str | None = None,
-        identity: str | None = None,
-    ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
-        proxy = RawRequestProxy(disconnect_registry, request_headers, request_id, identity)
-        start = time.monotonic()
-        result = await self.infer.create_image_variation(image_data, request, proxy)
-        IMAGE_GENERATION_DURATION_SECONDS.observe(time.monotonic() - start, tags={"model": self.config.name})
-        if isinstance(result, AsyncGenerator):
-            async for chunk in result:
-                yield client_safe(chunk)
-        else:
-            yield client_safe(result)
+    async def vary_image(self, image_data: bytes, request: ImageVariationRequest, call: CallContext):
+        run = partial(self.infer.create_image_variation, image_data, request)
+        async for item in self._serve(call, run, IMAGE_GENERATION_DURATION_SECONDS):
+            yield item

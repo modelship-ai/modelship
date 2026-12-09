@@ -113,9 +113,9 @@ async def test_a_turn_is_transcribed_with_the_connections_plumbing():
     request = MagicMock()
     assert await calls.transcribe("qwen", b"RIFF", request, "s1") is transcript
     handle.transcribe.options.assert_called_once_with(stream=True, session_id="s1")
-    (audio, sent, headers, registry, _req_id, identity), _ = handle.transcribe.options.return_value.remote.call_args
+    (audio, sent, call), _ = handle.transcribe.options.return_value.remote.call_args
     expected = (b"RIFF", request, {"x-device": "kitchen"}, "registry", "caller")
-    assert (audio, sent, headers, registry, identity) == expected
+    assert (audio, sent, call.headers, call.registry, call.identity) == expected
     assert await calls.transcribe("nope", b"RIFF", request, "s1") is None
 
 
@@ -130,7 +130,8 @@ async def test_a_transcription_cancelled_mid_call_stops_the_model():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    (_, _, _, _, req_id, _), _ = handle.transcribe.options.return_value.remote.call_args
+    (_, _, call), _ = handle.transcribe.options.return_value.remote.call_args
+    req_id = call.request_id
     assert stream.cancelled
     registry.set.remote.assert_awaited_once_with(req_id)
 
@@ -143,8 +144,9 @@ async def test_speech_is_asked_for_with_the_connections_plumbing():
     request = MagicMock()
     assert await calls.speak("qwen", request, "s1") is speech
     handle.speak.options.assert_called_once_with(stream=True, session_id="s1")
-    (sent, headers, registry, _req_id, identity), _ = handle.speak.options.return_value.remote.call_args
-    assert (sent, headers, registry, identity) == (request, {"x-device": "kitchen"}, "registry", "caller")
+    (sent, call), _ = handle.speak.options.return_value.remote.call_args
+    expected = (request, {"x-device": "kitchen"}, "registry", "caller")
+    assert (sent, call.headers, call.registry, call.identity) == expected
     assert await calls.speak("nope", request, "s1") is None
 
 
@@ -159,7 +161,8 @@ async def test_speech_cancelled_mid_call_stops_the_model():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    (_, _, _, req_id, _), _ = handle.speak.options.return_value.remote.call_args
+    (_, call), _ = handle.speak.options.return_value.remote.call_args
+    req_id = call.request_id
     assert stream.cancelled
     registry.set.remote.assert_awaited_once_with(req_id)
 

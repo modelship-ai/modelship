@@ -70,6 +70,10 @@ class ModelCalls:
         self._registry = registry
         self._identity = identity
 
+    def _call(self) -> CallContext:
+        """The session's caller, for one new model call."""
+        return CallContext(self._headers, self._registry, random_uuid(), self._identity)
+
     def model_state(self, model: str) -> ModelState:
         return self._routes.state(model)
 
@@ -77,8 +81,7 @@ class ModelCalls:
         handle = self._routes.handle(model)
         if handle is None:
             return None
-        call = CallContext(self._headers, self._registry, random_uuid(), self._identity)
-        return _respond_stream(handle, request, call, session_id)
+        return _respond_stream(handle, request, self._call(), session_id)
 
     async def stt_capabilities(self, model: str) -> SttCapabilities | None:
         handle = self._routes.handle(model)
@@ -112,19 +115,16 @@ class ModelCalls:
         return await self._request("speak", model, session_id, request)
 
     async def _request(self, method: str, model: str, session_id: str, *args: Any) -> Any:
-        """Calls handle method *method* of *model* with *args* the way the gateway calls a model: the client's
-        headers, the disconnect registry, a request id and the client's identity follow them, and the call is routed
-        on *session_id*. The one item it streams back; None for none, or while nothing serves *model*."""
+        """Calls handle method *method* of *model* with *args* the way the gateway calls a model, followed by a
+        `CallContext` for a new request id, and routed on *session_id*. The one item it streams back; None for none, or while nothing serves *model*."""
         handle = self._routes.handle(model)
         if handle is None:
             return None
-        req_id = random_uuid()
-        call = getattr(handle, method).options(stream=True, session_id=session_id)
-        stream = cast(
-            "DeploymentResponseGenerator[Any]",
-            call.remote(*args, self._headers, self._registry, req_id, self._identity),
-        )
-        async with RemoteStream(stream, on_abandon=partial(_mark_disconnected, self._registry, req_id)) as items:
+        call = self._call()
+        method_call = getattr(handle, method).options(stream=True, session_id=session_id)
+        stream = cast("DeploymentResponseGenerator[Any]", method_call.remote(*args, call))
+        abandon = partial(_mark_disconnected, call.registry, call.request_id)
+        async with RemoteStream(stream, on_abandon=abandon) as items:
             results = [result async for result in items]
         return results[0] if results else None
 
