@@ -69,16 +69,19 @@ def dice_server():
         yield url
 
 
+# The test exercises the gateway and the MCP app, not a loader: llama_server runs it on every variant.
+_MODEL = MODEL_CONFIGS["chat-llama-server-plain"]
+
+
 def _deploy_dice(model_deployer, dice_server: str, require_approval: str) -> None:
-    """chat-capable, selecting the configured server `dice`, whose tools need approval as *require_approval* says."""
-    model = {**MODEL_CONFIGS["chat-capable"], "mcp_servers": ["dice"]}
+    """The model, selecting the configured server `dice`, whose tools need approval as *require_approval* says."""
+    model = {**_MODEL, "mcp_servers": ["dice"]}
     server = {"name": "dice", "url": dice_server, "require_approval": require_approval}
     model_deployer.deploy_document([model], {"servers": [server]}, slug=f"dice-{require_approval}")
 
 
 @pytest.mark.integration
-@pytest.mark.vllm
-@pytest.mark.cuda
+@pytest.mark.llama_server
 class TestMcpIntegration:
     """Real model + real MCP server, end to end through the actual gateway
     subprocess (mship deploy --reconcile), not the loop function directly."""
@@ -89,7 +92,7 @@ class TestMcpIntegration:
 
     def test_model_discovers_and_calls_real_mcp_tool(self, client):
         resp = client.responses.create(
-            model="chat-capable",
+            model=_MODEL["name"],
             input="Use the roll tool to roll 2 dice, then tell me the total.",
             tool_choice="required",
             max_output_tokens=256,
@@ -113,7 +116,7 @@ class TestMcpIntegration:
 
     def test_streaming_model_discovers_and_calls_real_mcp_tool(self, client):
         stream = client.responses.create(
-            model="chat-capable",
+            model=_MODEL["name"],
             input="Use the roll tool to roll 3 dice, then tell me the total.",
             tool_choice="required",
             max_output_tokens=256,
@@ -147,7 +150,7 @@ class TestMcpIntegration:
 
     def _approval_round_trip(self, client):
         first = client.responses.create(
-            model="chat-capable",
+            model=_MODEL["name"],
             input="Use the roll tool to roll 2 dice, then tell me the total.",
             tool_choice="required",
             max_output_tokens=256,
@@ -159,7 +162,7 @@ class TestMcpIntegration:
         assert approval.name == "roll"
 
         second = client.responses.create(
-            model="chat-capable",
+            model=_MODEL["name"],
             previous_response_id=first.id,
             input=[{"type": "mcp_approval_response", "approval_request_id": approval.id, "approve": True}],
             max_output_tokens=256,
@@ -173,7 +176,7 @@ class TestMcpIntegration:
 
     def test_background_mode_completes_with_real_tool_execution(self, client):
         resp = client.responses.create(
-            model="chat-capable",
+            model=_MODEL["name"],
             input="Use the roll tool to roll 2 dice, then tell me the total.",
             tool_choice="required",
             max_output_tokens=256,
@@ -195,7 +198,7 @@ class TestMcpIntegration:
     def test_background_mode_cancel_mid_flight_stays_cancelled(self, client):
         # No poll delay: gives the cancel a window before the turn finishes on its own.
         resp = client.responses.create(
-            model="chat-capable",
+            model=_MODEL["name"],
             input="Use the roll tool to roll 2 dice, then tell me the total.",
             tool_choice="required",
             max_output_tokens=256,
@@ -215,7 +218,7 @@ class TestMcpIntegration:
         response = httpx.post(
             f"{OPENAI_API_BASE}/responses",
             json={
-                "model": "chat-capable",
+                "model": _MODEL["name"],
                 "input": "roll some dice",
                 "tools": [{"type": "mcp", "server_label": "far", "server_url": "https://127.0.0.1:1/mcp"}],
             },

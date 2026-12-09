@@ -28,7 +28,7 @@ from starlette.websockets import WebSocketState
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.protocol import ResponsesRequest
 from modelship.openai.protocol.responses.adapter import messages_from_input
-from modelship.openai.utils.responses import ResponsesApiError
+from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor
 from tests.conftest import InProcessMcpApp, build_gateway, wire_mcp_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
@@ -324,7 +324,7 @@ def _background_registries():
     registry.set.remote = AsyncMock()
     registry.is_set.remote = AsyncMock(return_value=False)
     with (
-        patch("modelship.openai.utils.responses.get_disconnect_registry", return_value=registry),
+        patch("modelship.openai.responses.background.get_disconnect_registry", return_value=registry),
         patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()),
     ):
         yield
@@ -588,7 +588,7 @@ class TestOneApproval:
 # --- Refused answers -----------------------------------------------------------------
 
 
-_UNKNOWN = "mcp_approval_response references unknown approval_request_id '{}'."
+_UNKNOWN = "The following MCP approval requests have approval responses but weren't passed as input: {}"
 _DUPLICATE = "Duplicate MCP approval response for request ID {}."
 _RESENT = "Duplicate item found with id {}. Remove duplicate items from your input and try again."
 _UNANSWERED = "The following MCP approval requests do not have an approval: {}"

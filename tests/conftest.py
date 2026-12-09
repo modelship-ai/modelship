@@ -101,6 +101,7 @@ def run_mcp_in_process(
 ):
     """An MCP response run in this process: the app's stream (`stream_mcp_response`) through the gateway's relay
     (`relay_events`), what a client gets."""
+    from modelship.infer.infer_config import CallContext
     from modelship.openai.mcp.egress import EgressPolicy
     from modelship.openai.mcp.loop import McpLoopContext, stream_mcp_response
     from modelship.openai.mcp.relay import relay_events
@@ -109,8 +110,7 @@ def run_mcp_in_process(
     stream = stream_mcp_response(
         handle,
         request,
-        (headers, registry, req_id),
-        identity,
+        CallContext(headers, registry, req_id, identity),
         egress=egress if egress is not None else EgressPolicy(),
         context=context,
         response_id=response_id,
@@ -133,19 +133,18 @@ class InProcessMcpApp:
     def options(self, **_):
         return self
 
-    def remote(self, request, model_app, context, headers, registry, req_id, identity, response_id=None):
+    def remote(self, request, model_app, context, call, response_id=None):
         import copy
 
         from modelship.openai.mcp.egress import EgressPolicy
         from modelship.openai.mcp.loop import stream_mcp_response
 
-        self.calls.append({"request": request, "model_app": model_app, "context": context, "registry": registry})
+        self.calls.append({"request": request, "model_app": model_app, "context": context, "registry": call.registry})
         return CancellableStream(
             stream_mcp_response(
                 self.model,
                 request,
-                (headers, registry, req_id),
-                identity,
+                call,
                 egress=self.egress if self.egress is not None else EgressPolicy(),
                 context=copy.deepcopy(context),
                 response_id=response_id,

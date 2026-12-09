@@ -75,8 +75,8 @@ async def test_an_answer_calls_the_model_with_the_connections_plumbing():
     assert answer is not None
     assert await answer.__anext__() == {"type": "response.created"}
     handle.respond.options.assert_called_once_with(stream=True, session_id="s1")
-    (sent, headers, sent_registry, _req_id, identity), _ = handle.respond.options.return_value.remote.call_args
-    assert (sent, headers, sent_registry, identity) == (request, {"x-device": "kitchen"}, registry, "caller")
+    (sent, call), _ = handle.respond.options.return_value.remote.call_args
+    assert (sent, call.headers, call.registry, call.identity) == (request, {"x-device": "kitchen"}, registry, "caller")
     await answer.aclose()
 
 
@@ -90,7 +90,8 @@ async def test_closing_an_answer_early_cancels_the_call_and_tells_the_replica():
     assert answer is not None
     await answer.__anext__()
     await answer.aclose()
-    (_, _, _, req_id, _), _ = handle.respond.options.return_value.remote.call_args
+    (_, call), _ = handle.respond.options.return_value.remote.call_args
+    req_id = call.request_id
     assert stream.cancelled
     registry.set.remote.assert_awaited_once_with(req_id)
 

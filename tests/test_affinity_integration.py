@@ -20,9 +20,14 @@ _API_PORT = 6588
 _API = f"http://127.0.0.1:{_API_PORT}/modelship/v1"
 _IDENTITY_HEADER = "X-Mship-Test-Identity"
 
-_MODEL = {**MODEL_CONFIGS["chat-capable"], "num_gpus": 0.4, "num_replicas": 2}
+# Affinity is the gateway's: llama_server runs it on every variant. Two replicas need one context length.
+_MODEL = {
+    **MODEL_CONFIGS["chat-llama-server-plain"],
+    "num_replicas": 2,
+    "llama_server_config": {"n_ctx": 4096},
+}
 
-pytestmark = [pytest.mark.integration, pytest.mark.vllm, pytest.mark.cuda, pytest.mark.own_head]
+pytestmark = [pytest.mark.integration, pytest.mark.llama_server, pytest.mark.own_head]
 
 
 def _model_listed() -> bool:

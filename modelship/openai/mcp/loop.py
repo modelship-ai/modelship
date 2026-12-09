@@ -33,6 +33,7 @@ from typing import Any, cast
 from pydantic import ValidationError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
+from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import Approval, McpState
 from modelship.openai.mcp.egress import EgressPolicy
@@ -46,9 +47,10 @@ from modelship.openai.mcp.stitch import Stitcher, TurnResult
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpListToolsItem, McpListToolsTool, ResponsesRequest
+from modelship.openai.responses.errors import ResponsesApiError
+from modelship.openai.responses.history import as_input_items
 from modelship.openai.utils import affinity
 from modelship.openai.utils.remote_stream import RemoteStream
-from modelship.openai.utils.responses import ResponsesApiError, as_input_items
 
 logger = get_logger("openai.mcp.loop")
 
@@ -140,17 +142,15 @@ class McpResponse:
     """One ``/v1/responses`` request with ``mcp`` tools, run phase by phase:
     :meth:`check`, :meth:`discover`, :meth:`resume`, then :meth:`model_turn`
     until a turn ends the response, then :meth:`finish`. :meth:`run` drives
-    them and owns the response's limits. *call_args* are what each model call
-    passes after the request and before *identity*: the headers, the disconnect
-    registry and the request id. *configured* are the configured servers the
+    them and owns the response's limits. *call* is what each model call passes
+    after the request. *configured* are the configured servers the
     request's model selects, which follow the client's own."""
 
     def __init__(
         self,
         handle: DeploymentHandle,
         request: ResponsesRequest,
-        call_args: tuple[Any, ...],
-        identity: str,
+        call: CallContext,
         response_id: str,
         executor: McpExecutor,
         context: McpLoopContext,
@@ -161,11 +161,11 @@ class McpResponse:
         self._configured = list(configured or [])
         self._egress = egress
         self._request = request
-        self._call_args = (*call_args, identity)
+        self._call = call
         self._response_id = response_id
         self._context = context
         self._input = as_input_items(request.input)
-        self._session_id = affinity.responses_key(request, identity)
+        self._session_id = affinity.responses_key(request, call.identity)
         self._stamper = EventStamper()
         self._output = ResponseOutput(request, response_id)
         self._offer = McpOffer()
@@ -212,23 +212,6 @@ class McpResponse:
             tool_choice = self._request.tool_choice
             if isinstance(tool_choice, dict) and tool_choice.get("type") == "mcp":
                 raise _mcp_error("tool_choice forcing a specific mcp tool is not supported.")
-            if self._request.previous_response_id is None and any(
-                isinstance(item, dict) and item.get("type") == "mcp_approval_response" for item in self._input
-            ):
-                # An mcp_approval_request only ever exists as output from a prior, stored
-                # response — without previous_response_id there is no genuine one to
-                # resume, so a same-request approval_request/approval_response pair can
-                # only be self-supplied, bypassing the require_approval pause entirely.
-                raise ResponsesApiError(
-                    create_error_response(
-                        "mcp_approval_response requires previous_response_id: an approval can only be "
-                        "resumed from a prior response's own mcp_approval_request, not supplied directly "
-                        "on a fresh request.",
-                        err_type="invalid_request_error",
-                        status_code=HTTPStatus.BAD_REQUEST,
-                        param="input",
-                    )
-                )
         except ResponsesApiError as exc:
             return exc.err
         return None
@@ -334,9 +317,7 @@ class McpResponse:
         )
         inner_gen = cast(
             "DeploymentResponseGenerator[Any]",
-            self._handle.respond.options(stream=True, session_id=self._session_id).remote(
-                inner_request, *self._call_args
-            ),
+            self._handle.respond.options(stream=True, session_id=self._session_id).remote(inner_request, self._call),
         )
         result = TurnResult()
         # stopped at a call that ends the turn, or closed early: the model stops too
@@ -378,8 +359,7 @@ class McpResponse:
 async def stream_mcp_response(
     handle: DeploymentHandle,
     request: ResponsesRequest,
-    call_args: tuple[Any, ...],
-    identity: str,
+    call: CallContext,
     *,
     egress: EgressPolicy,
     context: McpLoopContext,
@@ -388,13 +368,11 @@ async def stream_mcp_response(
     configured: list[McpServer] | None = None,
 ) -> AsyncGenerator[dict[str, Any] | McpOutcome | ErrorResponse, None]:
     """The events of one MCP response against the model behind *handle*, streamed whatever ``request.stream`` says;
-    *call_args* are the headers, the disconnect registry and the request id every model call passes, and
-    *configured* the configured servers the model selects."""
+    *call* is what every model call passes, and *configured* the configured servers the model selects."""
     gen = McpResponse(
         handle,
         request,
-        call_args,
-        identity,
+        call,
         response_id or f"resp_{random_uuid()}",
         executor if executor is not None else LocalExecutor(),
         context,

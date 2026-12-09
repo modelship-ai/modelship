@@ -1,7 +1,7 @@
 """The gateway's side of a ``/v1/responses`` request with ``mcp`` tools: the MCP app runs it
-(``mcp/loop.py``, ``infer/mcp_deployment.py``) and this relays its stream as what a model's stream gives the
-gateway's three callers (HTTP, background, WebSocket): event dicts when ``request.stream`` is truthy, a single
-``ResponseObject`` when falsy, an ``ErrorResponse`` first for a refusal.
+(``mcp/loop.py``, ``infer/mcp_deployment.py``) and this relays its stream, for ``ResponsesTurn.events``, as what a
+model's stream gives the gateway's three transports (HTTP, background, WebSocket): event dicts when
+``request.stream`` is truthy, a single ``ResponseObject`` when falsy, an ``ErrorResponse`` first for a refusal.
 """
 
 from __future__ import annotations
@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import replace
 from http import HTTPStatus
 from typing import Any, cast
 
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.infer import infer_config
+from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.openai.mcp.loop import McpLoopContext, McpOutcome
 from modelship.openai.protocol import ErrorResponse, create_error_response
@@ -58,21 +60,18 @@ async def run_on_mcp_app(
     model: DeploymentHandle,
     request: ResponsesRequest,
     context: McpLoopContext,
-    headers: dict[str, str],
-    registry: Any,
-    req_id: str,
-    identity: str,
+    call: CallContext,
     response_id: str | None = None,
 ) -> AsyncGenerator[Any, None]:
-    """Runs *request* on the MCP *app* against *model* and relays it. The model's calls carry the disconnect
-    *registry* (the shared one when None): when the app fails mid-response its model call has no caller left to
-    cancel it, so *req_id* is marked there and the model stops."""
-    registry = registry if registry is not None else infer_config.get_disconnect_registry()
+    """Runs *request* on the MCP *app* against *model* and relays it. The model's calls carry *call*'s disconnect
+    registry (the shared one when it has none): when the app fails mid-response its model call has no caller left to
+    cancel it, so the request id is marked there and the model stops."""
+    if call.registry is None:
+        call = replace(call, registry=infer_config.get_disconnect_registry())
+    registry, req_id = call.registry, call.request_id
     stream = cast(
         "DeploymentResponseGenerator[Any]",
-        app.respond.options(stream=True).remote(
-            request, model.app_name, context, headers, registry, req_id, identity, response_id
-        ),
+        app.respond.options(stream=True).remote(request, model.app_name, context, call, response_id),
     )
     # once the client has the response's end, the app's stream is left to run out
     answered = False

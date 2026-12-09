@@ -75,19 +75,21 @@ class TestState:
 class TestRejections:
     def test_an_unknown_id(self):
         err = _rejection(McpState(), [_answer("nope")])
-        assert err.err.error.message == "mcp_approval_response references unknown approval_request_id 'nope'."
+        assert err.err.error.message == (
+            "The following MCP approval requests have approval responses but weren't passed as input: nope"
+        )
 
     def test_a_client_supplied_request_and_answer(self):
         err = _rejection(McpState(), [_ask("mcpr_forged"), _answer("mcpr_forged")])
-        assert "unknown approval_request_id" in err.err.error.message
+        assert "weren't passed as input" in err.err.error.message
 
     def test_an_id_other_than_the_pending_one(self):
         err = _rejection(_pending(), [_answer("mcpr_other")])
-        assert "unknown approval_request_id 'mcpr_other'" in err.err.error.message
+        assert err.err.error.message.endswith("weren't passed as input: mcpr_other")
 
     def test_a_non_string_id(self):
         err = _rejection(McpState(), [{**_ask("x"), "id": ["mcpr_1"]}, _answer(["mcpr_1"])])
-        assert "unknown approval_request_id" in err.err.error.message
+        assert "weren't passed as input" in err.err.error.message
 
     def test_a_non_boolean_approve(self):
         err = _rejection(_pending(), [_answer("mcpr_1", "false")])
