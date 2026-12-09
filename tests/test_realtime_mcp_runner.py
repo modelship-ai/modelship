@@ -11,7 +11,7 @@ from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner, PendingC
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.openai.mcp.client import CallOutcome, McpFailure
 from modelship.openai.mcp.servers import ConfiguredServerRef
-from modelship.openai.protocol.realtime import McpCall
+from modelship.openai.protocol.realtime import McpApprovalRequest, McpApprovalResponse, McpCall
 from tests.fake_mcp_app import FakeMcpApp
 
 
@@ -51,10 +51,11 @@ class TestHistory:
 class _Rig:
     def __init__(self, mcp: FakeMcpApp) -> None:
         self.mcp = mcp
+        self.approvals = McpApprovals()
         self.sent: list[dict] = []
         self.tasks = BackgroundTasks()
         self.conversation = Conversation()
-        self.runner = McpCallRunner(mcp, McpApprovals(), self.conversation, self._send, self.tasks)
+        self.runner = McpCallRunner(mcp, self.approvals, self.conversation, self._send, self.tasks)
 
     async def _send(self, event: dict) -> None:
         self.sent.append(event)
@@ -89,3 +90,22 @@ async def test_cancelling_the_tasks_drops_the_running_call_and_starts_no_later_o
     assert [name for _r, name, _a, _h in app.called] == ["turn_on"]
     assert [e["type"] for e in rig.sent] == ["response.mcp_call.in_progress"]
     assert first.output is None and second.output is None
+
+
+@pytest.mark.asyncio
+async def test_an_approved_call_deleted_while_an_earlier_one_runs_never_runs():
+    app = _SlowApp()
+    rig = _Rig(app)
+    first, second = _call("mcp_1"), _call("mcp_2")
+    request = McpApprovalRequest(server_label="home", name="turn_on", arguments="{}")
+    rig.runner.spawn(
+        [_pending(first), PendingCall(second, "resp_1", 1, ConfiguredServerRef("home"), None, None, request)]
+    )
+    await asyncio.sleep(0.05)
+    answer = McpApprovalResponse(type="mcp_approval_response", approval_request_id=request.id, approve=True)
+    rig.approvals.answer(answer)
+    rig.runner.forget("mcp_2")
+    app.release.set()
+    await rig.tasks.wait(1)
+    assert [name for _r, name, _a, _h in app.called] == ["turn_on"]
+    assert first.output == "ok" and second.output is None

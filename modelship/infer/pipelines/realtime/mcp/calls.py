@@ -58,14 +58,19 @@ class McpCallRunner:
         self._tasks = tasks
         # the approval request each call waits for, by the call's item id
         self._requests: dict[str, str] = {}
+        # the calls not started yet; one the client deletes leaves it and never runs
+        self._queued: set[str] = set()
 
     def spawn(self, calls: list[PendingCall]) -> None:
         """Runs *calls* in order, as a response's calls are, beside the session's event loop."""
         if calls:
+            self._queued.update(call.item.id for call in calls)
             self._tasks.spawn(self._run(calls))
 
     def forget(self, item_id: str) -> None:
-        """The client deleted the item *item_id*: a call of that id still waiting for approval never runs."""
+        """The client deleted the item *item_id*: a call of that id that hasn't started, one still waiting for approval
+        included, never runs."""
+        self._queued.discard(item_id)
         request_id = self._requests.pop(item_id, None)
         if request_id is not None:
             self._approvals.drop(request_id)
@@ -86,6 +91,12 @@ class McpCallRunner:
         return waiting
 
     async def _one(self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None) -> None:
+        try:
+            await self._decide_and_run(call, waiting)
+        finally:
+            self._queued.discard(call.item.id)
+
+    async def _decide_and_run(self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None) -> None:
         if waiting is not None:
             decision = await waiting
             self._requests.pop(call.item.id, None)
@@ -94,6 +105,8 @@ class McpCallRunner:
             if not decision.approved:
                 call.item.rejection = decision.reason or ""
                 return
+        if call.item.id not in self._queued:
+            return
         where = {"response_id": call.response_id, "item_id": call.item.id, "output_index": call.output_index}
         await self._send(server_event("response.mcp_call.in_progress", **where))
         outcome = await self._outcome(call)

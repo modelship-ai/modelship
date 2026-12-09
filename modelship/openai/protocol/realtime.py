@@ -3,7 +3,7 @@ on `openai`; field names and shapes follow openai-python's `types.realtime`. Exp
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 
 from modelship.openai.mcp.entry import McpEntry
 from modelship.openai.protocol.chat import ReasoningEffort
@@ -138,6 +138,7 @@ class McpCall(BaseModel):
 
     id: str = Field(default_factory=item_id)
     type: Literal["mcp_call"]
+    # OpenAI leaves it null on the call item, even once the call was approved
     approval_request_id: str | None = None
     server_label: str
     # the server's own name for the tool
@@ -170,7 +171,7 @@ class McpApprovalResponse(BaseModel):
     id: str = Field(default_factory=item_id)
     type: Literal["mcp_approval_response"]
     approval_request_id: str
-    approve: bool
+    approve: StrictBool
     reason: str | None = None
 
 

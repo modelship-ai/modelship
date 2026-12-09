@@ -183,6 +183,19 @@ class TestAnswers:
             error = ws.receive_json()["error"]
         assert error["code"] == "mcp_approval_request_not_found"
 
+    def test_an_approval_that_isnt_a_boolean_is_refused_not_coerced(self):
+        llm = _Llm(_calls((TURN_ON, "{}")))
+        mcp = FakeMcpApp({"home": LIGHTS})
+        with _session(llm, mcp) as ws:
+            _asking(ws)
+            _respond(ws)
+            [request] = _requests(ws)
+            for approve in (1, "yes", "true"):
+                _answer_with(ws, request["id"], approve)
+                error = ws.receive_json()["error"]
+                assert error["param"] == "item.approve"
+        assert mcp.called == []
+
     def test_the_client_cant_create_a_request(self):
         with _session(_Llm(), FakeMcpApp({"home": LIGHTS})) as ws:
             _asking(ws)
