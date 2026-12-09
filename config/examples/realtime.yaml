@@ -21,8 +21,8 @@ models:
 # Clients open ws://<host>:8000/modelship/v1/realtime?model=assistant
 pipelines:
   - name: "assistant"
-    type: "assistant"
-    assistant_config:
+    type: "realtime"
+    realtime_config:
       stt: "parakeet"
       llm: "qwen"
       tts: "kokoro"

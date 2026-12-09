@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Protocol
 
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
 from modelship.openai.protocol.realtime import SemanticVad, ServerVad
 
 # semantic_vad: the silence that closes speech for the classifier to hear

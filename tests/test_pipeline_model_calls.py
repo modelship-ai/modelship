@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from modelship.infer.pipelines.assistant.model_calls import ModelCalls
+from modelship.infer.pipelines.realtime.model_calls import ModelCalls
 from modelship.openai.protocol import SttCapabilities, SttStreamOptions, SttStreamText
 
 

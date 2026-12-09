@@ -1,7 +1,7 @@
 """A pipeline's app: one Serve deployment per pipeline, which runs the pipeline's type and calls its gateway's models.
 Experimental.
 
-An assistant holds each `/v1/realtime` session in the replica that took it; the gateway relays the client's
+A realtime pipeline holds each `/v1/realtime` session in the replica that took it; the gateway relays the client's
 WebSocket to it, and `StickyRouter` keeps every call of a session on that replica.
 """
 
@@ -17,17 +17,17 @@ from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
 from modelship.infer.pipelines.routes import ModelRoutes
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import stamp_gateway
-from modelship.utils.config_schema import AssistantPipelineConfig, PipelineConfig, parse_pipeline_app_name
+from modelship.utils.config_schema import PipelineConfig, RealtimePipelineConfig, parse_pipeline_app_name
 
 logger = get_logger("pipeline")
 
 
 def load_pipeline(config: PipelineConfig, routes: ModelRoutes) -> BasePipeline:
     """What runs *config*'s type."""
-    if isinstance(config, AssistantPipelineConfig):
-        from modelship.infer.pipelines.assistant.assistant_pipeline import AssistantPipeline
+    if isinstance(config, RealtimePipelineConfig):
+        from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline
 
-        return AssistantPipeline(config, routes)
+        return RealtimePipeline(config, routes)
     raise ValueError(f"pipeline {config.name!r}: no pipeline type {type(config).__name__}")
 
 

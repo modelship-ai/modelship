@@ -16,7 +16,7 @@ import yaml
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from modelship.infer.pipelines.assistant.codecs import to_pcm16
+from modelship.infer.pipelines.realtime.codecs import to_pcm16
 from modelship.utils.config_schema import parse_pipeline
 from tests.conftest import MODEL_CONFIGS, serve_apps
 
@@ -26,15 +26,15 @@ REALTIME = "ws://localhost:8000/modelship/v1/realtime"
 STT = MODEL_CONFIGS["stt-cpp-model"]
 VOICE = {
     "name": "voice",
-    "type": "assistant",
-    "assistant_config": {"stt": STT["name"], "session_defaults": {"instructions": "Be brief."}},
+    "type": "realtime",
+    "realtime_config": {"stt": STT["name"], "session_defaults": {"instructions": "Be brief."}},
 }
-GHOST = {"name": "ghost", "type": "assistant", "assistant_config": {"stt": "not-deployed"}}
+GHOST = {"name": "ghost", "type": "realtime", "realtime_config": {"stt": "not-deployed"}}
 LLM = MODEL_CONFIGS["chat-llama-server-plain"]
 CHAT = {
     "name": "chat",
-    "type": "assistant",
-    "assistant_config": {"llm": LLM["name"], "session_defaults": {"instructions": "Answer in one short sentence."}},
+    "type": "realtime",
+    "realtime_config": {"llm": LLM["name"], "session_defaults": {"instructions": "Answer in one short sentence."}},
 }
 TTS = MODEL_CONFIGS["tts-model"]
 
@@ -141,7 +141,7 @@ class TestSessionsOfADeletedPipeline:
             assert json.loads(ws.recv(timeout=30))["type"] == "session.created"
             terse = {
                 **VOICE,
-                "assistant_config": {**VOICE["assistant_config"], "session_defaults": {"instructions": "Be terse."}},
+                "realtime_config": {**VOICE["realtime_config"], "session_defaults": {"instructions": "Be terse."}},
             }
             self._deploy(model_deployer, tmp_path_factory, [terse], "realtime-replaced")
             assert _closed_with(ws, _SESSION_ENDS_S) == 1011
@@ -332,8 +332,8 @@ def _words(text: str) -> list[str]:
 
 SPOKEN = {
     "name": "spoken",
-    "type": "assistant",
-    "assistant_config": {
+    "type": "realtime",
+    "realtime_config": {
         "stt": STT["name"],
         "llm": LLM["name"],
         "tts": TTS["name"],
@@ -518,7 +518,7 @@ class TestAudioOutput:
 
 
 NEMOTRON = MODEL_CONFIGS["stt-nemotron"]
-STREAMER = {"name": "streamer", "type": "assistant", "assistant_config": {"stt": NEMOTRON["name"]}}
+STREAMER = {"name": "streamer", "type": "realtime", "realtime_config": {"stt": NEMOTRON["name"]}}
 DELTA = "conversation.item.input_audio_transcription.delta"
 COMPLETED = "conversation.item.input_audio_transcription.completed"
 
@@ -583,8 +583,8 @@ class TestStreamingSpeechToText:
 
 WAKER = {
     "name": "waker",
-    "type": "assistant",
-    "assistant_config": {"stt": NEMOTRON["name"], "llm": LLM["name"], "wake": {"words": ["hey_jarvis"]}},
+    "type": "realtime",
+    "realtime_config": {"stt": NEMOTRON["name"], "llm": LLM["name"], "wake": {"words": ["hey_jarvis"]}},
 }
 
 

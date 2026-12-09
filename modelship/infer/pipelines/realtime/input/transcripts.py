@@ -7,10 +7,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from modelship.infer.pipelines.assistant.calls import PipelineCalls
-from modelship.infer.pipelines.assistant.conversation import Conversation
-from modelship.infer.pipelines.assistant.input.stt_stream import TurnStream
-from modelship.infer.pipelines.assistant.tasks import BackgroundTasks
+from modelship.infer.pipelines.realtime.calls import PipelineCalls
+from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.input.stt_stream import TurnStream
+from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
 from modelship.openai.protocol import (
     ErrorResponse,

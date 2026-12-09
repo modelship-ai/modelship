@@ -1,6 +1,6 @@
 """The input audio buffer: the client's audio the session hasn't committed as a turn yet."""
 
-from modelship.infer.pipelines.assistant.codecs import wav
+from modelship.infer.pipelines.realtime.codecs import wav
 
 # OpenAI's least audio for a commit
 MIN_SECONDS = 0.1

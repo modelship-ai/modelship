@@ -7,8 +7,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from modelship.infer.pipelines.assistant.calls import PipelineCalls
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.calls import PipelineCalls
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
 from modelship.logging import get_logger
 from modelship.openai.protocol import ErrorResponse, SttStreamOptions, SttStreamText
 

@@ -209,8 +209,8 @@ models:
 
 pipelines:
   - name: "assistant"
-    type: "assistant"
-    assistant_config:
+    type: "realtime"
+    realtime_config:
       llm: "qwen"
       session_defaults:
         instructions: "You are a helpful home assistant."
@@ -219,12 +219,12 @@ pipelines:
 | Field | Type | Description |
 |---|---|---|
 | `name` | string | Name clients pass to the pipeline's endpoint. No `#` |
-| `type` | string | Required. `assistant`: an OpenAI Realtime session (usecase `realtime`, served on `/v1/realtime?model=<name>`) |
+| `type` | string | Required. `realtime`: an OpenAI Realtime session (usecase `realtime`, served on `/v1/realtime?model=<name>`) |
 | `num_replicas` | int | Replicas of the pipeline's deployment. Default `1`. It reserves no CPU or GPU |
 | `node_selector` | map | Ray node labels the pipeline's replicas must match, as a model's [`node_selector`](#multi-node-clusters): merged over the variants that run it, its keys replacing theirs. Default `{}`: any node whose variant runs sherpa-onnx. Pin it near its models, e.g. `{modelship/hostname: head}`, so a session's audio doesn't cross the network to reach it |
-| `assistant_config` | object | Required for `type: assistant`: the fields below |
+| `realtime_config` | object | Required for `type: realtime`: the fields below |
 
-An `assistant` runs an OpenAI Realtime session over speech to text, a chat model, and text to speech. Its `assistant_config`:
+A `realtime` pipeline runs an OpenAI Realtime session over speech to text, a chat model, and text to speech. Its `realtime_config`:
 
 | Field | Type | Description |
 |---|---|---|
@@ -236,7 +236,7 @@ An `assistant` runs an OpenAI Realtime session over speech to text, a chat model
 | `min_interruption_ms` | int | While an answer plays, how long speech lasts before it starts a turn and cuts the answer off. Default `500`, at most `5000` |
 | `wake` | object | Wake words: a server VAD turn starts only after one. Unset, every turn does. Needs an `stt`. See below |
 
-An assistant needs at least one of `stt` and `llm`. `session_defaults` holds `instructions` (the system prompt), `output_modalities` (`[audio]`, the default for a pipeline with `tts`, or `[text]`, the default without one; `[audio]` needs a `tts`), `max_output_tokens` (an integer or `inf`), `reasoning` (`{effort: low}`: `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; the model's chat template decides which it takes, and a value it doesn't fails the response) and `audio.input.turn_detection` (`server_vad` or `semantic_vad` with its settings, or `null` for turns the client commits; it needs an `stt`; a field of one kind given to the other, such as `silence_duration_ms` under `semantic_vad`, is an error); more of OpenAI's session fields arrive as the pipeline learns to use them.
+A realtime pipeline needs at least one of `stt` and `llm`. `session_defaults` holds `instructions` (the system prompt), `output_modalities` (`[audio]`, the default for a pipeline with `tts`, or `[text]`, the default without one; `[audio]` needs a `tts`), `max_output_tokens` (an integer or `inf`), `reasoning` (`{effort: low}`: `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; the model's chat template decides which it takes, and a value it doesn't fails the response) and `audio.input.turn_detection` (`server_vad` or `semantic_vad` with its settings, or `null` for turns the client commits; it needs an `stt`; a field of one kind given to the other, such as `silence_duration_ms` under `semantic_vad`, is an error); more of OpenAI's session fields arrive as the pipeline learns to use them.
 
 A session on a pipeline with an `llm`:
 
@@ -274,7 +274,7 @@ Server VAD finds each turn in the audio the client streams:
 With `wake`, a realtime session's server VAD turns start only after a wake word, for devices that stream their microphone all the time:
 
 ```yaml
-    assistant_config:
+    realtime_config:
       stt: "parakeet"
       llm: "qwen"
       tts: "kokoro"
@@ -312,21 +312,21 @@ From the command line, `--pipeline NAME` opens a pipeline the way `--model REF` 
 ```bash
 mship deploy --model lmstudio-community/Qwen3-8B-GGUF:'*Q4_K_M.gguf' \
                --model.name qwen --model.loader llama_server --model.usecase generate \
-             --pipeline assistant --pipeline.type assistant --pipeline.assistant-config.llm qwen \
-               --pipeline.assistant-config.session-defaults '{instructions: "You are a helpful home assistant."}'
+             --pipeline assistant --pipeline.type realtime --pipeline.realtime-config.llm qwen \
+               --pipeline.realtime-config.session-defaults '{instructions: "You are a helpful home assistant."}'
 ```
 
 A `--model.*` flag must follow its own `--model`, and a `--pipeline.*` flag its own `--pipeline`: one placed after the other kind is an error.
 
 A pipeline deploys with the models, through the same request:
 
-- Every pipeline gets a deployment, named `<gateway>.<pipeline>-p<fingerprint>`, which runs its type: an assistant's holds its sessions, runs their server VAD and calls their models. It takes no CPU or GPU and runs on any node whose variant isn't `thin`. It comes up after every model of the request. A change to `num_replicas` rescales it in place; any other change replaces it, and the sessions on the old one end once it stops.
+- Every pipeline gets a deployment, named `<gateway>.<pipeline>-p<fingerprint>`, which runs its type: a realtime pipeline's holds its sessions, runs their server VAD and calls their models. It takes no CPU or GPU and runs on any node whose variant isn't `thin`. It comes up after every model of the request. A change to `num_replicas` rescales it in place; any other change replaces it, and the sessions on the old one end once it stops.
 - `mship deploy` adds or replaces pipelines by name and leaves the others. `deploy --reconcile` and `mship start` remove the pipelines the request doesn't name.
 - A deploy switches to its new models once the pipelines' replicas, like the gateway's, hold the new model table.
 - A deploy never checks the models a pipeline names. A session on a pipeline whose model the gateway doesn't have, or doesn't serve yet, is refused with an error naming that model.
 - A session on a pipeline with `stt` asks that model once, as it opens, what it can do as speech to text (whether it detects the spoken language), and keeps the answer for the session. A model that doesn't transcribe, or doesn't answer, refuses the session with an error naming it.
 - A pipeline can't take a model's name: `/v1/models` lists both, and a pipeline's card has `owned_by: "modelship-pipeline"`. A pipeline is listed once its deployment is up.
-- No model takes the `realtime` usecase: it's an assistant's.
+- No model takes the `realtime` usecase: it's a realtime pipeline's.
 
 ## The MCP app
 

@@ -11,9 +11,9 @@ from modelship.deploy.actor_options import build_pipeline_deployment_options
 from modelship.deploy.config import parse_raw_models, parse_raw_pipelines, resolve_input_pipelines, validate_models
 from modelship.utils.cli import parse_args
 from modelship.utils.config_schema import (
-    AssistantPipelineConfig,
     ModelshipConfig,
     ModelUsecase,
+    RealtimePipelineConfig,
     parse_deployment_name,
     parse_gateway_app_name,
     parse_pipeline,
@@ -27,11 +27,11 @@ _QWEN = {"name": "qwen", "model": "org/qwen", "usecase": "generate", "loader": "
 _SHARED = {"name", "num_replicas", "node_selector"}
 
 
-def _assistant(**fields) -> AssistantPipelineConfig:
-    """An assistant from flat *fields*: the shared ones at the top, the rest in its assistant_config."""
+def _realtime(**fields) -> RealtimePipelineConfig:
+    """A realtime pipeline from flat *fields*: the shared ones at the top, the rest in its realtime_config."""
     top = {key: value for key, value in fields.items() if key in _SHARED}
     own = {key: value for key, value in fields.items() if key not in _SHARED}
-    return AssistantPipelineConfig(type="assistant", assistant_config=own, **top)
+    return RealtimePipelineConfig(type="realtime", realtime_config=own, **top)
 
 
 def _args(command="deploy", *argv):
@@ -46,53 +46,53 @@ def _error(capsys, *argv) -> str:
 
 
 class TestTypes:
-    def test_an_assistant_serves_realtime(self):
-        pipeline = parse_pipeline({"name": "voice", "type": "assistant", "assistant_config": {"stt": "whisper"}})
-        assert isinstance(pipeline, AssistantPipelineConfig)
+    def test_a_realtime_pipeline_serves_realtime(self):
+        pipeline = parse_pipeline({"name": "voice", "type": "realtime", "realtime_config": {"stt": "whisper"}})
+        assert isinstance(pipeline, RealtimePipelineConfig)
         assert pipeline.USECASE is ModelUsecase.realtime
 
     def test_a_pipeline_names_its_type(self):
         with pytest.raises(ValidationError, match="type"):
-            parse_pipeline({"name": "voice", "assistant_config": {"stt": "whisper"}})
+            parse_pipeline({"name": "voice", "realtime_config": {"stt": "whisper"}})
 
     def test_an_unknown_type_is_rejected(self):
         with pytest.raises(ValidationError, match="type"):
-            parse_pipeline({"name": "voice", "type": "router", "assistant_config": {"stt": "whisper"}})
+            parse_pipeline({"name": "voice", "type": "router", "realtime_config": {"stt": "whisper"}})
 
     def test_a_model_cannot_take_the_realtime_usecase(self):
         with pytest.raises(ValidationError, match="no loader serves usecase 'realtime'"):
             ModelshipConfig(models=[{**_QWEN, "usecase": "realtime"}])
 
-    def test_an_assistant_lists_the_models_it_calls(self):
-        assert _assistant(name="a", stt="whisper", tts="kokoro", llm="qwen").models() == ["whisper", "qwen", "kokoro"]
-        assert _assistant(name="a", llm="qwen").models() == ["qwen"]
+    def test_a_realtime_pipeline_lists_the_models_it_calls(self):
+        assert _realtime(name="a", stt="whisper", tts="kokoro", llm="qwen").models() == ["whisper", "qwen", "kokoro"]
+        assert _realtime(name="a", llm="qwen").models() == ["qwen"]
 
 
 class TestAssistantSchema:
-    def test_a_pipeline_names_its_models_in_its_assistant_config(self):
-        pipeline = _assistant(name="assistant", stt="whisper", llm="qwen", tts="kokoro")
-        own = pipeline.assistant_config
+    def test_a_pipeline_names_its_models_in_its_realtime_config(self):
+        pipeline = _realtime(name="assistant", stt="whisper", llm="qwen", tts="kokoro")
+        own = pipeline.realtime_config
         assert (own.stt, own.llm, own.tts, pipeline.num_replicas) == ("whisper", "qwen", "kokoro", 1)
 
     @pytest.mark.parametrize("key", ["stt", "llm", "tts", "session_defaults", "duplex", "min_interruption_ms"])
-    def test_the_assistants_settings_at_the_top_level_are_rejected(self, key):
+    def test_the_realtime_settings_at_the_top_level_are_rejected(self, key):
         with pytest.raises(ValidationError, match="Extra inputs"):
-            parse_pipeline({"name": "a", "type": "assistant", "assistant_config": {"llm": "qwen"}, key: "x"})
+            parse_pipeline({"name": "a", "type": "realtime", "realtime_config": {"llm": "qwen"}, key: "x"})
 
-    def test_an_assistant_needs_its_assistant_config(self):
-        with pytest.raises(ValidationError, match="assistant_config"):
-            parse_pipeline({"name": "a", "type": "assistant"})
+    def test_a_realtime_pipeline_needs_its_realtime_config(self):
+        with pytest.raises(ValidationError, match="realtime_config"):
+            parse_pipeline({"name": "a", "type": "realtime"})
 
     @pytest.mark.parametrize("models", [{"llm": "qwen"}, {"stt": "whisper"}])
     def test_stt_or_llm_alone_is_enough(self, models):
-        _assistant(name="assistant", **models)
+        _realtime(name="assistant", **models)
 
     def test_neither_stt_nor_llm_is_rejected(self):
         with pytest.raises(ValidationError, match="names no stt and no llm"):
-            _assistant(name="assistant", tts="kokoro")
+            _realtime(name="assistant", tts="kokoro")
 
     def test_session_defaults_take_openais_session_fields(self):
-        defaults = _assistant(
+        defaults = _realtime(
             name="assistant",
             llm="qwen",
             session_defaults={
@@ -101,7 +101,7 @@ class TestAssistantSchema:
                 "max_output_tokens": "inf",
                 "reasoning": {"effort": "low"},
             },
-        ).assistant_config.session_defaults
+        ).realtime_config.session_defaults
         assert defaults is not None
         assert defaults.reasoning is not None
         assert (
@@ -113,9 +113,9 @@ class TestAssistantSchema:
 
     @pytest.mark.parametrize("effort", ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"])
     def test_session_defaults_take_every_chat_reasoning_effort(self, effort):
-        defaults = _assistant(
+        defaults = _realtime(
             name="assistant", llm="qwen", session_defaults={"reasoning": {"effort": effort}}
-        ).assistant_config.session_defaults
+        ).realtime_config.session_defaults
         assert defaults is not None and defaults.reasoning is not None
         assert defaults.reasoning.effort == effort
 
@@ -139,31 +139,31 @@ class TestAssistantSchema:
     )
     def test_session_defaults_reject_what_they_dont_hold(self, session_defaults):
         with pytest.raises(ValidationError):
-            _assistant(name="assistant", stt="whisper", llm="qwen", session_defaults=session_defaults)
+            _realtime(name="assistant", stt="whisper", llm="qwen", session_defaults=session_defaults)
 
     def test_turn_detection_defaults_take_server_vad_or_null(self):
         tuned = {"type": "server_vad", "silence_duration_ms": 800, "create_response": False}
-        pipeline = _assistant(
+        pipeline = _realtime(
             name="assistant", stt="whisper", session_defaults={"audio": {"input": {"turn_detection": tuned}}}
         )
-        defaults = pipeline.assistant_config.session_defaults
+        defaults = pipeline.realtime_config.session_defaults
         assert defaults is not None and defaults.audio is not None
         given = defaults.audio.input
         assert given is not None and given.turn_detection is not None
         assert (given.turn_detection.silence_duration_ms, given.turn_detection.threshold) == (800, 0.5)
-        manual = _assistant(
+        manual = _realtime(
             name="assistant", stt="whisper", session_defaults={"audio": {"input": {"turn_detection": None}}}
-        ).assistant_config.session_defaults
+        ).realtime_config.session_defaults
         assert manual is not None and manual.audio is not None
         assert manual.audio.input is not None
         assert "turn_detection" in manual.audio.input.model_fields_set
 
     def test_turn_detection_defaults_take_semantic_vad(self):
         semantic = {"type": "semantic_vad", "eagerness": "low", "interrupt_response": False}
-        pipeline = _assistant(
+        pipeline = _realtime(
             name="assistant", stt="whisper", session_defaults={"audio": {"input": {"turn_detection": semantic}}}
         )
-        defaults = pipeline.assistant_config.session_defaults
+        defaults = pipeline.realtime_config.session_defaults
         assert defaults is not None and defaults.audio is not None and defaults.audio.input is not None
         given = defaults.audio.input.turn_detection
         assert given is not None and given.type == "semantic_vad"
@@ -172,35 +172,35 @@ class TestAssistantSchema:
     def test_turn_detection_needs_an_stt_model(self):
         vad = {"audio": {"input": {"turn_detection": {"type": "server_vad"}}}}
         with pytest.raises(ValidationError, match="turn_detection needs an stt model"):
-            _assistant(name="assistant", llm="qwen", session_defaults=vad)
+            _realtime(name="assistant", llm="qwen", session_defaults=vad)
 
     def test_audio_output_needs_a_tts_model(self):
         with pytest.raises(ValidationError, match="asks for audio, but it names no tts model"):
-            _assistant(name="assistant", llm="qwen", session_defaults={"output_modalities": ["audio"]})
-        spoken = _assistant(
+            _realtime(name="assistant", llm="qwen", session_defaults={"output_modalities": ["audio"]})
+        spoken = _realtime(
             name="assistant", llm="qwen", tts="kokoro", session_defaults={"output_modalities": ["audio"]}
-        ).assistant_config.session_defaults
+        ).realtime_config.session_defaults
         assert spoken is not None
         assert spoken.output_modalities == ["audio"]
 
     @pytest.mark.parametrize("extra", [{"num_gpus": 1}, {"num_cpus": 1}, {"vad": "silero"}])
     def test_unknown_keys_are_rejected(self, extra):
         with pytest.raises(ValidationError, match="Extra inputs"):
-            _assistant(name="assistant", llm="qwen", **extra)
+            _realtime(name="assistant", llm="qwen", **extra)
         with pytest.raises(ValidationError, match="Extra inputs"):
-            parse_pipeline({"name": "a", "type": "assistant", "assistant_config": {"llm": "qwen"}, **extra})
+            parse_pipeline({"name": "a", "type": "realtime", "realtime_config": {"llm": "qwen"}, **extra})
 
     def test_a_name_with_a_hash_is_rejected(self):
         with pytest.raises(ValidationError, match="must not contain '#'"):
-            _assistant(name="a#b", llm="qwen")
+            _realtime(name="a#b", llm="qwen")
 
     def test_pipeline_names_are_unique(self):
         with pytest.raises(ValidationError, match="duplicate pipeline name 'assistant'"):
             ModelshipConfig(
                 models=[],
                 pipelines=[
-                    {"name": "assistant", "type": "assistant", "assistant_config": {"llm": "q"}},
-                    {"name": "assistant", "type": "assistant", "assistant_config": {"stt": "w"}},
+                    {"name": "assistant", "type": "realtime", "realtime_config": {"llm": "q"}},
+                    {"name": "assistant", "type": "realtime", "realtime_config": {"stt": "w"}},
                 ],
             )
 
@@ -208,9 +208,9 @@ class TestAssistantSchema:
         assert ModelshipConfig(models=[]).pipelines == []
 
     def test_a_pipeline_is_full_duplex_with_a_half_second_interruption_by_default(self):
-        own = _assistant(name="voice", stt="whisper").assistant_config
+        own = _realtime(name="voice", stt="whisper").realtime_config
         assert (own.duplex, own.min_interruption_ms) == ("full", 500)
-        half = _assistant(name="voice", stt="whisper", duplex="half", min_interruption_ms=0).assistant_config
+        half = _realtime(name="voice", stt="whisper", duplex="half", min_interruption_ms=0).realtime_config
         assert (half.duplex, half.min_interruption_ms) == ("half", 0)
 
     @pytest.mark.parametrize(
@@ -218,14 +218,14 @@ class TestAssistantSchema:
     )
     def test_echo_settings_out_of_range_are_rejected(self, given):
         with pytest.raises(ValidationError):
-            _assistant(name="voice", stt="whisper", **given)
+            _realtime(name="voice", stt="whisper", **given)
 
     def test_a_pipeline_has_no_wake_words_by_default(self):
-        assert _assistant(name="voice", stt="whisper").assistant_config.wake is None
+        assert _realtime(name="voice", stt="whisper").realtime_config.wake is None
 
     def test_wake_words_are_built_in_names_or_manifests_each_with_an_optional_cutoff(self):
         words = ["okay_nabu", {"model": "hey_jarvis", "cutoff": 0.9}, "/models/hey_skippy.json"]
-        wake = _assistant(name="voice", stt="whisper", wake={"words": words}).assistant_config.wake
+        wake = _realtime(name="voice", stt="whisper", wake={"words": words}).realtime_config.wake
         assert wake is not None
         assert [(word.model, word.cutoff) for word in wake.words] == [
             ("okay_nabu", None),
@@ -248,24 +248,24 @@ class TestAssistantSchema:
     )
     def test_wake_settings_it_cant_use_are_rejected(self, wake, problem):
         with pytest.raises(ValidationError, match=problem):
-            _assistant(name="voice", stt="whisper", wake=wake)
+            _realtime(name="voice", stt="whisper", wake=wake)
 
     def test_wake_words_need_an_stt_model(self):
         with pytest.raises(ValidationError, match="wake needs an stt model"):
-            _assistant(name="voice", llm="qwen", wake={"words": ["hey_jarvis"]})
+            _realtime(name="voice", llm="qwen", wake={"words": ["hey_jarvis"]})
 
 
 class TestPipelineFlags:
     def test_each_pipeline_gets_the_flags_that_follow_it(self):
         args = _args(
             "deploy",
-            "--pipeline", "assistant", "--pipeline.type", "assistant", "--pipeline.assistant-config.llm", "qwen",
+            "--pipeline", "assistant", "--pipeline.type", "realtime", "--pipeline.realtime-config.llm", "qwen",
             "--pipeline.num-replicas", "2",
-            "--pipeline", "dictation", "--pipeline.type", "assistant", "--pipeline.assistant-config.stt", "whisper",
+            "--pipeline", "dictation", "--pipeline.type", "realtime", "--pipeline.realtime-config.stt", "whisper",
         )  # fmt: skip
         assert args.pipelines == [
-            {"name": "assistant", "type": "assistant", "assistant_config": {"llm": "qwen"}, "num_replicas": 2},
-            {"name": "dictation", "type": "assistant", "assistant_config": {"stt": "whisper"}},
+            {"name": "assistant", "type": "realtime", "realtime_config": {"llm": "qwen"}, "num_replicas": 2},
+            {"name": "dictation", "type": "realtime", "realtime_config": {"stt": "whisper"}},
         ]
         assert args.models is None
 
@@ -273,16 +273,16 @@ class TestPipelineFlags:
         args = _args(
             "deploy",
             "--model", "org/qwen", "--model.loader", "vllm",
-            "--pipeline", "assistant", "--pipeline.type", "assistant", "--pipeline.assistant-config.llm", "qwen",
+            "--pipeline", "assistant", "--pipeline.type", "realtime", "--pipeline.realtime-config.llm", "qwen",
             "--model", "kokoro-en-v0_19", "--model.loader", "sherpa_onnx",
         )  # fmt: skip
         assert [m["name"] for m in args.models] == ["qwen", "kokoro-en-v0_19"]
-        assert args.pipelines == [{"name": "assistant", "type": "assistant", "assistant_config": {"llm": "qwen"}}]
+        assert args.pipelines == [{"name": "assistant", "type": "realtime", "realtime_config": {"llm": "qwen"}}]
 
     def test_a_pipeline_takes_a_node_selector_flag(self):
         args = _args(
             "deploy",
-            "--pipeline", "assistant", "--pipeline.type", "assistant", "--pipeline.assistant-config.llm", "qwen",
+            "--pipeline", "assistant", "--pipeline.type", "realtime", "--pipeline.realtime-config.llm", "qwen",
             "--pipeline.node-selector", "{modelship/hostname: head}",
         )  # fmt: skip
         assert args.pipelines[0]["node_selector"] == {"modelship/hostname": "head"}
@@ -290,19 +290,19 @@ class TestPipelineFlags:
     def test_start_takes_pipelines_too(self):
         args = _args(
             "start",
-            "--pipeline", "assistant", "--pipeline.type", "assistant", "--pipeline.assistant-config.llm", "qwen",
+            "--pipeline", "assistant", "--pipeline.type", "realtime", "--pipeline.realtime-config.llm", "qwen",
         )  # fmt: skip
-        assert args.pipelines == [{"name": "assistant", "type": "assistant", "assistant_config": {"llm": "qwen"}}]
+        assert args.pipelines == [{"name": "assistant", "type": "realtime", "realtime_config": {"llm": "qwen"}}]
 
     def test_a_block_flag_and_its_keys_merge(self):
         args = _args(
             "deploy",
-            "--pipeline", "assistant", "--pipeline.type", "assistant",
-            "--pipeline.assistant-config", "{llm: qwen}",
-            "--pipeline.assistant-config.session-defaults.max-output-tokens", "256",
-            "--pipeline.assistant-config.session-defaults", "{instructions: Be brief., max_output_tokens: 1024}",
+            "--pipeline", "assistant", "--pipeline.type", "realtime",
+            "--pipeline.realtime-config", "{llm: qwen}",
+            "--pipeline.realtime-config.session-defaults.max-output-tokens", "256",
+            "--pipeline.realtime-config.session-defaults", "{instructions: Be brief., max_output_tokens: 1024}",
         )  # fmt: skip
-        assert args.pipelines[0]["assistant_config"] == {
+        assert args.pipelines[0]["realtime_config"] == {
             "llm": "qwen",
             "session_defaults": {"instructions": "Be brief.", "max_output_tokens": 256},
         }
@@ -310,11 +310,11 @@ class TestPipelineFlags:
     def test_wake_words_are_set_by_flags(self):
         args = _args(
             "deploy",
-            "--pipeline", "voice", "--pipeline.type", "assistant", "--pipeline.assistant-config.stt", "whisper",
-            "--pipeline.assistant-config.wake.words", "[okay_nabu, {model: hey_jarvis, cutoff: 0.9}]",
-            "--pipeline.assistant-config.wake.follow-up.mode", "question",
+            "--pipeline", "voice", "--pipeline.type", "realtime", "--pipeline.realtime-config.stt", "whisper",
+            "--pipeline.realtime-config.wake.words", "[okay_nabu, {model: hey_jarvis, cutoff: 0.9}]",
+            "--pipeline.realtime-config.wake.follow-up.mode", "question",
         )  # fmt: skip
-        wake = parse_pipeline(args.pipelines[0]).assistant_config.wake
+        wake = parse_pipeline(args.pipelines[0]).realtime_config.wake
         assert wake is not None
         assert [word.model for word in wake.words] == ["okay_nabu", "hey_jarvis"]
         assert wake.follow_up.mode == "question"
@@ -324,13 +324,11 @@ class TestPipelineFlags:
         assert "--model.num-gpus sets a key of a model, but follows --pipeline NAME" in err
 
     def test_a_pipeline_flag_after_a_model_is_rejected(self, capsys):
-        err = _error(
-            capsys, "--pipeline", "assistant", "--model", "org/qwen", "--pipeline.assistant-config.llm", "qwen"
-        )
-        assert "--pipeline.assistant-config.llm sets a key of a pipeline, but follows --model REF" in err
+        err = _error(capsys, "--pipeline", "assistant", "--model", "org/qwen", "--pipeline.realtime-config.llm", "qwen")
+        assert "--pipeline.realtime-config.llm sets a key of a pipeline, but follows --model REF" in err
 
     def test_a_pipeline_flag_before_any_pipeline_is_rejected(self, capsys):
-        assert "put it after one" in _error(capsys, "--pipeline.assistant-config.llm", "qwen")
+        assert "put it after one" in _error(capsys, "--pipeline.realtime-config.llm", "qwen")
 
     @pytest.mark.parametrize("flag", ["--pipeline.vad", "--pipeline.llm"])
     def test_an_unknown_pipeline_flag_is_rejected(self, capsys, flag):
@@ -339,7 +337,7 @@ class TestPipelineFlags:
 
     def test_pipelines_and_config_are_mutually_exclusive(self, capsys):
         err = _error(
-            capsys, "--config", "models.yaml", "--pipeline", "assistant", "--pipeline.assistant-config.llm", "qwen"
+            capsys, "--config", "models.yaml", "--pipeline", "assistant", "--pipeline.realtime-config.llm", "qwen"
         )
         assert "--pipeline and --config are mutually exclusive" in err
 
@@ -357,17 +355,17 @@ class TestPipelineFlags:
                     out |= paths(block, (*parent, name))
             return out
 
-        assert {arg.path for arg in GENERATED_PIPELINE_ARGS} == paths(AssistantPipelineConfig) - {("name",)}
+        assert {arg.path for arg in GENERATED_PIPELINE_ARGS} == paths(RealtimePipelineConfig) - {("name",)}
 
 
 class TestConfigFile:
     def test_pipelines_are_read_beside_models(self):
         text = (
             "models:\n  - {name: qwen, model: org/qwen, usecase: generate, loader: vllm}\n"
-            "pipelines:\n  - {name: a, type: assistant, assistant_config: {llm: qwen}}\n"
+            "pipelines:\n  - {name: a, type: realtime, realtime_config: {llm: qwen}}\n"
         )
         assert parse_raw_models(text) == [_QWEN]
-        assert parse_raw_pipelines(text) == [{"name": "a", "type": "assistant", "assistant_config": {"llm": "qwen"}}]
+        assert parse_raw_pipelines(text) == [{"name": "a", "type": "realtime", "realtime_config": {"llm": "qwen"}}]
 
     def test_an_unknown_top_level_key_is_rejected(self):
         with pytest.raises(ValueError, match="unknown top-level key 'pipeline'"):
@@ -387,7 +385,7 @@ class TestConfigFile:
         assert resolve_input_pipelines(_args("deploy", "--config", str(config))) is None
 
     def test_validate_takes_both(self):
-        pipeline = {"name": "assistant", "type": "assistant", "assistant_config": {"llm": "qwen"}}
+        pipeline = {"name": "assistant", "type": "realtime", "realtime_config": {"llm": "qwen"}}
         config = validate_models([_QWEN], [pipeline])
         assert [p.name for p in config.pipelines] == ["assistant"]
 
@@ -395,7 +393,7 @@ class TestConfigFile:
 class TestLauncherValidation:
     def test_a_cli_pipeline_alone_validates_and_asks_for_no_models(self):
         args = _args(
-            "deploy", "--pipeline", "assistant", "--pipeline.type", "assistant", "--pipeline.assistant-config.llm", "q"
+            "deploy", "--pipeline", "assistant", "--pipeline.type", "realtime", "--pipeline.realtime-config.llm", "q"
         )
         assert launcher._validate_config(args) is None
 
@@ -403,7 +401,7 @@ class TestLauncherValidation:
         config = tmp_path / "models.yaml"
         config.write_text(
             "models:\n  - {name: qwen, model: org/qwen, usecase: generate, loader: vllm}\n"
-            "pipelines:\n  - {name: assistant, type: assistant, assistant_config: {llm: qwen}}\n"
+            "pipelines:\n  - {name: assistant, type: realtime, realtime_config: {llm: qwen}}\n"
         )
         validated = launcher._validate_config(_args("start", "--config", str(config)))
         assert validated is not None
@@ -413,7 +411,7 @@ class TestLauncherValidation:
         config = tmp_path / "models.yaml"
         config.write_text(
             "models:\n  - {name: qwen, model: org/qwen, usecase: generate, loader: vllm}\n"
-            "pipelines:\n  - {name: qwen, type: assistant, assistant_config: {llm: qwen}}\n"
+            "pipelines:\n  - {name: qwen, type: realtime, realtime_config: {llm: qwen}}\n"
         )
         with pytest.raises(SystemExit) as exc:
             launcher._validate_config(_args("start", "--config", str(config)))
@@ -423,20 +421,18 @@ class TestLauncherValidation:
     def test_an_invalid_cli_pipeline_names_its_flag(self, capsys):
         args = _args(
             "deploy",
-            "--pipeline", "assistant", "--pipeline.type", "assistant", "--pipeline.assistant-config.llm", "q",
-            "--pipeline.assistant-config.min-interruption-ms", "-1",
+            "--pipeline", "assistant", "--pipeline.type", "realtime", "--pipeline.realtime-config.llm", "q",
+            "--pipeline.realtime-config.min-interruption-ms", "-1",
         )  # fmt: skip
         with pytest.raises(SystemExit):
             launcher._validate_config(args)
         err = capsys.readouterr().err
-        assert "--pipeline.assistant-config.min-interruption-ms" in err
+        assert "--pipeline.realtime-config.min-interruption-ms" in err
         assert "pipelines.0." not in err
 
     def test_a_cli_pipeline_without_a_type_names_the_flag(self, capsys):
         with pytest.raises(SystemExit):
-            launcher._validate_config(
-                _args("deploy", "--pipeline", "assistant", "--pipeline.assistant-config.llm", "q")
-            )
+            launcher._validate_config(_args("deploy", "--pipeline", "assistant", "--pipeline.realtime-config.llm", "q"))
         assert "--pipeline.type" in capsys.readouterr().err
 
     def test_models_alone_still_validate(self):
@@ -449,7 +445,7 @@ class TestLauncherValidation:
 
 class TestAppName:
     def test_it_reads_back_as_a_pipeline_and_never_as_a_model(self):
-        name = _assistant(name="voice", stt="whisper").deployment_name("modelship")
+        name = _realtime(name="voice", stt="whisper").deployment_name("modelship")
         assert name.startswith("modelship.voice-p")
         assert parse_pipeline_app_name(name) == ("modelship", "voice")
         assert parse_deployment_name(name) is None
@@ -460,8 +456,8 @@ class TestAppName:
         assert parse_pipeline_app_name("modelship.qwen-3f9a0c12de") is None
 
     def test_the_replica_count_keeps_the_name(self):
-        base = _assistant(name="voice", stt="whisper")
-        assert base.deployment_name("g") == _assistant(name="voice", stt="whisper", num_replicas=3).deployment_name("g")
+        base = _realtime(name="voice", stt="whisper")
+        assert base.deployment_name("g") == _realtime(name="voice", stt="whisper", num_replicas=3).deployment_name("g")
 
     @pytest.mark.parametrize(
         "changed",
@@ -476,18 +472,18 @@ class TestAppName:
         ],
     )
     def test_any_other_setting_renames_the_app(self, changed):
-        base = _assistant(name="voice", stt="whisper")
-        other = _assistant(**{"name": "voice", "stt": "whisper", **changed})
+        base = _realtime(name="voice", stt="whisper")
+        other = _realtime(**{"name": "voice", "stt": "whisper", **changed})
         assert base.deployment_name("g") != other.deployment_name("g")
 
 
 class TestPipelineNodeSelector:
     def test_unset_the_pipeline_goes_to_any_node_that_runs_sherpa_onnx(self):
-        opts = build_pipeline_deployment_options(_assistant(name="voice", llm="qwen"), {})
+        opts = build_pipeline_deployment_options(_realtime(name="voice", llm="qwen"), {})
         assert opts["ray_actor_options"]["label_selector"] == {"modelship/variant": "in(cuda,cpu,vulkan,metal)"}
 
     def test_it_is_added_and_replaces_a_computed_key(self):
-        pipeline = _assistant(
+        pipeline = _realtime(
             name="voice", llm="qwen", node_selector={"modelship/hostname": "head", "modelship/variant": "vulkan"}
         )
         opts = build_pipeline_deployment_options(pipeline, {})
@@ -497,7 +493,7 @@ class TestPipelineNodeSelector:
         }
 
     def test_key_order_leaves_the_name_alone(self):
-        one = _assistant(name="voice", llm="qwen", node_selector={"rack": "r1", "gpu": "fast"})
-        other = _assistant(name="voice", llm="qwen", node_selector={"gpu": "fast", "rack": "r1"})
+        one = _realtime(name="voice", llm="qwen", node_selector={"rack": "r1", "gpu": "fast"})
+        other = _realtime(name="voice", llm="qwen", node_selector={"gpu": "fast", "rack": "r1"})
         assert one.deployment_name("g") == other.deployment_name("g")
         assert list(one.node_selector) == ["gpu", "rack"]

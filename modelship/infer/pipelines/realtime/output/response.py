@@ -12,10 +12,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from modelship.infer.pipelines.assistant.calls import Answer
-from modelship.infer.pipelines.assistant.conversation import Conversation
-from modelship.infer.pipelines.assistant.output.speech import Speech
-from modelship.infer.pipelines.assistant.output.tts_voice import TtsVoice
+from modelship.infer.pipelines.realtime.calls import Answer
+from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.output.speech import Speech
+from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
 from modelship.openai.protocol import ErrorResponse

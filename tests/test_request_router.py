@@ -21,7 +21,7 @@ from modelship.infer.deployment_base import DeploymentBase
 from modelship.infer.infer_config import ModelshipModelConfig
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.infer.pipeline_deployment import PipelineDeployment
-from modelship.utils.config_schema import AssistantPipelineConfig
+from modelship.utils.config_schema import RealtimePipelineConfig
 
 APP = DeploymentID(name="gw.m-0123456789", app_name="gw.m-0123456789")
 
@@ -179,7 +179,7 @@ class TestRoutedCounter:
 
 
 PIPELINE_APP = DeploymentID(name="gw.voice-p0123456789", app_name="gw.voice-p0123456789")
-PIPELINE = AssistantPipelineConfig(name="voice", type="assistant", assistant_config={"stt": "whisper"})
+PIPELINE = RealtimePipelineConfig(name="voice", type="realtime", realtime_config={"stt": "whisper"})
 MODEL = ModelshipModelConfig(name="m", model="some-model", usecase="generate", loader="vllm")
 STT = ModelshipModelConfig(name="parakeet", model="some-model", usecase="transcription", loader="whispercpp")
 

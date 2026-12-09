@@ -3,8 +3,8 @@ and truncating a spoken answer to what the client played of it."""
 
 from collections.abc import Awaitable, Callable
 
-from modelship.infer.pipelines.assistant.conversation import Conversation
-from modelship.infer.pipelines.assistant.output.speech import Spoken
+from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.output.speech import Spoken
 from modelship.openai.protocol.realtime import (
     AssistantMessage,
     InputAudio,

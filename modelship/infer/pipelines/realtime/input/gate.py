@@ -3,11 +3,11 @@
 
 from collections.abc import Callable
 
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
-from modelship.infer.pipelines.assistant.input.turns import ANYWHERE, SHUT, Window
-from modelship.infer.pipelines.assistant.output.playback import Playback
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.turns import ANYWHERE, SHUT, Window
+from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.openai.protocol.realtime import AssistantMessage, OutputText, RealtimeResponse
-from modelship.utils.config_schema import AssistantConfig, Wake
+from modelship.utils.config_schema import RealtimeConfig, Wake
 
 # an answer that ends in one of these asks something (Home Assistant's continue_conversation)
 _ASKS = ("?", ";", "？")
@@ -36,13 +36,13 @@ class TurnGate:
 
     def __init__(
         self,
-        assistant: AssistantConfig,
+        realtime: RealtimeConfig,
         wake: Wake | None,
         buffer: InputAudioBuffer,
         playback: Playback,
         answering: Callable[[], bool],
     ):
-        self._assistant = assistant
+        self._realtime = realtime
         self._wake = wake
         self._buffer = buffer
         self._playback = playback
@@ -52,8 +52,8 @@ class TurnGate:
         self._follow_up = SHUT
 
     def min_speech_ms(self) -> int:
-        if self._assistant.duplex == "full" and self._playback.playing():
-            return self._assistant.min_interruption_ms
+        if self._realtime.duplex == "full" and self._playback.playing():
+            return self._realtime.min_interruption_ms
         return 0
 
     def window(self) -> Window:

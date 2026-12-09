@@ -3,12 +3,12 @@ window; and `VoiceDetector` running Silero and the wake words over the same audi
 
 import numpy as np
 
-from modelship.infer.pipelines.assistant.input.gate import TurnGate, asks
-from modelship.infer.pipelines.assistant.input.input_buffer import InputAudioBuffer
-from modelship.infer.pipelines.assistant.input.turns import ANYWHERE, SHUT, Window
-from modelship.infer.pipelines.assistant.output.playback import Playback
+from modelship.infer.pipelines.realtime.input.gate import TurnGate, asks
+from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
+from modelship.infer.pipelines.realtime.input.turns import ANYWHERE, SHUT, Window
+from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.openai.protocol.realtime import AssistantMessage, OutputAudio, OutputText, RealtimeResponse
-from modelship.utils.config_schema import AssistantConfig
+from modelship.utils.config_schema import RealtimeConfig
 from modelship.utils.vad import CONTEXT
 from modelship.utils.voice import VoiceDetector
 
@@ -33,11 +33,11 @@ def _gate(follow_up: str | None = None, duplex: str = "full", answering: bool = 
     config: dict = {"stt": "w", "llm": "l", "duplex": duplex, "min_interruption_ms": 400}
     if follow_up is not None:
         config["wake"] = {"words": ["hey_jarvis"], "listen_s": 5, "follow_up": {"mode": follow_up, "listen_s": 8}}
-    assistant = AssistantConfig.model_validate(config)
+    realtime = RealtimeConfig.model_validate(config)
     clock, buffer = _Clock(), InputAudioBuffer()
     buffer.append(bytes(16000 * 2), 16000)
     playback = Playback(clock)
-    gate = TurnGate(assistant, assistant.wake, buffer, playback, lambda: answering)
+    gate = TurnGate(realtime, realtime.wake, buffer, playback, lambda: answering)
     return gate, playback, clock
 
 
