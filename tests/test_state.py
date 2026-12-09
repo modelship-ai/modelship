@@ -8,6 +8,7 @@ import pytest
 from ray import exceptions as ray_exceptions
 
 from modelship.state import (
+    LogEntry,
     MemoryStateStore,
     MemoryStoreActor,
     StateStoreUnavailableError,
@@ -116,6 +117,19 @@ class TestBackends:
         await store.append_async("log/a", 2, {"n": 2})
         assert await store.append_async("log/a", 1, {"n": "late"}) is False
         assert await store.read_range_async("log/a") == [{"n": 1}, {"n": 2}]
+
+    @pytest.mark.asyncio
+    async def test_append_many_adds_its_entries_in_order(self, store):
+        added = await store.append_many_async("log/a", [LogEntry(n, {"n": n}) for n in (1, 2, 3)])
+        assert added == 3
+        assert await store.read_range_async("log/a") == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+    @pytest.mark.asyncio
+    async def test_append_many_skips_entries_not_past_the_last(self, store):
+        await store.append_async("log/a", 2, {"n": 2})
+        added = await store.append_many_async("log/a", [LogEntry(1, {"n": "late"}), LogEntry(3, {"n": 3})])
+        assert added == 1
+        assert await store.read_range_async("log/a") == [{"n": 2}, {"n": 3}]
 
     @pytest.mark.asyncio
     async def test_read_range_absent_key_returns_empty(self, store):
@@ -329,6 +343,12 @@ class TestRedisStateStore:
         await store.append_async("log/a", 2, {"type": "y"})
         assert store._sync_client.type("modelship/state/log/a") == "stream"
         assert [entry_id for entry_id, _ in store._sync_client.xrange("modelship/state/log/a")] == ["1-0", "2-0"]
+
+    @pytest.mark.asyncio
+    async def test_append_many_sets_native_expiry(self):
+        store = _fake_redis_store()
+        await store.append_many_async("log/a", [LogEntry(1, {"n": 1}), LogEntry(2, {"n": 2})], ttl_seconds=100)
+        assert 0 < store._sync_client.pttl("modelship/state/log/a") <= 100_000
 
     @pytest.mark.asyncio
     async def test_append_and_expire_set_native_expiry(self):

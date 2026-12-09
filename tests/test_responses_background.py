@@ -825,29 +825,31 @@ class TestBackgroundStream:
 
 class TestStreamBufferOrdering:
     @pytest.mark.asyncio
-    async def test_appends_land_in_event_order_even_if_an_earlier_one_is_slower(self):
-        landed = []
+    async def test_events_queued_during_a_write_go_together_in_the_next_in_order(self):
+        writes = []
 
-        async def fake_append(store, identity, response_id, event):
-            await asyncio.sleep(0.05 if event["sequence_number"] == 0 else 0)
-            landed.append(event["sequence_number"])
+        async def fake_append(store, identity, response_id, events):
+            await asyncio.sleep(0.05 if not writes else 0)
+            writes.append([event["sequence_number"] for event in events])
 
         with (
-            patch("modelship.openai.utils.responses.responses_state.append_stream_event", fake_append),
+            patch("modelship.openai.utils.responses.responses_state.append_stream_events", fake_append),
             patch("modelship.openai.utils.responses.responses_state.discard_stream_buffer", AsyncMock()),
         ):
             buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
             buf.append({"sequence_number": 0})
-            buf.append({"sequence_number": 1})
+            await asyncio.sleep(0)
+            for n in (1, 2, 3):
+                buf.append({"sequence_number": n})
             await buf.flush_and_discard()
 
-        assert landed == [0, 1]
+        assert writes == [[0], [1, 2, 3]]
 
     @pytest.mark.asyncio
     async def test_flush_and_discard_waits_for_the_pending_append_first(self):
         order = []
 
-        async def fake_append(store, identity, response_id, event):
+        async def fake_append(store, identity, response_id, events):
             await asyncio.sleep(0.05)
             order.append("append")
 
@@ -855,7 +857,7 @@ class TestStreamBufferOrdering:
             order.append("discard")
 
         with (
-            patch("modelship.openai.utils.responses.responses_state.append_stream_event", fake_append),
+            patch("modelship.openai.utils.responses.responses_state.append_stream_events", fake_append),
             patch("modelship.openai.utils.responses.responses_state.discard_stream_buffer", fake_discard),
         ):
             buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
@@ -863,3 +865,25 @@ class TestStreamBufferOrdering:
             await buf.flush_and_discard()
 
         assert order == ["append", "discard"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_write_does_not_stop_the_next(self):
+        writes = []
+
+        async def fake_append(store, identity, response_id, events):
+            writes.append([event["sequence_number"] for event in events])
+            if len(writes) == 1:
+                await asyncio.sleep(0)
+                raise StateStoreUnavailableError("down")
+
+        with (
+            patch("modelship.openai.utils.responses.responses_state.append_stream_events", fake_append),
+            patch("modelship.openai.utils.responses.responses_state.discard_stream_buffer", AsyncMock()),
+        ):
+            buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
+            buf.append({"sequence_number": 0})
+            await asyncio.sleep(0)
+            buf.append({"sequence_number": 1})
+            await buf.flush_and_discard()
+
+        assert writes == [[0], [1]]

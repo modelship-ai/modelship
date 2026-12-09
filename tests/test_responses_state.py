@@ -347,19 +347,22 @@ class TestUnavailableVsAbsent:
 class TestStreamBuffer:
     @pytest.mark.asyncio
     async def test_append_then_read_roundtrips(self, store):
-        await responses_state.append_stream_event(
-            store, "u1", "resp_1", {"type": "response.created", "sequence_number": 0}
-        )
-        await responses_state.append_stream_event(
-            store, "u1", "resp_1", {"type": "response.output_text.delta", "sequence_number": 1}
+        await responses_state.append_stream_events(
+            store,
+            "u1",
+            "resp_1",
+            [
+                {"type": "response.created", "sequence_number": 0},
+                {"type": "response.output_text.delta", "sequence_number": 1},
+            ],
         )
         events = await responses_state.read_stream_events_after(store, "u1", "resp_1", -1)
         assert [e["sequence_number"] for e in events] == [0, 1]
 
     @pytest.mark.asyncio
     async def test_read_after_sequence_excludes_seen(self, store):
-        await responses_state.append_stream_event(store, "u1", "resp_1", {"sequence_number": 0})
-        await responses_state.append_stream_event(store, "u1", "resp_1", {"sequence_number": 1})
+        await responses_state.append_stream_events(store, "u1", "resp_1", [{"sequence_number": 0}])
+        await responses_state.append_stream_events(store, "u1", "resp_1", [{"sequence_number": 1}])
         events = await responses_state.read_stream_events_after(store, "u1", "resp_1", 0)
         assert [e["sequence_number"] for e in events] == [1]
 
@@ -369,7 +372,7 @@ class TestStreamBuffer:
 
     @pytest.mark.asyncio
     async def test_discard_removes_buffer(self, store):
-        await responses_state.append_stream_event(store, "u1", "resp_1", {"sequence_number": 0})
+        await responses_state.append_stream_events(store, "u1", "resp_1", [{"sequence_number": 0}])
         await responses_state.discard_stream_buffer(store, "u1", "resp_1")
         assert await responses_state.read_stream_events_after(store, "u1", "resp_1", -1) == []
         # idempotent — discarding an absent buffer is not an error
@@ -377,7 +380,7 @@ class TestStreamBuffer:
 
     @pytest.mark.asyncio
     async def test_scoped_by_identity(self, store):
-        await responses_state.append_stream_event(store, "u1", "resp_1", {"sequence_number": 0})
+        await responses_state.append_stream_events(store, "u1", "resp_1", [{"sequence_number": 0}])
         assert await responses_state.read_stream_events_after(store, "u2", "resp_1", -1) == []
 
 

@@ -395,39 +395,44 @@ _HEARTBEAT_INTERVAL_S = 5.0
 # for new entries.
 _TAIL_POLL_INTERVAL_S = 0.25
 
-# Held so a fire-and-forget buffer-append task isn't GC'd mid-write.
-_pending_buffer_appends: set[asyncio.Task] = set()
+# Held so a fire-and-forget buffer write isn't GC'd mid-write.
+_pending_buffer_writes: set[asyncio.Task] = set()
 
 
 class _StreamBuffer:
-    """Appends events to the replay log one at a time, in event order, without
-    blocking the caller on each individual write. `flush_and_discard` waits for
-    every scheduled append before dropping the buffer, so a straggler can't land
-    after it's gone."""
+    """Writes events to the replay log in event order without blocking the caller: one write at a time, each taking
+    every event queued while the one before it ran, so a slow store gets fewer, larger writes instead of falling
+    behind. `flush_and_discard` waits for every queued event to be written before dropping the buffer, so a straggler
+    can't land after it's gone."""
 
     def __init__(self, store: StateStore, identity: str, response_id: str) -> None:
         self._store = store
         self._identity = identity
         self._response_id = response_id
-        self._pending: asyncio.Task | None = None
+        self._queued: list[dict] = []
+        self._writer: asyncio.Task | None = None
 
     def append(self, event: dict) -> None:
-        self._pending = asyncio.ensure_future(self._chained_append(self._pending, event))
-        _pending_buffer_appends.add(self._pending)
-        self._pending.add_done_callback(_pending_buffer_appends.discard)
+        self._queued.append(event)
+        if self._writer is None or self._writer.done():
+            self._writer = asyncio.ensure_future(self._write())
+            _pending_buffer_writes.add(self._writer)
+            self._writer.add_done_callback(_pending_buffer_writes.discard)
 
-    async def _chained_append(self, prev: asyncio.Task | None, event: dict) -> None:
-        if prev is not None:
-            await prev
-        try:
-            await responses_state.append_stream_event(self._store, self._identity, self._response_id, event)
-        except Exception:
-            logger.warning("Failed to buffer event for response %s", self._response_id, exc_info=True)
+    async def _write(self) -> None:
+        while self._queued:
+            events, self._queued = self._queued, []
+            try:
+                await responses_state.append_stream_events(self._store, self._identity, self._response_id, events)
+            except Exception:
+                logger.warning(
+                    "Failed to buffer %d events for response %s", len(events), self._response_id, exc_info=True
+                )
 
     async def flush_and_discard(self) -> None:
-        if self._pending is not None:
-            await self._pending
-            self._pending = None
+        if self._writer is not None:
+            await self._writer
+            self._writer = None
         with contextlib.suppress(StateStoreUnavailableError):
             await responses_state.discard_stream_buffer(self._store, self._identity, self._response_id)
 
