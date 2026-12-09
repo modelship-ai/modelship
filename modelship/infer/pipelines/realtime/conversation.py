@@ -2,8 +2,16 @@
 
 from typing import Any
 
-from modelship.openai.protocol.realtime import AssistantMessage, Item, McpCall, McpListTools, UserMessage
-from modelship.openai.protocol.responses.adapter import mcp_function_name
+from modelship.openai.protocol.realtime import (
+    AssistantMessage,
+    Item,
+    McpApprovalRequest,
+    McpApprovalResponse,
+    McpCall,
+    McpListTools,
+    UserMessage,
+)
+from modelship.openai.protocol.responses.adapter import DENIED_CALL_RESULT, mcp_function_name
 from modelship.utils import random_uuid
 
 # each audio part as the text part of its transcript
@@ -26,9 +34,12 @@ def _input_part(part: dict[str, Any]) -> dict[str, Any] | None:
 
 def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
     """An `mcp_call` as the function call the model made and the output it got: the tool's result, the error's own
-    message when the call failed, or `CALL_PENDING` while it runs. The item id is the call's id."""
+    message when the call failed, `DENIED_CALL_RESULT` with the client's reason when the client rejected it, or
+    `CALL_PENDING` while it waits or runs. The item id is the call's id."""
     name = mcp_function_name(call.server_label, call.name)
-    if call.output is not None:
+    if call.rejection is not None:
+        output = f"{DENIED_CALL_RESULT} {call.rejection}" if call.rejection else DENIED_CALL_RESULT
+    elif call.output is not None:
         output = call.output
     elif call.error is not None:
         output = str(call.error.get("message", ""))
@@ -43,10 +54,11 @@ def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
 def as_input(items: list[Item]) -> list[dict[str, Any]]:
     """*items* as Responses input items: without the Realtime-only `id`, `object` and `status`. Audio, the client's
     or the answer's, becomes its transcript; a message left with no text (a turn that failed or is still being
-    transcribed) is left out, as is an `mcp_list_tools` item, which the model sees as the functions it can call."""
+    transcribed) is left out, as are an `mcp_list_tools` item, which the model sees as the functions it can call, and
+    the approval items, which the call they belong to tells of."""
     found: list[dict[str, Any]] = []
     for item in items:
-        if isinstance(item, McpListTools):
+        if isinstance(item, McpListTools | McpApprovalRequest | McpApprovalResponse):
             continue
         if isinstance(item, McpCall):
             found.extend(_mcp_call_as_input(item))

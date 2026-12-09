@@ -31,6 +31,10 @@ def item_id() -> str:
     return f"item_{random_uuid()[:20]}"
 
 
+def approval_request_id() -> str:
+    return f"mcpr_{random_uuid()[:20]}"
+
+
 # Conversation items. A message has the shape of a Responses input item, so the LLM call takes it as it is.
 
 
@@ -144,10 +148,46 @@ class McpCall(BaseModel):
     error: dict[str, Any] | None = None
     # where the call is, which the client never sees
     status: ItemStatus = Field(default="in_progress", exclude=True)
+    # the client's reason for rejecting the call ("" for none); None unless it was rejected
+    rejection: str | None = Field(default=None, exclude=True)
 
 
-Item = UserMessage | SystemMessage | AssistantMessage | FunctionCall | FunctionCallOutput | McpListTools | McpCall
-ConversationItem = Annotated[Message | FunctionCall | FunctionCallOutput, Field(discriminator="type")]
+class McpApprovalRequest(BaseModel):
+    """The session asking the client whether the model's call of an MCP tool may run. Only the session makes one; the
+    client answers with an `McpApprovalResponse`."""
+
+    id: str = Field(default_factory=approval_request_id)
+    type: Literal["mcp_approval_request"] = "mcp_approval_request"
+    server_label: str
+    name: str
+    arguments: str
+
+
+class McpApprovalResponse(BaseModel):
+    """The client's answer to an `McpApprovalRequest`: *approve* lets the call run; otherwise the model is told it was
+    rejected, with *reason* when given."""
+
+    id: str = Field(default_factory=item_id)
+    type: Literal["mcp_approval_response"]
+    approval_request_id: str
+    approve: bool
+    reason: str | None = None
+
+
+Item = (
+    UserMessage
+    | SystemMessage
+    | AssistantMessage
+    | FunctionCall
+    | FunctionCallOutput
+    | McpListTools
+    | McpCall
+    | McpApprovalRequest
+    | McpApprovalResponse
+)
+ConversationItem = Annotated[
+    Message | FunctionCall | FunctionCallOutput | McpApprovalResponse, Field(discriminator="type")
+]
 
 
 class ItemReference(BaseModel):

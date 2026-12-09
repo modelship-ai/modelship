@@ -35,13 +35,22 @@ def check_tools(tools: list[Tool], configured: Collection[str]) -> RealtimeError
             )
         if tool.server_url is not None and (reason := https_problem(tool.server_url)) is not None:
             return RealtimeError(message=reason, code="invalid_value", param=f"{where}.server_url")
-        # an entry by its label alone may leave `require_approval` unsaid: the listing it names keeps its own
-        unsaid = tool.server_url is None and tool.require_approval is None
-        if tool.require_approval != "never" and not unsaid:
+        if (error := _approval_filters(tool, where)) is not None:
+            return error
+    return None
+
+
+def _approval_filters(tool: McpTool, where: str) -> RealtimeError | None:
+    """The error for a `require_approval` filter that names no `tool_names`, which OpenAI's Realtime API requires."""
+    setting = tool.require_approval
+    if setting is None or isinstance(setting, str):
+        return None
+    for key in ("always", "never"):
+        given = getattr(setting, key)
+        if given is not None and given.tool_names is None:
+            param = f"{where}.require_approval.{key}.tool_names"
             return RealtimeError(
-                message="require_approval other than 'never' is not supported yet.",
-                code="invalid_value",
-                param=f"{where}.require_approval",
+                message=f"Missing required parameter: {param!r}.", code="missing_required_parameter", param=param
             )
     return None
 

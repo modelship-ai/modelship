@@ -1,16 +1,19 @@
 """The calls the model made to MCP tools: each runs after the response that holds it is done, one at a time in the
-order the model wrote them, and ends as `completed` or `failed` with the Realtime API's events."""
+order the model wrote them, and ends as `completed` or `failed` with the Realtime API's events. A call whose tool needs
+the client's approval asks for it first and runs only once it is approved; a rejected call ends with no more events."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.mcp.approvals import Decision, McpApprovals
 from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
 from modelship.openai.mcp.client import CallOutcome, Handshake, McpFailure
 from modelship.openai.mcp.servers import ServerRef
-from modelship.openai.protocol.realtime import McpCall, server_event
+from modelship.openai.protocol.realtime import McpApprovalRequest, McpCall, server_event
 
 logger = get_logger("realtime")
 
@@ -20,7 +23,8 @@ Send = Callable[[dict], Awaitable[None]]
 @dataclass(frozen=True)
 class PendingCall:
     """One `mcp_call` item of a finished response, with where it runs: the server *ref* and the *handshake* its listing
-    returned, taken when the response ended. A call with a *failure* is never sent to the server."""
+    returned, taken when the response ended. A call with a *failure* is never sent to the server; one with a *request*
+    runs only once the client approves it."""
 
     item: McpCall
     response_id: str
@@ -28,6 +32,7 @@ class PendingCall:
     ref: ServerRef | None
     handshake: Handshake | None
     failure: McpFailure | None = None
+    request: McpApprovalRequest | None = None
 
 
 def error_of(failure: McpFailure) -> dict[str, str | int]:
@@ -40,24 +45,55 @@ def error_of(failure: McpFailure) -> dict[str, str | int]:
 
 class McpCallRunner:
     """Runs the calls of finished responses on *mcp*, in tasks held by *tasks*, which the session cancels when its
-    client leaves: a call not started then never starts, and one running is dropped, its result unsent."""
+    client leaves: a call not started then never starts, and one running is dropped, its result unsent. The calls that
+    need approval wait on *approvals*."""
 
-    def __init__(self, mcp: McpCalls, conversation: Conversation, send: Send, tasks: BackgroundTasks):
+    def __init__(
+        self, mcp: McpCalls, approvals: McpApprovals, conversation: Conversation, send: Send, tasks: BackgroundTasks
+    ):
         self._mcp = mcp
+        self._approvals = approvals
         self._conversation = conversation
         self._send = send
         self._tasks = tasks
+        # the approval request each call waits for, by the call's item id
+        self._requests: dict[str, str] = {}
 
     def spawn(self, calls: list[PendingCall]) -> None:
         """Runs *calls* in order, as a response's calls are, beside the session's event loop."""
         if calls:
             self._tasks.spawn(self._run(calls))
 
-    async def _run(self, calls: list[PendingCall]) -> None:
-        for call in calls:
-            await self._one(call)
+    def forget(self, item_id: str) -> None:
+        """The client deleted the item *item_id*: a call of that id still waiting for approval never runs."""
+        request_id = self._requests.pop(item_id, None)
+        if request_id is not None:
+            self._approvals.drop(request_id)
 
-    async def _one(self, call: PendingCall) -> None:
+    async def _run(self, calls: list[PendingCall]) -> None:
+        # every request goes out at once, so the client can answer them all; the calls still run in order
+        waiting = {call.item.id: await self._ask(call.request, call.item.id) for call in calls if call.request}
+        for call in calls:
+            await self._one(call, waiting.get(call.item.id))
+
+    async def _ask(self, request: McpApprovalRequest | None, call_id: str) -> asyncio.Future[Decision | None]:
+        assert request is not None
+        waiting = self._approvals.ask(request.id)
+        self._requests[call_id] = request.id
+        before = self._conversation.insert(request)
+        await self._send(server_event("conversation.item.added", previous_item_id=before, item=request))
+        await self._send(server_event("conversation.item.done", previous_item_id=before, item=request))
+        return waiting
+
+    async def _one(self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None) -> None:
+        if waiting is not None:
+            decision = await waiting
+            self._requests.pop(call.item.id, None)
+            if decision is None:
+                return
+            if not decision.approved:
+                call.item.rejection = decision.reason or ""
+                return
         where = {"response_id": call.response_id, "item_id": call.item.id, "output_index": call.output_index}
         await self._send(server_event("response.mcp_call.in_progress", **where))
         outcome = await self._outcome(call)

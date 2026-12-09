@@ -131,11 +131,15 @@ class TestEntriesTheSessionRefuses:
         ("entries", "code", "param"),
         [
             ([HOME, HOME], "invalid_value", "session.tools"),
-            ([{**HOME, "require_approval": "always"}], "invalid_value", "session.tools[0].require_approval"),
             (
-                [{k: v for k, v in HOME.items() if k != "require_approval"}],
-                "invalid_value",
-                "session.tools[0].require_approval",
+                [{**HOME, "require_approval": {"never": {"read_only": True}}}],
+                "missing_required_parameter",
+                "session.tools[0].require_approval.never.tool_names",
+            ),
+            (
+                [{**HOME, "require_approval": {"sometimes": {"tool_names": ["x"]}}}],
+                "unknown_parameter",
+                "session.tools[0].require_approval.sometimes",
             ),
             ([{**HOME, "headers": {"authorization": "x"}, "authorization": "y"}], None, "headers"),
             ([{**HOME, "connector_id": "c"}], "mutually_exclusive_parameters", "session.tools[0]"),

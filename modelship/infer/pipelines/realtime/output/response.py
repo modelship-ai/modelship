@@ -25,7 +25,6 @@ from modelship.openai.protocol.realtime import (
     AssistantMessage,
     FunctionCall,
     McpCall,
-    McpListTools,
     OutputAudio,
     OutputText,
     RealtimeError,
@@ -465,7 +464,7 @@ class ActiveResponse:
             )
         )
         stored = self._conversation.get(item.id) if self._conversation is not None else None
-        if self._conversation is not None and stored is not None and not isinstance(stored, McpListTools):
+        if self._conversation is not None and isinstance(stored, AssistantMessage | FunctionCall):
             # a truncated message is stored as a cut copy
             stored.status = item.status
             before = self._conversation.before(item.id)
@@ -479,7 +478,15 @@ class ActiveResponse:
                 if item.status == "in_progress":
                     item.status = "incomplete"
                 if self._mcp is not None:
-                    calls.append(self._mcp.pending(item, self.response.id, index, response_failed=status == "failed"))
+                    calls.append(
+                        self._mcp.pending(
+                            item,
+                            self.response.id,
+                            index,
+                            response_failed=status == "failed",
+                            in_conversation=self.in_conversation,
+                        )
+                    )
             elif item.status == "in_progress":
                 item.status = "incomplete"
                 await self._item_done(item)

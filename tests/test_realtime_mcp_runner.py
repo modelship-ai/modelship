@@ -6,6 +6,7 @@ import asyncio
 import pytest
 
 from modelship.infer.pipelines.realtime.conversation import CALL_PENDING, Conversation, as_input
+from modelship.infer.pipelines.realtime.mcp.approvals import McpApprovals
 from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner, PendingCall
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.openai.mcp.client import CallOutcome, McpFailure
@@ -53,7 +54,7 @@ class _Rig:
         self.sent: list[dict] = []
         self.tasks = BackgroundTasks()
         self.conversation = Conversation()
-        self.runner = McpCallRunner(mcp, self.conversation, self._send, self.tasks)
+        self.runner = McpCallRunner(mcp, McpApprovals(), self.conversation, self._send, self.tasks)
 
     async def _send(self, event: dict) -> None:
         self.sent.append(event)
