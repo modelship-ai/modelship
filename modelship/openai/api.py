@@ -1158,13 +1158,11 @@ class ModelshipAPI:
                 tracker.finish("error", "validation_error")
                 return _error_response(create_error_response(str(e), err_type="invalid_request_error"))
 
-            async def _summarize(chat_request: ChatCompletionRequest):
-                response_gen = handle.generate.options(
-                    stream=True, session_id=affinity.chat_key(chat_request, identity)
-                ).remote(chat_request, headers, None, req_id, identity)
-                first, error_type = await self._await_first(response_gen, model)
-                if not isinstance(first, ErrorResponse):
-                    return first, error_type
+            response_gen = handle.generate.options(
+                stream=True, session_id=affinity.chat_key(chat_request, identity)
+            ).remote(chat_request, headers, None, req_id, identity)
+            first, error_type = await self._await_first(response_gen, model)
+            if isinstance(first, ErrorResponse):
                 logger.info(
                     "Inference error endpoint=%s model=%s type=%s code=%s param=%s message=%.200s",
                     tracker.operation,
@@ -1174,11 +1172,7 @@ class ModelshipAPI:
                     first.error.param,
                     first.error.message,
                 )
-                return _error_response(first), "inference_error"
-
-            first, error_type = await _summarize(chat_request)
-            if isinstance(first, JSONResponse) and first.status_code == HTTPStatus.BAD_REQUEST:
-                first, error_type = await _summarize(chat_request.model_copy(update={"reasoning_effort": None}))
+                first, error_type = _error_response(first), "inference_error"
             if isinstance(first, JSONResponse):
                 tracker.finish("error", error_type)
                 return first

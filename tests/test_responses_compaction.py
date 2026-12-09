@@ -207,9 +207,9 @@ class TestBuildSummarizationRequest:
         chat = build_summarization_request("m", [{"role": "user", "content": "hi"}], None)
         assert len(chat.messages) == 2
 
-    def test_asks_for_no_reasoning(self):
+    def test_leaves_the_reasoning_effort_to_the_model(self):
         chat = build_summarization_request("m", [{"role": "user", "content": "hi"}])
-        assert chat.reasoning_effort == "none"
+        assert chat.reasoning_effort is None
 
     def test_bad_item_shape_raises(self):
         from modelship.openai.protocol.responses import UnsupportedResponsesFeatureError
@@ -344,7 +344,7 @@ class TestCompactResponseRoute:
     @pytest.mark.asyncio
     async def test_summarization_raytaskerror_maps_to_400_not_500(self, api):
         cause = ValueError("context overflow during summarization")
-        _wire(api, _raising_gen(cause), _raising_gen(cause))
+        _wire(api, _raising_gen(cause))
 
         request = CompactRequest(model="m", input="hi")
         result = await api.compact_response(request, _raw_request())
@@ -355,26 +355,20 @@ class TestCompactResponseRoute:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "rejection", [lambda: _raising_gen(ValueError("rejected")), lambda: _error_gen(400)], ids=["raised", "returned"]
+        ("rejection", "status"),
+        [
+            (lambda: _raising_gen(ValueError("rejected")), 400),
+            (lambda: _error_gen(400), 400),
+            (lambda: _error_gen(500), 500),
+        ],
+        ids=["raised", "returned", "server"],
     )
-    async def test_a_400_is_retried_without_the_effort(self, api, rejection, request_outcomes):
-        handle = _wire(api, rejection(), _chat_response_gen(text="the gist"))
+    async def test_an_error_is_returned_without_a_retry(self, api, rejection, status):
+        handle = _wire(api, rejection(), _chat_response_gen())
 
         result = await api.compact_response(CompactRequest(model="m", input="hi"), _raw_request())
 
-        calls = handle.generate.options.return_value.remote.call_args_list
-        assert [call.args[0].reasoning_effort for call in calls] == ["none", None]
-        item = json.loads(bytes(result.body))["output"][0]
-        assert compaction_crypto.decrypt_items(item["encrypted_content"])[0]["content"] == "the gist"
-        assert request_outcomes() == [("m", "compact_response", "ok", None)]
-
-    @pytest.mark.asyncio
-    async def test_a_500_is_not_retried(self, api):
-        handle = _wire(api, _error_gen(500), _chat_response_gen())
-
-        result = await api.compact_response(CompactRequest(model="m", input="hi"), _raw_request())
-
-        assert result.status_code == 500
+        assert result.status_code == status
         assert handle.generate.options.return_value.remote.call_count == 1
 
     @pytest.mark.asyncio

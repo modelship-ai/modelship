@@ -432,6 +432,29 @@ def _build_choices(final_res: SimpleNamespace, vllm_req: VllmChatCompletionReque
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("cached", "expected"), [(24, 24), (None, None), (0, None)])
+async def test_the_stream_usage_chunk_counts_the_cached_prompt_tokens(monkeypatch, cached, expected):
+    last = _res("", [], "stop")
+    last.num_cached_tokens = cached
+
+    tokenizer = _word_tokenizer()
+    parser_cls = VllmParserManager.get_parser(
+        tool_parser_name="hermes", reasoning_parser_name=None, enable_auto_tools=True
+    )
+
+    chunks = await _drive_stream(
+        monkeypatch,
+        parser_cls,
+        results=[_res("ok ", tokenizer.encode("ok"), None), last],
+        vllm_req=_vllm_req(stream=True, stream_options={"include_usage": True}),
+        tokenizer=tokenizer,
+    )
+
+    details = chunks[-1].usage.prompt_tokens_details
+    assert (details.cached_tokens if details is not None else None) == expected
+
+
 class TestReasoningTokens:
     @pytest.mark.parametrize(
         ("tool_parser", "reasoning_parser", "expected"),
