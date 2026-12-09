@@ -109,3 +109,18 @@ async def test_an_approved_call_deleted_while_an_earlier_one_runs_never_runs():
     await rig.tasks.wait(1)
     assert [name for _r, name, _a, _h in app.called] == ["turn_on"]
     assert first.output == "ok" and second.output is None
+
+
+@pytest.mark.asyncio
+async def test_a_call_deleted_before_its_request_went_out_asks_nothing_and_blocks_no_later_call():
+    rig = _Rig(FakeMcpApp())
+    first, second = _call("mcp_1"), _call("mcp_2")
+    request = McpApprovalRequest(server_label="home", name="turn_on", arguments="{}")
+    rig.runner.spawn(
+        [PendingCall(first, "resp_1", 0, ConfiguredServerRef("home"), None, None, request), _pending(second, 1)]
+    )
+    rig.runner.forget("mcp_1")
+    await rig.tasks.wait(1)
+    assert [name for _r, name, _a, _h in rig.mcp.called] == ["turn_on"]
+    assert second.output == "turn_on ran"
+    assert all(e["type"] != "conversation.item.added" for e in rig.sent)

@@ -77,7 +77,12 @@ class McpCallRunner:
 
     async def _run(self, calls: list[PendingCall]) -> None:
         # every request goes out at once, so the client can answer them all; the calls still run in order
-        waiting = {call.item.id: await self._ask(call.request, call.item.id) for call in calls if call.request}
+        # a call the client already deleted asks nothing; one deleted while its request goes out is dropped by `forget`
+        waiting = {
+            call.item.id: await self._ask(call.request, call.item.id)
+            for call in calls
+            if call.request and call.item.id in self._queued
+        }
         for call in calls:
             await self._one(call, waiting.get(call.item.id))
 

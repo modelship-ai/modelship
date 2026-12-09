@@ -296,7 +296,7 @@ class TestMcpTools:
 
     def test_the_model_calls_the_tool_and_the_next_answer_reads_its_output(self):
         with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
-            _listed(ws)
+            _servers_listed(ws)
             _say(ws, "Roll 2 dice with the roll tool.")
             choice = {"type": "mcp", "server_label": "dice", "name": "roll"}
             _send(ws, {"type": "response.create", "response": {"tool_choice": choice}})
@@ -314,7 +314,7 @@ class TestMcpTools:
 
     def test_a_call_that_needs_approval_runs_once_the_client_approves_it(self):
         with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
-            _listed(ws)
+            _servers_listed(ws)
             _say(ws, "Roll 2 dice with the roll tool.")
             choice = {"type": "mcp", "server_label": "ask", "name": "roll"}
             _send(ws, {"type": "response.create", "response": {"tool_choice": choice}})
@@ -334,7 +334,7 @@ class TestMcpTools:
 
     def test_a_rejected_call_is_told_to_the_model_and_never_runs(self):
         with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
-            _listed(ws)
+            _servers_listed(ws)
             _say(ws, "Roll 2 dice with the roll tool.")
             choice = {"type": "mcp", "server_label": "ask", "name": "roll"}
             _send(ws, {"type": "response.create", "response": {"tool_choice": choice}})
@@ -355,7 +355,7 @@ class TestMcpTools:
         assert _text(answered)
 
 
-def _listed(ws) -> None:
+def _servers_listed(ws) -> None:
     """Reads the listings of the configured servers a session lists as it opens."""
     done = 0
     while done < 2:
