@@ -499,8 +499,9 @@ class TestEchoedTools:
         }
         echoed = self._tools_on(_req(tools=[tool]))
         assert len(echoed) == 1
-        assert echoed[0]["headers"] is None
-        assert "authorization" not in echoed[0]
+        assert echoed[0]["headers"] == {"X-Api-Key": "<redacted>"}
+        assert echoed[0]["authorization"] == "<redacted>"
+        assert "secret" not in str(echoed) and "topsecret" not in str(echoed)
         assert echoed[0]["server_url"] == "https://example.com/mcp"
 
 

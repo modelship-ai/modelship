@@ -695,7 +695,7 @@ class TestConversation:
             ),
             ({"type": "message", "role": "tool", "content": []}, "invalid_value", "item"),
             ({"type": "image"}, "invalid_value", "item"),
-            ("hi", "invalid_value", "item"),
+            ("hi", "invalid_type", "item"),
         ],
     )
     def test_an_item_it_cannot_hold_is_refused(self, item, code, param):
@@ -1563,15 +1563,20 @@ class TestAudioOutput:
         assert not _audio(events)
 
     @pytest.mark.parametrize(
-        "output",
-        [{"speed": 2.0}, {"speed": 0.1}, {"voice": 5}, {"format": {"type": "audio/pcm", "rate": 96000}}],
+        ("output", "code"),
+        [
+            ({"speed": 2.0}, "invalid_value"),
+            ({"speed": 0.1}, "invalid_value"),
+            ({"voice": 5}, "invalid_type"),
+            ({"format": {"type": "audio/pcm", "rate": 96000}}, "invalid_value"),
+        ],
     )
-    def test_an_output_setting_out_of_range_is_refused(self, output):
+    def test_an_output_setting_out_of_range_is_refused(self, output, code):
         with self._session(_Llm(), _Tts()) as ws:
             _open(ws)
             ws.send_json({"type": "session.update", "session": {"audio": {"output": output}}})
             error = ws.receive_json()["error"]
-        assert error["code"] == "invalid_value"
+        assert error["code"] == code
         assert error["param"].startswith("session.audio.output.")
 
     def test_a_failed_piece_fails_the_response_and_keeps_its_transcript(self):

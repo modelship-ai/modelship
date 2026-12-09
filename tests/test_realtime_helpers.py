@@ -138,4 +138,4 @@ class TestParseEvent:
     def test_an_invalid_field_is_named_by_its_path(self):
         error = parse_event('{"type": "session.update", "session": {"instructions": 3}}', self.ACCEPTED)
         assert isinstance(error, RealtimeError)
-        assert error.code == "invalid_value" and error.param == "session.instructions"
+        assert error.code == "invalid_type" and error.param == "session.instructions"

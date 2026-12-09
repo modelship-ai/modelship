@@ -1,6 +1,6 @@
 """Parsing the Responses ``mcp`` tool type: no I/O here, just turning a request's
 ``tools[]`` dicts into :class:`~modelship.openai.mcp.servers.McpServer` objects,
-and refusing a malformed one with a 400.
+and refusing a malformed one with a 400 worded as OpenAI words it.
 """
 
 from __future__ import annotations
@@ -10,37 +10,77 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from modelship.openai.mcp.policy import ToolPolicy
-from modelship.openai.mcp.servers import ClientTarget, McpServer
+from modelship.openai.mcp.entry import ResponsesMcpEntry
+from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import create_error_response
-from modelship.openai.protocol.base import OpenAIBaseModel
+from modelship.openai.utils.openai_errors import Problem, given, param_path, problem_of
 from modelship.openai.utils.responses import ResponsesApiError
 
-
-class _RequestTool(OpenAIBaseModel):
-    """An ``mcp`` tool's fields as a request sends them, typed."""
-
-    server_label: str
-    server_url: str
-    headers: dict[str, str] | None = None
-    authorization: str | None = None
-    allowed_tools: Any | None = None
-    require_approval: Any | None = None
+# the union members pydantic names in an error's location, which aren't part of the param path
+_POLICY_TAGS = frozenset({"names", "object", "mode"})
 
 
-def _mcp_error(message: str) -> ResponsesApiError:
+def _refuse(message: str, *, param: str, code: str | None = None) -> ResponsesApiError:
     return ResponsesApiError(
         create_error_response(
-            message, err_type="invalid_request_error", status_code=HTTPStatus.BAD_REQUEST, param="tools"
+            message, err_type="invalid_request_error", status_code=HTTPStatus.BAD_REQUEST, param=param, code=code
         )
     )
 
 
-def _headers(tool: _RequestTool) -> dict[str, str]:
-    headers = dict(tool.headers or {})
-    if tool.authorization and not any(k.lower() == "authorization" for k in headers):
-        headers["Authorization"] = f"Bearer {tool.authorization}"
-    return headers
+def _refuse_problem(problem: Problem) -> ResponsesApiError:
+    return _refuse(problem.message, param=problem.param, code=problem.code)
+
+
+def _invalid_entry(error: ValidationError, index: int) -> ResponsesApiError:
+    """The 400 for the first problem pydantic found in the entry at *index*. A header whose value isn't a string is
+    named by ``headers``, as OpenAI names it."""
+    problem = error.errors()[0]
+    loc = problem["loc"]
+    if loc[:1] == ("headers",) and len(loc) > 1:
+        param = f"tools[{index}].headers"
+        message = f"Invalid type for {param!r}: expected string, but got {given(problem['input'])} instead."
+        return _refuse(message, param=param, code="invalid_type")
+    return _refuse_problem(problem_of(problem, param_path(f"tools[{index}]", loc, _POLICY_TAGS)))
+
+
+def _unsupported(index: int, key: str, message: str) -> ResponsesApiError:
+    return _refuse(message, param=f"tools[{index}].{key}", code="unsupported_parameter")
+
+
+def _checked(entry: ResponsesMcpEntry, index: int) -> str:
+    """The URL of the server *entry* names, once the keys that go together or exclude one another are checked."""
+    where = f"tools[{index}]"
+    if entry.server_url is None:
+        if entry.connector_id is not None:
+            raise _unsupported(
+                index,
+                "connector_id",
+                "OpenAI-hosted MCP connectors ('connector_id') are not supported; supply 'server_url'.",
+            )
+        if entry.tunnel_id is not None:
+            raise _unsupported(index, "tunnel_id", "'tunnel_id' is not supported; supply 'server_url'.")
+        raise _refuse(
+            f"Missing mutually exclusive parameters: {where!r}. Ensure you are providing exactly one of: "
+            "'server_url', 'connector_id', or 'tunnel_id'.",
+            param=where,
+            code="missing_mutually_exclusive_parameters",
+        )
+    for key in ("connector_id", "tunnel_id"):
+        if getattr(entry, key) is not None:
+            raise _refuse(
+                f"Mutually exclusive parameters: {where!r}. Ensure you are only providing one of: 'server_url' or "
+                f"{key!r}.",
+                param=where,
+                code="mutually_exclusive_parameters",
+            )
+    if entry.defer_loading:
+        raise _unsupported(index, "defer_loading", "'defer_loading' is not supported.")
+    if entry.allowed_callers is not None:
+        raise _unsupported(index, "allowed_callers", "'allowed_callers' is not supported.")
+    if entry.authorization is not None and any(key.lower() == "authorization" for key in entry.headers or {}):
+        raise _refuse("Cannot specify both 'authorization' parameter and 'Authorization' header.", param="headers")
+    return entry.server_url
 
 
 def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer], list[dict[str, Any]]]:
@@ -50,40 +90,20 @@ def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer]
         return [], []
     servers: list[McpServer] = []
     other: list[dict[str, Any]] = []
-    seen_labels: set[str] = set()
-    for tool in tools:
+    for index, tool in enumerate(tools):
         if tool.get("type") != "mcp":
             other.append(tool)
             continue
-        if tool.get("connector_id"):
-            raise _mcp_error("OpenAI-hosted MCP connectors ('connector_id') are not supported; supply 'server_url'.")
-        server_url = tool.get("server_url")
-        if not server_url:
-            raise _mcp_error("mcp tool requires a non-empty 'server_url'.")
-        server_label = tool.get("server_label")
-        if not server_label:
-            raise _mcp_error("mcp tool requires a non-empty 'server_label'.")
-        if server_label in seen_labels:
-            raise _mcp_error(f"duplicate mcp server_label {server_label!r}.")
-        seen_labels.add(server_label)
         try:
-            parsed = _RequestTool(
-                server_label=server_label,
-                server_url=server_url,
-                headers=tool.get("headers"),
-                authorization=tool.get("authorization"),
-                allowed_tools=tool.get("allowed_tools"),
-                require_approval=tool.get("require_approval"),
-            )
+            entry = ResponsesMcpEntry.model_validate(tool)
         except ValidationError as exc:
-            raise _mcp_error(f"invalid mcp tool {server_label!r}: {exc}") from exc
-        try:
-            policy = ToolPolicy.parse(parsed.allowed_tools, parsed.require_approval)
-        except ValueError as exc:
-            raise _mcp_error(f"{exc} for server {server_label!r}.") from exc
-        servers.append(
-            McpServer(label=server_label, target=ClientTarget(parsed.server_url, _headers(parsed)), policy=policy)
-        )
+            raise _invalid_entry(exc, index) from exc
+        server_url = _checked(entry, index)
+        if any(server.label == entry.server_label for server in servers):
+            raise _refuse(
+                f"Duplicate MCP server_label {entry.server_label!r} found in 'tools' parameter.", param="tools"
+            )
+        servers.append(entry.server(server_url))
     return servers, other
 
 
