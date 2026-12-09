@@ -1,0 +1,146 @@
+"""The listings of a session's MCP servers: each label's tools, listed through the MCP app and kept while the server
+is the same one. A `session.update` lists its entries again, and a listing's events are the Realtime API's
+`mcp_list_tools` item and its `in_progress`, `completed` and `failed` events."""
+
+import asyncio
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass, field
+
+from modelship.infer.pipelines.realtime.conversation import Conversation
+from modelship.infer.pipelines.realtime.mcp.port import McpCalls
+from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
+from modelship.logging import get_logger
+from modelship.openai.mcp.client import Handshake
+from modelship.openai.mcp.policy import ToolPolicy
+from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef, ServerRef
+from modelship.openai.protocol.realtime import ListedTool, McpListTools, McpTool, RealtimeError, Tool, server_event
+from modelship.openai.protocol.responses.schemas import McpListToolsTool
+
+logger = get_logger("realtime")
+
+Send = Callable[[dict], Awaitable[None]]
+
+
+@dataclass
+class Listing:
+    """What a session holds of one MCP server: how to reach it, the policy its tools follow, and its tools as the MCP
+    app listed them. ``fingerprint`` says which server they are of (None for a configured server, which is listed once);
+    ``item_id`` is the `mcp_list_tools` item they came with, None until a listing finishes."""
+
+    ref: ServerRef
+    policy: ToolPolicy
+    fingerprint: str | None
+    tools: list[McpListToolsTool] = field(default_factory=list)
+    handshake: Handshake | None = None
+    item_id: str | None = None
+
+    def offered(self) -> list[McpListToolsTool]:
+        """The tools the model may call: those the policy's `allowed_tools` lets through."""
+        return self.policy.filter(self.tools)
+
+
+class McpListings:
+    """The session's listings, by server label, and the work of listing them. *tasks* holds the listings still
+    running, which the session cancels when its client leaves."""
+
+    def __init__(self, calls: McpCalls, conversation: Conversation, send: Send, tasks: BackgroundTasks):
+        self._calls = calls
+        self._conversation = conversation
+        self._send = send
+        self._tasks = tasks
+        self._listings: dict[str, Listing] = {}
+        # the labels of the configured servers, listed once as the session opens
+        self._configured: set[str] = set()
+        # the entries with a `server_url` the latest `tools` holds, which every `session.update` lists again
+        self._entries: dict[str, McpTool] = {}
+
+    def listing(self, label: str) -> Listing | None:
+        return self._listings.get(label)
+
+    def check(self, tools: list[Tool]) -> RealtimeError | None:
+        """The error for an entry that names only a label whose listing the session doesn't hold finished."""
+        for tool in tools:
+            if isinstance(tool, McpTool) and tool.server_url is None:
+                listing = self._listings.get(tool.server_label)
+                if listing is None or listing.item_id is None:
+                    return RealtimeError(
+                        message="MCP tool not found in cache, the session must have completed fetching the tools "
+                        "from the MCP server before a cached version can be used.",
+                        code="mcp_cached_tool_unavailable",
+                    )
+        return None
+
+    def open(self, names: Collection[str]) -> None:
+        """Lists the configured servers *names*, once, as the session opens."""
+        for name in names:
+            self._configured.add(name)
+            listing = Listing(ConfiguredServerRef(name), ToolPolicy(), None)
+            self._listings[name] = listing
+            self._tasks.spawn(self._list(name, listing))
+
+    def update(self, tools: list[Tool] | None) -> None:
+        """Takes the `tools` of a `session.update`, None when it gave none, and lists every entry with a
+        `server_url` again. A label no longer named loses its listing; one named by its label alone keeps it."""
+        if tools is not None:
+            given = [tool for tool in tools if isinstance(tool, McpTool)]
+            self._entries = {tool.server_label: tool for tool in given if tool.server_url is not None}
+            kept = {tool.server_label for tool in given} | self._configured
+            self._listings = {label: listing for label, listing in self._listings.items() if label in kept}
+        for label, entry in self._entries.items():
+            self._begin(label, entry)
+
+    def forget(self, item_id: str) -> None:
+        """The client deleted the item *item_id*: the tools it listed are no longer the model's."""
+        for listing in self._listings.values():
+            if listing.item_id == item_id:
+                listing.tools, listing.handshake, listing.item_id = [], None, None
+
+    def _begin(self, label: str, entry: McpTool) -> None:
+        """Lists *entry*'s server again. The tools kept from the last listing stay the model's while it runs, but only
+        if the server is the same one; a different server starts with none."""
+        assert entry.server_url is not None
+        server = entry.server(entry.server_url)
+        # the app returns every tool: the session applies `allowed_tools`, so a changed filter applies at once
+        ref = ClientServerRef(label, server.target, ToolPolicy(require_approval=server.policy.require_approval))
+        previous = self._listings.get(label)
+        listing = Listing(ref, server.policy, server.fingerprint)
+        if previous is not None and previous.fingerprint == server.fingerprint:
+            listing.tools, listing.handshake, listing.item_id = previous.tools, previous.handshake, previous.item_id
+        self._listings[label] = listing
+        self._tasks.spawn(self._list(label, listing))
+
+    async def _list(self, label: str, listing: Listing) -> None:
+        item = McpListTools(type="mcp_list_tools", server_label=label)
+        before = self._conversation.insert(item)
+        await self._send(server_event("conversation.item.added", previous_item_id=before, item=item))
+        await self._send(server_event("mcp_list_tools.in_progress", item_id=item.id))
+        try:
+            listed = await self._calls.list_tools(listing.ref)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Listing the MCP server %r failed", label)
+            await self._send(server_event("mcp_list_tools.failed", item_id=item.id))
+            return
+        # a later update replaced this listing while it ran, or the client deleted its item: its events are sent, its tools
+        # aren't kept
+        current = self._listings.get(label) is listing and self._conversation.get(item.id) is not None
+        if listed.outcome.error is not None:
+            logger.info("MCP server %r: listing failed: %s", label, listed.outcome.error)
+            if current:
+                listing.tools, listing.handshake, listing.item_id = [], None, None
+            await self._send(server_event("mcp_list_tools.failed", item_id=item.id))
+            return
+        if current:
+            if listing.fingerprint is None:
+                listing.policy = listed.policy
+            listing.tools, listing.handshake, listing.item_id = listed.outcome.tools, listed.outcome.handshake, item.id
+        offered = listing.policy.filter(listed.outcome.tools)
+        item.tools = [
+            ListedTool(name=t.name, description=t.description, input_schema=t.input_schema, annotations=t.annotations)
+            for t in offered
+        ]
+        await self._send(server_event("mcp_list_tools.completed", item_id=item.id))
+        if self._conversation.get(item.id) is not None:
+            before = self._conversation.before(item.id)
+            await self._send(server_event("conversation.item.done", previous_item_id=before, item=item))

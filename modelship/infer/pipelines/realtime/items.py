@@ -22,6 +22,8 @@ from modelship.openai.protocol.realtime import (
 Send = Callable[[dict], Awaitable[None]]
 # the client stopped playing message item_id
 StoppedPlaying = Callable[[str], None]
+# the client deleted item item_id
+Deleted = Callable[[str], None]
 
 
 def missing_item(item_id: str, param: str) -> RealtimeError:
@@ -44,15 +46,21 @@ def audio_in_item(item: Item, param: str) -> RealtimeError | None:
 
 class ConversationItems:
     """Handles the `conversation.item.*` events on *conversation*, answering through *send*. *spoken* holds what
-    each spoken message said, by item id, and *stopped_playing* hears of each message the client truncates."""
+    each spoken message said, by item id, *stopped_playing* hears of each message the client truncates and *deleted* of each item it deletes."""
 
     def __init__(
-        self, conversation: Conversation, send: Send, spoken: dict[str, Spoken], stopped_playing: StoppedPlaying
+        self,
+        conversation: Conversation,
+        send: Send,
+        spoken: dict[str, Spoken],
+        stopped_playing: StoppedPlaying,
+        deleted: Deleted,
     ):
         self._conversation = conversation
         self._send = send
         self._spoken = spoken
         self._stopped_playing = stopped_playing
+        self._deleted = deleted
 
     async def create(self, event: ItemCreate) -> RealtimeError | None:
         item, previous = event.item, event.previous_item_id
@@ -80,6 +88,7 @@ class ConversationItems:
         if not self._conversation.delete(event.item_id):
             return missing_item(event.item_id, "item_id")
         self._spoken.pop(event.item_id, None)
+        self._deleted(event.item_id)
         await self._send(server_event("conversation.item.deleted", item_id=event.item_id))
         return None
 

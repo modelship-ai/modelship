@@ -11,6 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from modelship.openai.mcp.policy import AllowedTools, RequireApproval, ToolPolicy
 from modelship.openai.mcp.servers import ClientTarget, McpServer
+from modelship.openai.utils.openai_errors import Problem
+
+# the keys that name a server OpenAI hosts or tunnels to, which modelship doesn't reach
+_HOSTED = {
+    "connector_id": "OpenAI-hosted MCP connectors ('connector_id') are not supported; supply 'server_url'.",
+    "tunnel_id": "'tunnel_id' is not supported; supply 'server_url'.",
+}
 
 
 class McpEntry(BaseModel):
@@ -39,6 +46,36 @@ class McpEntry(BaseModel):
             headers["Authorization"] = f"Bearer {self.authorization}"
         policy = ToolPolicy(allowed_tools=self.allowed_tools, require_approval=self.require_approval)
         return McpServer(label=self.server_label, target=ClientTarget(url, headers), policy=policy)
+
+    def problem(self, where: str, *, label_only: bool) -> Problem | None:
+        """The first problem with how the entry's keys go together, as OpenAI words it, or None; *where* is the
+        entry's param path. An entry that names no server is a problem unless *label_only*, which reads it as the
+        label of a server a listing is kept for."""
+        if self.server_url is None:
+            for key, message in _HOSTED.items():
+                if getattr(self, key) is not None:
+                    return Problem(message, "unsupported_parameter", f"{where}.{key}")
+            if not label_only:
+                message = (
+                    f"Missing mutually exclusive parameters: {where!r}. Ensure you are providing exactly one of: "
+                    "'server_url', 'connector_id', or 'tunnel_id'."
+                )
+                return Problem(message, "missing_mutually_exclusive_parameters", where)
+        else:
+            for key in _HOSTED:
+                if getattr(self, key) is not None:
+                    message = (
+                        f"Mutually exclusive parameters: {where!r}. Ensure you are only providing one of: "
+                        f"'server_url' or {key!r}."
+                    )
+                    return Problem(message, "mutually_exclusive_parameters", where)
+        if self.defer_loading:
+            return Problem("'defer_loading' is not supported.", "unsupported_parameter", f"{where}.defer_loading")
+        if self.allowed_callers is not None:
+            return Problem("'allowed_callers' is not supported.", "unsupported_parameter", f"{where}.allowed_callers")
+        if self.authorization is not None and any(key.lower() == "authorization" for key in self.headers or {}):
+            return Problem("Cannot specify both 'authorization' parameter and 'Authorization' header.", None, "headers")
+        return None
 
 
 class ResponsesMcpEntry(McpEntry):

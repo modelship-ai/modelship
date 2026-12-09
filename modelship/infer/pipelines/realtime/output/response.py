@@ -22,6 +22,7 @@ from modelship.openai.protocol import ErrorResponse
 from modelship.openai.protocol.realtime import (
     AssistantMessage,
     FunctionCall,
+    McpListTools,
     OutputAudio,
     OutputText,
     RealtimeError,
@@ -429,7 +430,7 @@ class ActiveResponse:
             )
         )
         stored = self._conversation.get(item.id) if self._conversation is not None else None
-        if self._conversation is not None and stored is not None:
+        if self._conversation is not None and stored is not None and not isinstance(stored, McpListTools):
             # a truncated message is stored as a cut copy
             stored.status = item.status
             before = self._conversation.before(item.id)

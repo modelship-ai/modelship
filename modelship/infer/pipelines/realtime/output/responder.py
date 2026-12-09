@@ -17,6 +17,7 @@ from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
 from modelship.infer.pipelines.realtime.session_config import no_tts
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import (
+    InputItem,
     Item,
     ItemReference,
     RealtimeError,
@@ -138,7 +139,7 @@ class Responder:
             self._calls, tts, self._state.id, audio_format, voice, output.speed, self._playback, self._spoken
         )
 
-    def _input(self, given: list[Item | ItemReference]) -> list[Item] | RealtimeError:
+    def _input(self, given: list[InputItem]) -> list[Item] | RealtimeError:
         """A response's own input items, each reference replaced by the conversation item it names."""
         items = []
         for i, item in enumerate(given):
