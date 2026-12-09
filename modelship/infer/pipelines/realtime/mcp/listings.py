@@ -33,7 +33,8 @@ Send = Callable[[dict], Awaitable[None]]
 class Listing:
     """What a session holds of one MCP server: how to reach it, the policy its tools follow, and its tools as the MCP
     app listed them. ``fingerprint`` says which server they are of (None for a configured server, which is listed once);
-    ``item_id`` is the `mcp_list_tools` item they came with, None until a listing finishes."""
+    ``item_id`` is the `mcp_list_tools` item they came with, None until a listing finishes; ``listing_item_id`` is the
+    item of the listing in progress, which deleting stops the tools it kept from being the model's."""
 
     ref: ServerRef
     policy: ToolPolicy
@@ -41,6 +42,7 @@ class Listing:
     tools: list[McpListToolsTool] = field(default_factory=list)
     handshake: Handshake | None = None
     item_id: str | None = None
+    listing_item_id: str | None = None
 
     def offered(self) -> list[McpListToolsTool]:
         """The tools the model may call: those the policy's `allowed_tools` lets through."""
@@ -110,6 +112,9 @@ class McpListings:
             self._entries = {tool.server_label: tool for tool in given if tool.server_url is not None}
             kept = {tool.server_label for tool in given} | self._configured
             self._listings = {label: listing for label, listing in self._listings.items() if label in kept}
+            for tool in given:
+                if tool.server_url is None:
+                    self._apply_policy(tool)
         for label, entry in self._entries.items():
             self._begin(label, entry)
 
@@ -128,10 +133,19 @@ class McpListings:
             served[label] = Served(listing.ref, listing.handshake)
         return offer, served
 
+    def _apply_policy(self, entry: McpTool) -> None:
+        """An entry by its label alone keeps the listing, and the fields it gives set the policy the listing's tools
+        follow from now on."""
+        listing = self._listings.get(entry.server_label)
+        given = {"allowed_tools", "require_approval"} & entry.model_fields_set
+        if listing is not None and given:
+            listing.policy = listing.policy.model_copy(update={key: getattr(entry, key) for key in given})
+
     def forget(self, item_id: str) -> None:
-        """The client deleted the item *item_id*: the tools it listed are no longer the model's."""
+        """The client deleted the item *item_id*, the listing's or the one in progress: the tools they kept are no
+        longer the model's."""
         for listing in self._listings.values():
-            if listing.item_id == item_id:
+            if item_id in (listing.item_id, listing.listing_item_id):
                 listing.tools, listing.handshake, listing.item_id = [], None, None
 
     def _begin(self, label: str, entry: McpTool) -> None:
@@ -151,6 +165,7 @@ class McpListings:
     async def _list(self, label: str, listing: Listing) -> None:
         item = McpListTools(type="mcp_list_tools", server_label=label)
         before = self._conversation.insert(item)
+        listing.listing_item_id = item.id
         await self._send(server_event("conversation.item.added", previous_item_id=before, item=item))
         await self._send(server_event("mcp_list_tools.in_progress", item_id=item.id))
         try:

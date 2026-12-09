@@ -35,7 +35,9 @@ def check_tools(tools: list[Tool], configured: Collection[str]) -> RealtimeError
             )
         if tool.server_url is not None and (reason := https_problem(tool.server_url)) is not None:
             return RealtimeError(message=reason, code="invalid_value", param=f"{where}.server_url")
-        if tool.server_url is not None and tool.require_approval != "never":
+        # an entry by its label alone may leave `require_approval` unsaid: the listing it names keeps its own
+        unsaid = tool.server_url is None and tool.require_approval is None
+        if tool.require_approval != "never" and not unsaid:
             return RealtimeError(
                 message="require_approval other than 'never' is not supported yet.",
                 code="invalid_value",

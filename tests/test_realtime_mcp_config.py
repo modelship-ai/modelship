@@ -18,6 +18,11 @@ class TestCheckTools:
     def test_an_entry_by_its_label_alone_needs_no_approval_setting(self):
         assert check_tools([_entry(server_url=None, require_approval=None)], configured=()) is None
 
+    def test_an_entry_by_its_label_alone_cant_ask_for_approval(self):
+        error = check_tools([_entry(server_url=None, require_approval="always")], configured=())
+        assert error is not None
+        assert error.param == "session.tools[0].require_approval"
+
     def test_a_repeated_label_is_refused_at_the_tools(self):
         error = check_tools([_entry(), _entry()], configured=())
         assert error is not None

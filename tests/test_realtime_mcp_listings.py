@@ -176,3 +176,32 @@ async def test_a_call_runs_on_the_server_its_response_was_offered_even_if_the_en
     pending = turn.pending(call, "resp_1", 0, response_failed=False)
     assert pending.failure is None
     assert pending.ref is not None and pending.ref.target.url == "https://ha.example/mcp"
+
+
+@pytest.mark.asyncio
+async def test_an_entry_by_its_label_alone_sets_the_filter_of_the_kept_listing():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}))
+    rig.listings.update([_entry()])
+    await rig.settle()
+    rig.listings.update(
+        [McpTool.model_validate({"type": "mcp", "server_label": "home", "allowed_tools": ["turn_off"]})]
+    )
+    assert rig.names() == ["turn_off"]
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_listing_in_progress_leaves_the_kept_tools_no_longer_offered():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}))
+    rig.listings.update([_entry()])
+    await rig.settle()
+    gate = await _held(rig)
+    rig.listings.update([_entry()])
+    await asyncio.sleep(0.05)
+    assert rig.names() == ["turn_on", "turn_off"]
+    listing = rig.listings.listing("home")
+    assert listing is not None and listing.listing_item_id is not None
+    rig.conversation.delete(listing.listing_item_id)
+    rig.listings.forget(listing.listing_item_id)
+    gate.set()
+    await rig.settle()
+    assert rig.names() == []
