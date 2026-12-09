@@ -293,6 +293,25 @@ class TestCall:
         assert "response.function_call_arguments.done" in _kinds(events)
         assert mcp.called == []
 
+    def test_a_call_started_without_a_name_is_dropped(self):
+        def script(request: ResponsesRequest) -> list:
+            translator = ResponsesStreamTranslator(request)
+            events = [*translator.start()]
+            first = DeltaToolCall(index=0, id="call_0", function=DeltaFunctionCall(name=None, arguments=""))
+            events += translator.process(_chunk(DeltaMessage(tool_calls=[first])))
+            named = DeltaToolCall(index=0, function=DeltaFunctionCall(name=TURN_ON, arguments="{}"))
+            events += translator.process(_chunk(DeltaMessage(tool_calls=[named])))
+            events += translator.process(_chunk(finish_reason="tool_calls", usage=USAGE))
+            return events + list(translator.finish())
+
+        mcp = FakeMcpApp({"home": LIGHTS})
+        with _session(_Llm(script), mcp) as ws:
+            _with_home(ws)
+            events = _respond(ws)
+        assert _kinds(events) == ["response.created", "response.done"]
+        assert events[-1]["response"]["output"] == []
+        assert mcp.called == []
+
     def test_a_configured_servers_call_runs_on_it_by_name(self):
         name = mcp_function_name("lamps", "turn_on")
         llm = _Llm(_calls((name, "{}")))

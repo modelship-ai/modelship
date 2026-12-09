@@ -395,6 +395,12 @@ class ActiveResponse:
                 AssistantMessage(id=added["id"], type="message", role="assistant", status="in_progress", content=[])
             )
         elif added.get("type") == "function_call":
+            if not added["name"]:
+                # a call is told from its name when it starts; its later events find no item and are dropped
+                logger.warning(
+                    "Realtime response %s: dropping a call the model started without a name", self.response.id
+                )
+                return
             mcp_call = self._mcp.call(added["name"], added["id"]) if self._mcp is not None else None
             if mcp_call is not None:
                 await self._add_item(mcp_call)
