@@ -7,13 +7,12 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
-from pydantic import ValidationError
 
 from modelship.hardware import discover_hardware
 from modelship.hardware.budget import log_budget, memory_budget
 from modelship.hardware.devices import device_args
 from modelship.hardware.limits import llama_fit_margin_mib
-from modelship.infer.base_infer import BaseInfer, ClientDisconnectedError
+from modelship.infer.base_infer import BaseInfer, ClientDisconnectedError, ContentSupport, TokenCounter
 from modelship.infer.engine_stats import EngineRequestStats
 from modelship.infer.infer_config import (
     LlamaServerConfig,
@@ -47,19 +46,12 @@ from modelship.openai.protocol import (
     create_error_response,
     encode_error_sse,
 )
-from modelship.openai.protocol.responses.adapter import (
-    UnsupportedResponsesFeatureError,
-    responses_request_to_chat,
-)
 from modelship.openai.utils.chat import (
     ParsedChatOutput,
-    UnsupportedContentError,
     build_from_parsed,
     encode_chat_sse_chunk,
-    normalize_chat_messages,
-    truncate_messages_to_fit,
 )
-from modelship.openai.utils.responses import build_response_from_parsed, responses_validation_error
+from modelship.openai.utils.responses import build_response_from_parsed
 from modelship.preflight import recommend_and_merge
 from modelship.utils import base_request_id, random_uuid
 from modelship.utils.llama_env import llama_cpp_env
@@ -351,30 +343,34 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             return create_error_response(message or "Unknown error returned from llama-server", status_code=502)
         return _project_embedding_response(data, model_name=self.model_config.name)
 
-    async def _prepare_chat(
-        self, request: ChatCompletionRequest, raw_request: RawRequestProxy
-    ) -> ErrorResponse | dict[str, Any]:
-        if self._client is None:
-            return await super()._prepare_chat(request, raw_request)
+    def _accepts_chat(self) -> bool:
+        return self._client is not None
 
-        request_id = f"chat-{base_request_id(raw_request)}"
-        logger.info("chat completion request %s: stream=%s", request_id, request.stream)
-        logger.log(
-            TRACE,
-            "chat request %s: messages=%s tools=%s tool_choice=%s",
-            request_id,
-            request.messages,
-            request.tools,
-            request.tool_choice,
-        )
+    def _content_support(self) -> ContentSupport:
+        return ContentSupport(image=bool(self.config.mmproj), audio=False)
 
-        supports_image = bool(self.config.mmproj)
-        try:
-            messages = normalize_chat_messages(request.messages, supports_image=supports_image, supports_audio=False)
-        except UnsupportedContentError as e:
-            logger.warning("chat request %s rejected: %s", request_id, e)
-            return create_error_response(e)
+    def _context_length(self) -> int | None:
+        return self._slot_ctx
 
+    def _token_counter(self, request: ChatCompletionRequest) -> TokenCounter:
+        client = self._client
+        assert client is not None
+
+        async def count(messages: list[dict]) -> int:
+            payload = self._payload(request, messages)
+            body = {k: payload[k] for k in ("messages", "tools", "chat_template_kwargs") if k in payload}
+            rendered = await client.post("/apply-template", json=body)
+            rendered.raise_for_status()
+            counted = await client.post("/tokenize", json={"content": rendered.json()["prompt"]})
+            counted.raise_for_status()
+            return len(counted.json()["tokens"])
+
+        return count
+
+    async def _build_chat(self, request: ChatCompletionRequest, raw_request: RawRequestProxy) -> dict[str, Any]:
+        return self._payload(request, request.messages)
+
+    def _payload(self, request: ChatCompletionRequest, messages: list[dict]) -> dict[str, Any]:
         return _build_payload(
             request,
             messages,
@@ -400,73 +396,6 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         if isinstance(data, ErrorResponse):
             return data
         return _project_chat_response(data, model_name=self.model_config.name, request_id=request_id)
-
-    async def _prepare_responses(
-        self, request: ResponsesRequest, raw_request: RawRequestProxy
-    ) -> ErrorResponse | dict[str, Any]:
-        if self._client is None:
-            return await super()._prepare_responses(request, raw_request)
-
-        try:
-            chat_request = responses_request_to_chat(request)
-        except UnsupportedResponsesFeatureError as e:
-            return create_error_response(e)
-        except ValidationError as e:
-            return responses_validation_error(e)
-
-        request_id = f"resp-{base_request_id(raw_request)}"
-        logger.log(
-            TRACE,
-            "responses request %s: messages=%s tools=%s tool_choice=%s",
-            request_id,
-            chat_request.messages,
-            chat_request.tools,
-            chat_request.tool_choice,
-        )
-        supports_image = bool(self.config.mmproj)
-        try:
-            messages = normalize_chat_messages(
-                chat_request.messages, supports_image=supports_image, supports_audio=False
-            )
-        except UnsupportedContentError as e:
-            logger.warning("responses request %s rejected: %s", request_id, e)
-            return create_error_response(e)
-
-        if request.truncation == "auto":
-
-            async def _count_tokens(msgs: list[dict]) -> int:
-                assert self._client is not None
-                payload = _build_payload(
-                    chat_request,
-                    msgs,
-                    model_name=self.model_config.name,
-                    reasoning_budget=self.config.reasoning_budget,
-                    reasoning_preserve=self.config.reasoning_preserve,
-                )
-                body = {k: payload[k] for k in ("messages", "tools", "chat_template_kwargs") if k in payload}
-                rendered = await self._client.post("/apply-template", json=body)
-                rendered.raise_for_status()
-                counted = await self._client.post("/tokenize", json={"content": rendered.json()["prompt"]})
-                counted.raise_for_status()
-                return len(counted.json()["tokens"])
-
-            if self._slot_ctx is None:
-                logger.warning("responses request %s: truncation skipped (context size unknown)", request_id)
-            else:
-                budget = self._slot_ctx - (request.max_output_tokens or 0)
-                try:
-                    messages = await truncate_messages_to_fit(messages, budget, _count_tokens)
-                except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
-                    logger.warning("responses request %s: truncation skipped (%s)", request_id, e)
-
-        chat_request.stream = bool(request.stream)
-        return _build_payload(
-            chat_request,
-            messages,
-            model_name=self.model_config.name,
-            reasoning_budget=self.config.reasoning_budget,
-            reasoning_preserve=self.config.reasoning_preserve,
-        )
 
     async def _create_response_no_stream(
         self, request: ResponsesRequest, prepared: dict[str, Any], raw_request: RawRequestProxy

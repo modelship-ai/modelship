@@ -5,15 +5,17 @@ import struct
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from dataclasses import dataclass
 from typing import Any, NoReturn, TypeVar
 
+from pydantic import ValidationError
 from ray import serve
 from ray.exceptions import RayActorError
 
 from modelship.infer import infer_config
 from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy
-from modelship.logging import get_logger
+from modelship.logging import TRACE, get_logger
 from modelship.metrics import TIME_TO_FIRST_TOKEN_SECONDS
 from modelship.openai.protocol import (
     ChatCompletionRequest,
@@ -39,8 +41,13 @@ from modelship.openai.protocol import (
     TranslationRequest,
     TranslationResponse,
     TranslationResponseVerbose,
+    create_error_response,
 )
+from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError, responses_request_to_chat
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
+from modelship.openai.utils.chat import UnsupportedContentError, normalize_chat_messages, truncate_messages_to_fit
+from modelship.openai.utils.responses import responses_validation_error
+from modelship.utils import base_request_id
 from modelship.utils.downloads import locked_download
 from modelship.utils.sources import ModelDownloadError, ModelSourceError, PinnedSource
 
@@ -73,6 +80,17 @@ MINIMAL_WAV = _MINIMAL_WAV_HEADER + b"\x00\x00"
 _DISCONNECT_POLL_INTERVAL_S = 0.1
 
 T = TypeVar("T")
+
+TokenCounter = Callable[[list[dict]], Awaitable[int]]
+
+
+@dataclass(frozen=True)
+class ContentSupport:
+    """The chat content parts a loaded model takes besides text; `normalize_chat_messages`
+    refuses the others."""
+
+    image: bool
+    audio: bool
 
 
 class ClientDisconnectedError(Exception):
@@ -491,16 +509,99 @@ class BaseInfer[Prepared](ABC):
     async def _prepare_chat(
         self, request: ChatCompletionRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | Prepared:
-        """Shape/validate/render a chat request into whatever the loader's
-        stream/no-stream seams need. Default: unsupported. Loaders that override
-        `create_chat_completion`'s seams must override this instead."""
-        return _NOT_SUPPORTED
+        """Normalize a chat request's content and build it into what the loader's
+        stream/no-stream seams need (`_build_chat`)."""
+        if not self._accepts_chat():
+            return _NOT_SUPPORTED
+        request_id = f"chat-{base_request_id(raw_request)}"
+        messages = self._normalize(request, request_id)
+        if isinstance(messages, ErrorResponse):
+            return messages
+        return await self._build_chat(request.model_copy(update={"messages": messages}), raw_request)
 
     async def _prepare_responses(
         self, request: ResponsesRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | Prepared:
-        """Responses counterpart of `_prepare_chat`."""
-        return _NOT_SUPPORTED
+        """Responses counterpart of `_prepare_chat`: converts the request to chat,
+        normalizes it, drops its oldest messages to fit the context under
+        `truncation: "auto"`, then builds it the same way."""
+        if not self._accepts_chat():
+            return _NOT_SUPPORTED
+        try:
+            chat_request = responses_request_to_chat(request)
+        except UnsupportedResponsesFeatureError as e:
+            return create_error_response(e)
+        except ValidationError as e:
+            return responses_validation_error(e)
+        chat_request.stream = bool(request.stream)
+        request_id = f"resp-{base_request_id(raw_request)}"
+        messages = self._normalize(chat_request, request_id)
+        if isinstance(messages, ErrorResponse):
+            return messages
+        chat_request = chat_request.model_copy(update={"messages": messages})
+        if request.truncation == "auto":
+            truncated = await self._truncate(chat_request, request.max_output_tokens, request_id)
+            chat_request = chat_request.model_copy(update={"messages": truncated})
+        return await self._build_chat(chat_request, raw_request)
+
+    def _normalize(self, request: ChatCompletionRequest, request_id: str) -> ErrorResponse | list[dict]:
+        logger.log(
+            TRACE,
+            "request %s: messages=%s tools=%s tool_choice=%s",
+            request_id,
+            request.messages,
+            request.tools,
+            request.tool_choice,
+        )
+        support = self._content_support()
+        try:
+            return normalize_chat_messages(request.messages, supports_image=support.image, supports_audio=support.audio)
+        except UnsupportedContentError as e:
+            logger.warning("request %s rejected: %s", request_id, e)
+            return create_error_response(e)
+
+    async def _truncate(
+        self, request: ChatCompletionRequest, max_output_tokens: int | None, request_id: str
+    ) -> list[dict]:
+        """Drop the oldest messages until the prompt leaves `max_output_tokens`, at
+        least one token, of the context. When the context or a count can't be had,
+        the messages go out whole and the engine refuses a prompt that doesn't fit."""
+        messages: list[dict] = request.messages
+        context = self._context_length()
+        if context is None:
+            logger.warning("request %s: truncation skipped (context size unknown)", request_id)
+            return messages
+        budget = context - max(max_output_tokens or 0, 1)
+        try:
+            return await truncate_messages_to_fit(messages, budget, self._token_counter(request))
+        except Exception as e:
+            logger.warning("request %s: truncation skipped (%s)", request_id, e)
+            return messages
+
+    def _accepts_chat(self) -> bool:
+        """Whether this loader serves chat and Responses requests right now. Default:
+        never, so `_prepare_chat` and `_prepare_responses` answer unsupported."""
+        return False
+
+    def _content_support(self) -> ContentSupport:
+        """The content parts the model takes. Required once `_accepts_chat` is true."""
+        raise NotImplementedError
+
+    def _context_length(self) -> int | None:
+        """Tokens one request's prompt and output share, or None when unknown."""
+        return None
+
+    def _token_counter(self, request: ChatCompletionRequest) -> TokenCounter:
+        """Counts the prompt tokens `request`'s template renders for a list of
+        messages. It may raise; `_truncate` then sends the messages whole."""
+        raise NotImplementedError
+
+    async def _build_chat(
+        self, request: ChatCompletionRequest, raw_request: RawRequestProxy
+    ) -> ErrorResponse | Prepared:
+        """Build a normalized chat request into the seams' `Prepared`, or refuse it.
+        Required once `_accepts_chat` is true."""
+        raise NotImplementedError
 
     async def _create_chat_completion_stream(
         self, request: ChatCompletionRequest, prepared: Prepared, raw_request: RawRequestProxy
