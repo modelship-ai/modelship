@@ -142,7 +142,7 @@ jobs:
           if [ "${{ runner.os }}" = Linux ]; then
             NEEDED=$(readelf -d "$LIB" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | sort -u)
             echo "$NEEDED"
-            BAD=$(echo "$NEEDED" | grep -vxE 'libc\.so\.6|libm\.so\.6' || true)
+            BAD=$(echo "$NEEDED" | grep -vxE 'libc\.so\.6|libm\.so\.6|ld-linux-x86-64\.so\.2|ld-linux-aarch64\.so\.1' || true)
           else
             NEEDED=$(otool -L "$LIB" | tail -n +2 | awk '{print $1}')
             echo "$NEEDED"
