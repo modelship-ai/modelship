@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 
+from modelship.deploy.routes import GatewayRoutes
 from modelship.infer.base_pipeline import BasePipeline
 from modelship.infer.infer_config import get_disconnect_registry
 from modelship.infer.pipelines.realtime.calls import PipelineCalls
@@ -22,7 +23,6 @@ from modelship.infer.pipelines.relay import (
     RealtimeOpened,
     RealtimeOpening,
 )
-from modelship.infer.pipelines.routes import ModelRoutes
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import RealtimeError
 from modelship.utils.config_schema import RealtimePipelineConfig
@@ -96,7 +96,7 @@ class RelayChannel:
 class RealtimePipeline(BasePipeline):
     config: RealtimePipelineConfig
 
-    def __init__(self, config: RealtimePipelineConfig, routes: ModelRoutes):
+    def __init__(self, config: RealtimePipelineConfig, routes: GatewayRoutes):
         super().__init__(config)
         self.routes = routes
         # Silero, shared by every session's server turn detection; None without an stt

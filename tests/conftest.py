@@ -12,6 +12,7 @@ import sys
 import textwrap
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -170,22 +171,64 @@ class CancellableStream:
 
 
 def wire_mcp_app(gateway, app, name: str = "gw.mcp", servers: dict[str, list[str]] | None = None) -> None:
-    """Routes *gateway*'s MCP requests to *app*, a ready MCP app whose models select *servers*."""
-    gateway.mcp.update({"app": name, "ready": True, "servers": servers or {}})
-    gateway.mcp._handle = (name, app)
+    """Routes *gateway*'s MCP requests to *app*, a ready MCP app whose models select *servers*; a handle the table
+    held for *name* is replaced."""
+    gateway.routes._handles.keep(set(gateway.routes._handles._held) - {name})
+    gateway.routes.mcp.update({"app": name, "ready": True, "servers": servers or {}})
+    with patch("modelship.deploy.app_handles.serve.get_app_handle", return_value=app):
+        gateway.routes.mcp.handle()
+
+
+def route_models(
+    gateway,
+    models: dict[str, Any],
+    *,
+    expected: list[str] | None = None,
+    pipelines: dict[str, dict] | None = None,
+    mcp: dict | None = None,
+    generation: int = 1,
+    routing: int | None = None,
+) -> None:
+    """Loads a routing snapshot into *gateway*'s table (a gateway or its `GatewayRoutes`): *models* maps each model to
+    the handle of its app, `<model>-app`, or to an exception its lookup raises; a handle the table held for one of
+    those apps is replaced."""
+    routes = getattr(gateway, "routes", gateway)
+    handles = {f"{model}-app": handle for model, handle in models.items()}
+    routes._handles.keep(set(routes._handles._held) - set(handles))
+
+    def get_app_handle(app: str):
+        handle = handles.get(app, MagicMock())
+        if isinstance(handle, BaseException):
+            raise handle
+        return handle
+
+    snapshot = {
+        "models": {f"{model}-app": model for model in models},
+        "expected": expected or [],
+        "pipelines": pipelines or {},
+        "mcp": mcp,
+        "generation": generation,
+        "routing": routing,
+    }
+    with patch("modelship.deploy.app_handles.serve.get_app_handle", side_effect=get_app_handle):
+        routes.apply(snapshot)
 
 
 def build_gateway(gateway_name: str):
-    """A ModelshipAPI instance outside Serve, whose ingress wrapper makes __init__ a coroutine."""
+    """A ModelshipAPI instance outside Serve, whose ingress wrapper makes __init__ a coroutine. Its routing follower
+    isn't started; it holds an empty table, which tests replace with `route_models`."""
+    from modelship.deploy.routes import GatewayRoutes
     from modelship.openai.api import ModelshipAPI
 
     cls = ModelshipAPI.func_or_class
     inst = cls.__new__(cls)
-    init = inst.__init__(gateway_name)
-    try:
-        init.send(None)
-    except StopIteration:
-        return inst
+    with patch.object(GatewayRoutes, "start"):
+        init = inst.__init__(gateway_name)
+        try:
+            init.send(None)
+        except StopIteration:
+            route_models(inst, {})
+            return inst
     init.close()
     raise RuntimeError("ModelshipAPI.__init__ awaited; build it in an event loop")
 

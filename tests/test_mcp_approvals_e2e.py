@@ -30,7 +30,7 @@ from modelship.openai.protocol import ResponsesRequest
 from modelship.openai.protocol.responses.adapter import messages_from_input
 from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor
-from tests.conftest import InProcessMcpApp, build_gateway, wire_mcp_app
+from tests.conftest import InProcessMcpApp, build_gateway, route_models, wire_mcp_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
 
 _ModelshipAPI = ModelshipAPI.func_or_class
@@ -338,7 +338,6 @@ def api():
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         inst = build_gateway("test-gateway")
-        inst._watch_task = MagicMock()
         inst._state_store = _MemoryStore()
         return inst
 
@@ -471,7 +470,7 @@ def client(request, api):
 
 
 def _serve(api, model: ScriptedModel) -> ScriptedModel:
-    api.models = {"m": {"m-a1b2c": model}}
+    route_models(api, {"m": model})
     wire_mcp_app(api, InProcessMcpApp(model))
     return model
 

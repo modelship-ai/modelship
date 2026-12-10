@@ -12,7 +12,7 @@ from modelship.infer.model_deployment import ModelDeployment
 from modelship.openai.api import ModelshipAPI, app
 from modelship.openai.protocol import create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
-from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, wire_mcp_app
+from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, route_models, wire_mcp_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
 
 MARKER = "secret-internal-detail-7f3a"
@@ -112,10 +112,8 @@ def gateway():
     ):
         ctx.return_value.app_name = "test-gateway"
         api = build_gateway("test-gateway")
-        api._watch_task = MagicMock()
         api._state_store = _MemoryStore()
-        api.models = {"m": {"m-a1b2c": handle}}
-        api.expected_models = ["m"]
+        route_models(api, {"m": handle}, expected=["m"])
         ctx.return_value.servable_object = api
         with TestClient(app) as client:
             yield SimpleNamespace(client=client, infer=infer, handle=handle, api=api)

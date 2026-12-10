@@ -17,7 +17,7 @@ from modelship.openai.responses.background import _StreamBuffer
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
-from tests.conftest import CancellableStream, build_gateway, wire_mcp_app
+from tests.conftest import CancellableStream, build_gateway, route_models, wire_mcp_app
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -84,7 +84,6 @@ def api():
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         inst = build_gateway("test-gateway")
-        inst._watch_task = MagicMock()
         inst._state_store = _MemoryStore()
         return inst
 
@@ -124,7 +123,7 @@ def _wire(api, side_effect):
         handle.respond.options.return_value.remote.side_effect = lambda *a, **k: CancellableStream(side_effect(*a, **k))
     else:
         handle.respond.options.return_value.remote.side_effect = side_effect
-    api.models = {"m": {"m-a1b2c": handle}}
+    route_models(api, {"m": handle})
     return handle
 
 
@@ -313,7 +312,7 @@ class TestMcpBackgroundWiring:
     @pytest.mark.asyncio
     async def test_background_mcp_goes_to_the_app_and_persists_its_output(self, api):
         handle = MagicMock()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         asked = {
             "type": "mcp_approval_request",
             "id": "mcpr_1",
@@ -345,7 +344,7 @@ class TestMcpBackgroundWiring:
     @pytest.mark.asyncio
     async def test_the_loop_context_comes_from_the_stored_chain(self, api):
         handle = MagicMock()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         seen: dict = {}
         wire_mcp_app(api, _mcp_app(seen=seen))
         asked = {
@@ -374,8 +373,8 @@ class TestMcpBackgroundWiring:
 
     @pytest.mark.asyncio
     async def test_503_before_anything_is_stored_while_the_app_isnt_ready(self, api):
-        api.models = {"m": {"m-a1b2c": MagicMock()}}
-        api.mcp.update({"app": "gw.mcp", "ready": False})
+        route_models(api, {"m": MagicMock()})
+        api.routes.mcp.update({"app": "gw.mcp", "ready": False})
         request = ResponsesRequest(
             model="m",
             input="hi",
@@ -393,8 +392,8 @@ class TestMcpBackgroundWiring:
 class TestGuards:
     @pytest.mark.asyncio
     async def test_background_and_store_false_is_400_while_the_mcp_app_isnt_ready(self, api):
-        api.models = {"m": {"m-a1b2c": MagicMock()}}
-        api.mcp.update({"app": "gw.mcp", "ready": False})
+        route_models(api, {"m": MagicMock()})
+        api.routes.mcp.update({"app": "gw.mcp", "ready": False})
         request = ResponsesRequest(
             model="m",
             input="hi",

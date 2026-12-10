@@ -1,16 +1,16 @@
 """Tests for ModelshipAPI model discovery and routing."""
 
 import asyncio
-from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from modelship import metrics
 from modelship.infer.pipelines.relay import RealtimeOpening
 from modelship.metrics import RequestTracker
 from modelship.openai.api import ModelshipAPI, _HandleLink
-from tests.conftest import build_gateway
+from tests.conftest import build_gateway, route_models
 
 # Access the underlying class, bypassing the @serve.deployment wrapper.
 _ModelshipAPI = ModelshipAPI.func_or_class
@@ -18,8 +18,7 @@ _ModelshipAPI = ModelshipAPI.func_or_class
 
 @pytest.fixture
 def api():
-    """Creates a ModelshipAPI instance with mocked Ray Serve context; the watch loop is
-    marked started so `_ensure_watching` is a no-op (watch-specific tests reset it)."""
+    """Creates a ModelshipAPI instance with mocked Ray Serve context and an empty routing table."""
     with (
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
         # Stubs configure_logging() so instantiating the gateway doesn't mutate the
@@ -29,289 +28,86 @@ def api():
         mock_ctx.return_value.app_name = "test-gateway"
         mock_ctx.return_value.replica_id.unique_id = "test-replica"
         inst = build_gateway("test-gateway")
-        inst._watch_task = MagicMock()
         return inst
 
 
-def _apply(api, models, *, expected=None, gen=1, handles=None):
-    """Applies a gateway coordinator routing snapshot with Serve mocked."""
-    with ExitStack() as stack:
-        if handles is not None:
-            stack.enter_context(patch("modelship.openai.api.serve.get_app_handle", side_effect=handles))
-        else:
-            stack.enter_context(
-                patch("modelship.openai.api.serve.get_app_handle", side_effect=lambda *a, **k: MagicMock())
-            )
-        api._apply_snapshot({"models": models, "expected": expected or [], "generation": gen})
-
-
-class TestApplyRouting:
-    """The reconcile core the watch loop runs: build/extend the routing table from
-    a coordinator snapshot."""
-
-    def test_add_single_model(self, api):
-        _apply(api, {"qwen-a3f9k": "qwen"})
-        assert "qwen" in api.models
-        assert len(api.models["qwen"]) == 1
-        assert api.model_list[0].id == "qwen"
-
-    def test_add_multiple_deployments_same_model(self, api):
-        h1, h2 = MagicMock(), MagicMock()
-        _apply(api, {"qwen-a3f9k": "qwen", "qwen-b7x2p": "qwen"}, handles=[h1, h2])
-        assert len(api.models["qwen"]) == 2
-        assert len(api.model_list) == 1
-
-    def test_add_different_models(self, api):
-        _apply(api, {"qwen-a3f9k": "qwen", "kokoro-c1m4n": "kokoro"})
-        assert "qwen" in api.models
-        assert "kokoro" in api.models
-        assert len(api.model_list) == 2
-
-    def test_incremental_snapshot_adds_new_handle_to_existing_model(self, api):
-        h1, h2 = MagicMock(), MagicMock()
-        _apply(api, {"qwen-a3f9k": "qwen"}, handles=[h1])
-        # A later snapshot adds a 2nd deployment of qwen; the already-routed one is
-        # left untouched (no new handle fetched for it).
-        _apply(api, {"qwen-a3f9k": "qwen", "qwen-b7x2p": "qwen"}, gen=2, handles=[h2])
-        assert len(api.models["qwen"]) == 2
-        assert api.models["qwen"]["qwen-a3f9k"] is h1
-        assert api.models["qwen"]["qwen-b7x2p"] is h2
-        assert len(api.model_list) == 1
-
-    def test_handle_failure_raises_and_holds_generation(self, api):
-        # A transient get_app_handle failure must not be swallowed: the apply raises and
-        # _gen stays unadvanced, so the watch loop re-pulls and retries this generation.
-        api._gen = 0
-        with pytest.raises(RuntimeError, match="not yet registerable"):
-            _apply(api, {"qwen-a3f9k": "qwen"}, gen=1, handles=Exception("controller lag"))
-        assert "qwen" not in api.models
-        assert len(api.model_list) == 0
-        assert api._gen == 0
-
-    def test_handle_failure_then_retry_registers(self, api):
-        api._gen = 0
-        with pytest.raises(RuntimeError):
-            _apply(api, {"qwen-a3f9k": "qwen"}, gen=1, handles=Exception("controller lag"))
-        # Same generation re-pulled once the controller has caught up: now it sticks.
-        _apply(api, {"qwen-a3f9k": "qwen"}, gen=1)
-        assert "qwen" in api.models
-        assert api._gen == 1
-
-    def test_partial_failure_applies_good_apps_and_raises(self, api):
-        # One app registers, the other's handle lags. The good one is wired up, the
-        # apply still raises (naming the laggard), and _gen does not advance.
-        api._gen = 0
-        h_ok = MagicMock()
-        with pytest.raises(RuntimeError, match="kokoro"):
-            _apply(
-                api,
-                {"qwen-a3f9k": "qwen", "kokoro-c1m4n": "kokoro"},
-                gen=1,
-                handles=[h_ok, RuntimeError("lag")],
-            )
-        assert "qwen" in api.models
-        assert "kokoro" not in api.models
-        assert api._gen == 0
-
-    def test_readyz_body_ready_flag(self, api):
-        _apply(api, {}, expected=["qwen"])
-        body = api._readyz_body()
-        assert body["ready"] is False
-        assert body["models_pending"] == ["qwen"]
-
-        _apply(api, {"qwen-a3f9k": "qwen"}, expected=["qwen"], gen=2)
-        body = api._readyz_body()
-        assert body["ready"] is True
-        assert body["models_pending"] == []
-
-
-class TestReconcileRemovals:
-    """A snapshot that drops an app removes it from the routing table."""
-
-    def test_dropped_app_removed_on_forward_snapshot(self, api):
-        _apply(api, {"qwen-a3f9k1b2c4": "qwen"}, gen=1)
-        assert "qwen" in api.models
-        _apply(api, {}, gen=2)
-        assert "qwen" not in api.models
-        assert api.model_list == []
-
-    def test_one_of_many_dropped_keeps_model(self, api):
-        h1, h2 = MagicMock(), MagicMock()
-        _apply(api, {"qwen-aaaaaaaaaa": "qwen", "qwen-bbbbbbbbbb": "qwen"}, gen=1, handles=[h1, h2])
-        _apply(api, {"qwen-bbbbbbbbbb": "qwen"}, gen=2)
-        assert "qwen" in api.models
-        assert list(api.models["qwen"].keys()) == ["qwen-bbbbbbbbbb"]
-        assert len(api.model_list) == 1
-
-    def test_drop_unknown_app_is_noop(self, api):
-        assert api._drop_apps(["nonexistent-1234567890"]) == []
-
-    def test_expected_models_follow_a_snapshot_whose_routes_fail_to_apply(self, api):
-        with pytest.raises(RuntimeError):
-            _apply(api, {"qwen-a3f9k1b2c4": "qwen"}, expected=["qwen"], handles=[RuntimeError("app not ready")])
-        assert api.expected_models == ["qwen"]
-
-    def test_removal_drops_from_expected_when_snapshot_drops_it(self, api):
-        _apply(api, {"qwen-a3f9k1b2c4": "qwen"}, expected=["qwen", "kokoro"], gen=1)
-        _apply(api, {}, expected=["kokoro"], gen=2)
-        assert api.expected_models == ["kokoro"]
-
-
-class TestListDeployments:
+class TestRoutingStart:
     @pytest.mark.asyncio
-    async def test_returns_app_names_per_model(self, api):
-        _apply(
-            api,
-            {"qwen-aaaaaaaaaa": "qwen", "qwen-bbbbbbbbbb": "qwen", "kokoro-cccccccccc": "kokoro"},
-        )
-        listed = await api.list_deployments()
-        assert set(listed["qwen"]) == {"qwen-aaaaaaaaaa", "qwen-bbbbbbbbbb"}
-        assert listed["kokoro"] == ["kokoro-cccccccccc"]
+    async def test_the_gateway_follows_its_routing_from_construction(self):
+        from modelship.deploy.routes import GatewayRoutes
 
-
-class TestWatchReconcile:
-    """The first-request synchronous sync that seeds a (re)started replica from the
-    coordinator before the watch loop takes over."""
-
-    def test_sync_pulls_snapshot_and_builds_table(self, api):
-        api._watch_task = None  # exercise the real sync path
-        snapshot = {
-            "models": {"qwen-aaaaaaaaaa": "qwen", "embed-bbbbbbbbbb": "embed"},
-            "expected": ["qwen", "embed"],
-            "generation": 3,
-        }
         with (
-            patch("modelship.deploy.gateway_coordinator.get_or_create_gateway_coordinator", return_value=MagicMock()),
-            patch("modelship.openai.api.ray.get", return_value=snapshot),
-            patch("modelship.openai.api.serve.get_app_handle", return_value=MagicMock()),
+            patch("modelship.openai.api.serve.get_replica_context") as ctx,
+            patch.dict(_ModelshipAPI._handle_response.__globals__, {"configure_logging": lambda: None}),
+            patch.object(GatewayRoutes, "start") as start,
         ):
-            assert api._sync_routing_blocking() is True
-            # _readyz_body re-enters _sync_routing_blocking, so it needs the patches too.
-            assert api._readyz_body()["ready"] is True
-
-        assert set(api.models) == {"qwen", "embed"}
-        assert api._gen == 3
-
-    def test_sync_tolerates_unavailable_coordinator(self, api):
-        api._watch_task = None
-        with patch("modelship.deploy.gateway_coordinator.get_or_create_gateway_coordinator", side_effect=RuntimeError):
-            assert api._sync_routing_blocking() is False
-        assert api.models == {}
-
-    def test_sync_defers_when_deployment_not_ready(self, api):
-        # Snapshot fetched fine, but a deployment isn't handle-able yet: the blocking sync
-        # defers (returns False, _gen unadvanced) rather than failing the first request.
-        api._watch_task = None
-        snapshot = {"models": {"qwen-aaaaaaaaaa": "qwen"}, "expected": ["qwen"], "generation": 2}
-        with (
-            patch("modelship.deploy.gateway_coordinator.get_or_create_gateway_coordinator", return_value=MagicMock()),
-            patch("modelship.openai.api.ray.get", return_value=snapshot),
-            patch("modelship.openai.api.serve.get_app_handle", side_effect=RuntimeError("controller lag")),
-        ):
-            assert api._sync_routing_blocking() is False
-        assert api.models == {}
-        assert api._gen == 0
-
-    def test_failed_sync_drops_stale_coordinator_handle(self, api):
-        # A cached handle whose actor died (recreated with a new ActorID) must be
-        # cleared so the next _coord() re-resolves instead of retrying a corpse.
-        stale = MagicMock()
-        stale.get_routing.remote.side_effect = RuntimeError("actor dead")
-        api._gateway_coord = stale
-        with patch("modelship.openai.api.ray.get", side_effect=RuntimeError("actor dead")):
-            assert api._sync_routing_blocking() is False
-        assert api._gateway_coord is None
-
-    @pytest.mark.asyncio
-    async def test_coord_async_resolves_off_thread_and_caches(self, api):
-        # The watch loop resolves the coordinator via asyncio.to_thread (so the sync
-        # ray.get_actor never blocks the event loop) and caches the handle.
-        api._gateway_coord = None
-        sentinel = MagicMock()
-        with patch(
-            "modelship.deploy.gateway_coordinator.get_or_create_gateway_coordinator", return_value=sentinel
-        ) as goc:
-            assert await api._coord_async() is sentinel
-            assert await api._coord_async() is sentinel
-        goc.assert_called_once()  # second call served from cache, no re-resolve
-
-    def test_a_snapshot_sets_the_routing_seq(self, api):
-        with patch("modelship.openai.api.serve.get_app_handle", return_value=MagicMock()):
-            api._apply_snapshot({"models": {"qwen-a3f9k": "qwen"}, "expected": ["qwen"], "generation": 2, "routing": 7})
-        assert api._routing_seq == 7
-
-    def test_a_snapshot_that_cannot_be_applied_keeps_the_routing_seq(self, api):
-        api._routing_seq = 3
-        with (
-            patch("modelship.openai.api.serve.get_app_handle", side_effect=RuntimeError("controller lag")),
-            pytest.raises(RuntimeError),
-        ):
-            api._apply_snapshot({"models": {"qwen-a3f9k": "qwen"}, "expected": [], "generation": 2, "routing": 7})
-        assert api._routing_seq == 3
-
-    @pytest.mark.asyncio
-    async def test_each_poll_reports_the_replica_and_its_routing_seq(self, api):
-        api._gen, api._routing_seq = 5, 7
-        calls = []
-
-        async def wait_for_change(*args, **kwargs):
-            calls.append((args, kwargs))
-            raise asyncio.CancelledError
-
-        coordinator = MagicMock()
-        coordinator.wait_for_change.remote = wait_for_change
-        api._gateway_coord = coordinator
-        await api._watch_loop()
-        assert calls == [(("test-gateway", 5), {"replica_id": api._replica_id, "routing": 7})]
-
-    @pytest.mark.asyncio
-    async def test_the_health_check_starts_watching(self, api):
-        api._watch_task = None
-        with (
-            patch.object(type(api), "_sync_routing_blocking", return_value=True),
-            patch.object(type(api), "_watch_loop", new=AsyncMock()),
-        ):
-            await api.check_health()
-        assert api._watch_task is not None
+            ctx.return_value.replica_id.unique_id = "r1"
+            gateway = _ModelshipAPI.__new__(_ModelshipAPI)
+            await _ModelshipAPI.__init__(gateway, "gw")
+        start.assert_called_once_with()
+        assert gateway.routes._replica_id == "r1"
 
 
 class TestGetHandle:
-    def test_returns_the_deployment(self, api):
+    @pytest.mark.asyncio
+    async def test_returns_the_models_handle(self, api):
         handle = MagicMock()
-        _apply(api, {"qwen-a3f9k": "qwen"}, handles=[handle])
-        assert api._get_handle("qwen", MagicMock()) is handle
+        route_models(api, {"qwen": handle})
+        assert await api._get_handle("qwen", MagicMock()) is handle
 
-    def test_prefers_the_most_recently_registered(self, api):
-        # Two entries under one model name is a transient state the coordinator
-        # no longer produces, but the gateway still resolves it deterministically.
-        ha, hb = MagicMock(), MagicMock()
-        _apply(api, {"qwen-a3f9k": "qwen", "qwen-b7x2p": "qwen"}, handles=[ha, hb])
-        assert api._get_handle("qwen", MagicMock()) is hb
-
-    def test_unknown_model_is_404(self, api, request_outcomes):
-        from fastapi import HTTPException
-
-        _apply(api, {}, expected=["qwen"])
+    @pytest.mark.asyncio
+    async def test_unknown_model_is_404(self, api, request_outcomes):
+        route_models(api, {}, expected=["qwen"])
         with pytest.raises(HTTPException) as exc_info:
-            api._get_handle("nonexistent", RequestTracker("nonexistent", "create_chat_completion"))
+            await api._get_handle("nonexistent", RequestTracker("nonexistent", "create_chat_completion"))
         assert exc_info.value.status_code == 404
         assert request_outcomes() == [("", "create_chat_completion", "error", "model_not_found")]
 
-    def test_none_model_is_404(self, api):
-        from fastapi import HTTPException
-
+    @pytest.mark.asyncio
+    async def test_none_model_is_404(self, api):
         with pytest.raises(HTTPException) as exc_info:
-            api._get_handle(None, MagicMock())
+            await api._get_handle(None, MagicMock())
         assert exc_info.value.status_code == 404
 
-    def test_an_expected_model_with_nothing_routed_is_503(self, api, request_outcomes):
-        from fastapi import HTTPException
-
-        _apply(api, {}, expected=["qwen"])
+    @pytest.mark.asyncio
+    async def test_an_expected_model_with_nothing_routed_is_503(self, api, request_outcomes):
+        route_models(api, {}, expected=["qwen"])
         with pytest.raises(HTTPException) as exc_info:
-            api._get_handle("qwen", RequestTracker("qwen", "create_chat_completion"))
+            await api._get_handle("qwen", RequestTracker("qwen", "create_chat_completion"))
         assert exc_info.value.status_code == 503
         assert request_outcomes() == [("qwen", "create_chat_completion", "error", "model_not_ready")]
+
+    @pytest.mark.asyncio
+    async def test_any_model_is_503_while_there_is_no_table(self, api, monkeypatch):
+        monkeypatch.setattr(api.routes, "ready", AsyncMock(return_value=False))
+        with pytest.raises(HTTPException) as exc_info:
+            await api._get_handle("qwen", MagicMock())
+        assert exc_info.value.status_code == 503
+
+
+class TestModelList:
+    @pytest.mark.asyncio
+    async def test_the_models_are_listed_sorted(self, api):
+        route_models(api, {"qwen": MagicMock(), "kokoro": MagicMock()})
+        assert [card.id for card in (await api.list_models()).data] == ["kokoro", "qwen"]
+
+    @pytest.mark.asyncio
+    async def test_no_table_is_503(self, api, monkeypatch):
+        monkeypatch.setattr(api.routes, "ready", AsyncMock(return_value=False))
+        for call in (api.list_models(), api.model_info("qwen")):
+            with pytest.raises(HTTPException) as exc_info:
+                await call
+            assert exc_info.value.status_code == 503
+
+
+class TestReadyz:
+    def test_ready_once_every_expected_model_is_served(self, api):
+        route_models(api, {}, expected=["qwen"])
+        body = api._readyz_body()
+        assert (body["ready"], body["models_pending"], body["models_loaded"]) == (False, ["qwen"], [])
+        route_models(api, {"qwen": MagicMock()}, expected=["qwen"], generation=2)
+        body = api._readyz_body()
+        assert (body["ready"], body["models_pending"], body["models_loaded"]) == (True, [], ["qwen"])
 
 
 class TestImageEditRoutes:
@@ -325,7 +121,7 @@ class TestImageEditRoutes:
 
         handle = MagicMock()
         remote = handle.edit_image.options.return_value.remote
-        api.models = {"sdxl": {"sdxl-a1b2c": handle}}
+        route_models(api, {"sdxl": handle})
 
         request = ImageEditRequest(
             image=UploadFile(file=io.BytesIO(b"IMAGE_BYTES"), filename="i.png"),
@@ -363,7 +159,7 @@ class TestImageEditRoutes:
 
         handle = MagicMock()
         remote = handle.vary_image.options.return_value.remote
-        api.models = {"sdxl": {"sdxl-a1b2c": handle}}
+        route_models(api, {"sdxl": handle})
 
         request = ImageVariationRequest(
             image=UploadFile(file=io.BytesIO(b"IMAGE_BYTES"), filename="i.png"),
@@ -836,7 +632,7 @@ class TestRequestOutcomes:
 
         handle = MagicMock()
         handle.generate.options.return_value.remote.return_value = mock_gen()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         request = ChatCompletionRequest(model="m", messages=[{"role": "user", "content": "hi"}])
 
         with pytest.raises(asyncio.CancelledError):
@@ -850,7 +646,7 @@ class TestRequestOutcomes:
 
         handle = MagicMock()
         handle.generate.options.return_value.remote.side_effect = RuntimeError("no replica")
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         request = ChatCompletionRequest(model="m", messages=[{"role": "user", "content": "hi"}])
 
         with pytest.raises(RuntimeError):
@@ -861,26 +657,24 @@ class TestRequestOutcomes:
 
 class TestPipelines:
     def _snapshot(self, api, ready: bool = True) -> None:
-        with patch("modelship.openai.api.serve.get_app_handle", side_effect=lambda *a, **k: MagicMock()):
-            api._apply_snapshot(
-                {
-                    "models": {"qwen-a3f9k": "qwen"},
-                    "expected": ["qwen"],
-                    "pipelines": {
-                        "assistant": {
-                            "config": {"name": "assistant", "type": "realtime", "realtime_config": {"llm": "qwen"}},
-                            "app": "gw.assistant-p0",
-                            "ready": True,
-                        },
-                        "voice": {
-                            "config": {"name": "voice", "type": "realtime", "realtime_config": {"stt": "qwen"}},
-                            "app": "gw.voice-p0",
-                            "ready": ready,
-                        },
-                    },
-                    "generation": 2,
-                }
-            )
+        route_models(
+            api,
+            {"qwen": MagicMock()},
+            expected=["qwen"],
+            pipelines={
+                "assistant": {
+                    "config": {"name": "assistant", "type": "realtime", "realtime_config": {"llm": "qwen"}},
+                    "app": "gw.assistant-p0",
+                    "ready": True,
+                },
+                "voice": {
+                    "config": {"name": "voice", "type": "realtime", "realtime_config": {"stt": "qwen"}},
+                    "app": "gw.voice-p0",
+                    "ready": ready,
+                },
+            },
+            generation=2,
+        )
 
     @pytest.mark.asyncio
     async def test_models_lists_the_pipelines_that_can_serve(self, api):
@@ -909,12 +703,17 @@ class TestPipelines:
             await api.realtime_ws(websocket)
         set_identity.assert_called_once_with(websocket)
         (sent, pipelines, link, headers, identity), _ = relay.await_args
-        assert (sent, pipelines, headers, identity) == (websocket, api.pipelines, {"x-device": "kitchen"}, "caller")
+        assert (sent, pipelines, headers, identity) == (
+            websocket,
+            api.routes.pipelines,
+            {"x-device": "kitchen"},
+            "caller",
+        )
         assert link == api._pipeline_link
 
     def test_a_session_links_to_a_ready_pipelines_app(self, api):
         self._snapshot(api)
-        with patch("modelship.openai.api.serve.get_app_handle", return_value=MagicMock()) as get_app:
+        with patch("modelship.deploy.app_handles.serve.get_app_handle", return_value=MagicMock()) as get_app:
             assert api._pipeline_link("voice") is not None
             assert api._pipeline_link("voice") is not None
             assert api._pipeline_link("nope") is None
@@ -922,7 +721,7 @@ class TestPipelines:
 
     def test_a_pipeline_not_ready_or_not_reachable_has_no_link(self, api):
         self._snapshot(api)
-        with patch("modelship.openai.api.serve.get_app_handle", side_effect=RuntimeError("no app yet")):
+        with patch("modelship.deploy.app_handles.serve.get_app_handle", side_effect=RuntimeError("no app yet")):
             assert api._pipeline_link("voice") is None
         self._snapshot(api, ready=False)
         assert api._pipeline_link("voice") is None

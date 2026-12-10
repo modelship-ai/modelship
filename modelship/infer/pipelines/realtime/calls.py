@@ -4,7 +4,7 @@ connection's headers, identity and disconnect registry bound, so a session never
 from collections.abc import AsyncGenerator
 from typing import Any, Protocol
 
-from modelship.infer.pipelines.routes import ModelState
+from modelship.deploy.routes import ModelState
 from modelship.openai.protocol import (
     ErrorResponse,
     RawSpeechResponse,

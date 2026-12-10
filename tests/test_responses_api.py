@@ -23,7 +23,7 @@ from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses import ResponseObject, ResponseOutputMessage, ResponseOutputText, ResponseUsage
 from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
-from tests.conftest import build_gateway, wire_mcp_app
+from tests.conftest import build_gateway, route_models, wire_mcp_app
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 
@@ -42,9 +42,6 @@ def api():
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         inst = build_gateway("test-gateway")
-        # Tests set api.models directly; mark the watch loop started so the routing
-        # accessors (_get_handle) don't try to reconcile from a coordinator.
-        inst._watch_task = MagicMock()
         inst._state_store = _MemoryStore()
         return inst
 
@@ -87,7 +84,7 @@ class TestResponsesRoute:
     async def test_dispatches_original_request_to_respond(self, api):
         handle = MagicMock()
         remote = handle.respond.options.return_value.remote
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
 
         request = ResponsesRequest(model="m", input="hi", instructions="be terse")
 
@@ -112,7 +109,7 @@ class TestResponsesRoute:
             yield {"type": "response.completed", "sequence_number": 1, "response": {}}
 
         handle.respond.options.return_value.remote.return_value = gen()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
 
         request = ResponsesRequest(model="m", input="hi", stream=True)
         result = await api.create_response(request, _raw_request())
@@ -133,7 +130,7 @@ class TestResponsesRoute:
             yield {"type": "response.failed", "sequence_number": 1, "response": {"status": "failed"}}
 
         handle.respond.options.return_value.remote.return_value = gen()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
 
         result = await api.create_response(ResponsesRequest(model="m", input="hi", stream=True), _raw_request())
         [chunk async for chunk in result.body_iterator]
@@ -150,7 +147,7 @@ class TestResponsesRoute:
             yield create_error_response("bad reasoning.effort value", err_type="invalid_request_error")
 
         handle.respond.options.return_value.remote.return_value = gen()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
 
         request = ResponsesRequest(model="m", input="hi", reasoning={"effort": "turbo"})
         result = await api.create_response(request, _raw_request())
@@ -172,7 +169,7 @@ class TestResponsesRoute:
             )
 
         handle.respond.options.return_value.remote.return_value = gen()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
 
         request = ResponsesRequest(model="m", input="hi")
         result = await api.create_response(request, _raw_request())
@@ -213,7 +210,7 @@ class TestMcpRouting:
     async def test_mcp_tools_go_to_the_mcp_app_with_the_models_app_name(self, api):
         handle = MagicMock()
         handle.app_name = "m-a1b2c"
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         app = _mcp_app(McpOutcome(asked=None), _COMPLETED)
         wire_mcp_app(api, app)
 
@@ -233,7 +230,7 @@ class TestMcpRouting:
             yield ResponseObject(model="m", output=[])
 
         handle.respond.options.return_value.remote.return_value = gen()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         app = _mcp_app()
         wire_mcp_app(api, app)
 
@@ -246,7 +243,7 @@ class TestMcpRouting:
     async def test_a_model_with_configured_servers_runs_on_the_mcp_app_without_mcp_tools(self, api):
         handle = MagicMock()
         handle.app_name = "m-a1b2c"
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         app = _mcp_app(McpOutcome(asked=None, servers={"home": "fp1"}, configured=["home"]), _COMPLETED)
         wire_mcp_app(api, app, servers={"m": ["home"]})
 
@@ -269,7 +266,7 @@ class TestMcpRouting:
 
     @pytest.mark.asyncio
     async def test_an_approval_for_a_configured_server_is_accepted_without_mcp_tools(self, api):
-        api.models = {"m": {"m-a1b2c": MagicMock()}}
+        route_models(api, {"m": MagicMock()})
         app = _mcp_app(McpOutcome(asked=None), _COMPLETED)
         wire_mcp_app(api, app, servers={"m": ["home"]})
         asked = {"type": "mcp_approval_request", "id": "mcpr_1", "name": "turn_on", "arguments": "{}"}
@@ -287,7 +284,7 @@ class TestMcpRouting:
     @pytest.mark.asyncio
     async def test_a_request_without_mcp_tools_needs_no_mcp_app(self, api):
         handle = _wire(api, _response_gen())
-        api.mcp.update(None)
+        api.routes.mcp.update(None)
 
         await api.create_response(ResponsesRequest(model="m", input="hi"), _raw_request())
 
@@ -297,7 +294,7 @@ class TestMcpRouting:
     @pytest.mark.parametrize("route", [None, {"app": "gw.mcp", "ready": False}])
     async def test_mcp_tools_get_503_while_the_app_isnt_ready(self, api, route):
         _wire(api, _response_gen())
-        api.mcp.update(route)
+        api.routes.mcp.update(route)
 
         with pytest.raises(HTTPException) as exc:
             await api.create_response(ResponsesRequest(model="m", input="hi", tools=_MCP_TOOLS), _raw_request())
@@ -307,10 +304,10 @@ class TestMcpRouting:
     @pytest.mark.asyncio
     async def test_503_when_the_apps_handle_cant_be_had(self, api):
         _wire(api, _response_gen())
-        api.mcp.update({"app": "gw.mcp", "ready": True})
+        api.routes.mcp.update({"app": "gw.mcp", "ready": True})
 
         with (
-            patch("modelship.openai.mcp.route.serve.get_app_handle", side_effect=KeyError("gw.mcp")),
+            patch("modelship.deploy.app_handles.serve.get_app_handle", side_effect=KeyError("gw.mcp")),
             pytest.raises(HTTPException) as exc,
         ):
             await api.create_response(ResponsesRequest(model="m", input="hi", tools=_MCP_TOOLS), _raw_request())
@@ -320,7 +317,7 @@ class TestMcpRouting:
     @pytest.mark.asyncio
     async def test_the_loop_context_comes_from_the_stored_chain(self, api):
         handle = MagicMock()
-        api.models = {"m": {"m-a1b2c": handle}}
+        route_models(api, {"m": handle})
         app = _mcp_app(McpOutcome(asked=None), _COMPLETED)
         wire_mcp_app(api, app)
         asked = {
@@ -360,7 +357,7 @@ def _response_gen(response_id="resp_new", text="hello!"):
 def _wire(api, gen):
     handle = MagicMock()
     handle.respond.options.return_value.remote.return_value = gen
-    api.models = {"m": {"m-a1b2c": handle}}
+    route_models(api, {"m": handle})
     return handle
 
 

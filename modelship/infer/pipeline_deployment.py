@@ -11,10 +11,10 @@ from ray import serve
 
 from modelship.deploy.replica_reports import report_initialised, report_load_failure, report_stopping
 from modelship.deploy.request_router import Routing, StickyRouter
+from modelship.deploy.routes import GatewayRoutes
 from modelship.infer.base_pipeline import BasePipeline
 from modelship.infer.deployment_base import DeploymentBase
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
-from modelship.infer.pipelines.routes import ModelRoutes
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import stamp_gateway
 from modelship.utils.config_schema import PipelineConfig, RealtimePipelineConfig, parse_pipeline_app_name
@@ -22,7 +22,7 @@ from modelship.utils.config_schema import PipelineConfig, RealtimePipelineConfig
 logger = get_logger("pipeline")
 
 
-def load_pipeline(config: PipelineConfig, routes: ModelRoutes) -> BasePipeline:
+def load_pipeline(config: PipelineConfig, routes: GatewayRoutes) -> BasePipeline:
     """What runs *config*'s type."""
     if isinstance(config, RealtimePipelineConfig):
         from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline
@@ -45,7 +45,7 @@ class PipelineDeployment(DeploymentBase):
         gateway = parsed[0] if parsed is not None else ""
         stamp_gateway(gateway)
         try:
-            self.routes = ModelRoutes(gateway, context.replica_id.unique_id)
+            self.routes = GatewayRoutes(gateway, context.replica_id.unique_id)
             self.routes.start()
             self.pipeline = load_pipeline(config, self.routes)
             await self.pipeline.start()

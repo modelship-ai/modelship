@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator, Callable
 from http import HTTPStatus
 from typing import Annotated, Any, cast
 
-import ray
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -21,7 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 from starlette.websockets import WebSocketState
 
-from modelship.deploy import gateway_coordinator
+from modelship.deploy.routes import GatewayRoutes
 from modelship.infer.infer_config import CallContext, get_disconnect_registry
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
 from modelship.logging import TRACE, configure_logging, get_logger
@@ -34,7 +33,6 @@ from modelship.metrics import (
 )
 from modelship.openai.auth import resolve_identity
 from modelship.openai.mcp import loop as mcp_loop
-from modelship.openai.mcp.route import McpRoute
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
@@ -88,8 +86,6 @@ from modelship.utils import random_uuid
 logger = get_logger("api")
 
 _DEFAULT_MAX_BODY_BYTES = 50 * 1024 * 1024  # 50 MB
-# Backoff before retrying the gateway watch loop after a transient coordinator error.
-_WATCH_RETRY_S = 5.0
 # Cap on a WS connection's local store:false turn cache; oldest entry evicted first.
 _WS_CONN_CACHE_MAX = 16
 
@@ -246,24 +242,25 @@ class _HandleLink:
             self._stream.cancel()
 
 
+class _GatewayRoutingMetrics:
+    """Counts the gateway replica's routing applies and failed polls."""
+
+    def applied(self) -> None:
+        GATEWAY_RECONCILES_TOTAL.inc()
+
+    def poll_failed(self) -> None:
+        GATEWAY_WATCH_ERRORS_TOTAL.inc()
+
+
 @serve.deployment
 @serve.ingress(app)
 class ModelshipAPI:
-    def __init__(self, gateway_name: str):
+    async def __init__(self, gateway_name: str):
         # Set up modelship-formatted application loggers at the driver's level;
         # MSHIP_LOG_* are forwarded to this replica via runtime_env (see serve_utils).
         configure_logging()
         max_body_bytes = int(os.environ.get("MSHIP_MAX_REQUEST_BODY_BYTES", _DEFAULT_MAX_BODY_BYTES))
         logger.info("Request body limit: %.4g MiB", max_body_bytes / 1024**2)
-        # model_name -> (app_name -> handle), keyed by app_name so _drop_apps can drop one deployment.
-        self.models: dict[str, dict[str, DeploymentHandle]] = {}
-        self.model_list: list[OpenAiModelCard] = []
-        self.expected_models: list[str] = []
-        # pipeline name -> {"config": raw pipeline, "app": its app, "ready": whether it can serve}
-        self.pipelines: dict[str, dict] = {}
-        self.mcp = McpRoute()
-        # pipeline app name -> its handle
-        self._pipeline_apps: dict[str, DeploymentHandle] = {}
         self._started_at = time.time()
         self._gateway_name = gateway_name
         # /v1/responses conversation state. Construction is inert (no Ray call, no
@@ -274,166 +271,19 @@ class ModelshipAPI:
         # Detached background:true drain tasks; held so they aren't GC'd mid-run.
         self._background_tasks: set[asyncio.Task] = set()
         stamp_gateway(gateway_name)
-        # Routing state is reconciled from the coordinator, the cluster-wide source
-        # of truth — not pushed by the driver (a push hits only one replica). Each
-        # replica runs a watch loop (started lazily on first request) that pulls a
-        # snapshot whenever the coordinator's per-gateway generation advances, so
-        # every replica — including restarted / autoscaled ones — converges.
-        self._gen = 0  # last coordinator generation this replica reconciled to
-        # the routing seq that snapshot came from, reported back with this replica's id on every poll
-        self._routing_seq: int | None = None
-        self._replica_id = serve.get_replica_context().replica_id.unique_id
-        self._watch_task: asyncio.Task | None = None
-        self._gateway_coord = None  # cached gateway-coordinator handle
-
-    def _register_deployment(self, app_name: str, model_name: str) -> None:
-        """Wire one deployment handle into the routing table. Raises if the app handle
-        isn't resolvable yet (e.g. controller lag / app not ready) so the caller can
-        retry this generation instead of skipping the model. Sync so the reconcile
-        applies atomically."""
-        handle = serve.get_app_handle(app_name)
-        if model_name not in self.models:
-            self.models[model_name] = {}
-            self.model_list.append(OpenAiModelCard(id=model_name))
-        self.models[model_name][app_name] = handle
-        logger.info("Registered deployment: %s (model: %s)", app_name, model_name)
-
-    def _drop_apps(self, app_names: list[str]) -> list[str]:
-        """Drop the given deployment app names from the routing tables. The owning
-        model is found by reverse lookup. When a model loses its last deployment its
-        model entry and card are also dropped. Returns the names of fully-removed
-        models."""
-        removed_models: list[str] = []
-        for app_name in app_names:
-            model_name = next((m for m, handles in self.models.items() if app_name in handles), None)
-            if model_name is None:
-                continue
-            handles = self.models[model_name]
-            del handles[app_name]
-            logger.info("Unregistered deployment: %s (model: %s)", app_name, model_name)
-            if not handles:
-                del self.models[model_name]
-                self.model_list = [c for c in self.model_list if c.id != model_name]
-                removed_models.append(model_name)
-        return removed_models
-
-    def _apply_routing(self, desired: dict[str, str]) -> None:
-        """Reconcile the routing table to `desired` ({app_name: model_name}): add
-        handles for newly-present apps and drop apps no longer present. Sync /
-        await-free → atomic w.r.t. in-flight requests.
-
-        Applies every app that can be registered (and any removals), then raises if
-        any could not be. The caller leaves `_gen` unadvanced so the watch loop
-        retries — re-pulling the latest snapshot — instead of skipping a model until
-        the next unrelated deploy."""
-        routed = {app for handles in self.models.values() for app in handles}
-
-        failed: list[str] = []
-        for app_name, model_name in desired.items():
-            if app_name in routed:
-                continue
-            try:
-                self._register_deployment(app_name, model_name)
-            except Exception:
-                logger.warning("gateway: deferring registration of %s (not ready yet)", app_name, exc_info=True)
-                failed.append(app_name)
-
-        stale = [app for app in routed if app not in desired]
-        if stale:
-            self._drop_apps(stale)
-
-        if failed:
-            raise RuntimeError(f"deployments not yet registerable: {failed}")
-
-    def _apply_snapshot(self, snapshot: dict) -> None:
-        """Apply a gateway coordinator routing snapshot to this replica (atomic mutation)."""
-        new_gen = snapshot.get("generation", self._gen)
-        # before the routes, which raise when an app isn't resolvable yet
-        self.expected_models = list(snapshot.get("expected", []))
-        self.pipelines = dict(snapshot.get("pipelines", {}))
-        self.mcp.update(snapshot.get("mcp"))
-        self._apply_routing(snapshot.get("models", {}))
-        self._gen = new_gen
-        self._routing_seq = snapshot.get("routing")
-        GATEWAY_RECONCILES_TOTAL.inc()
-
-    def _coord(self):
-        if self._gateway_coord is None:
-            self._gateway_coord = gateway_coordinator.get_or_create_gateway_coordinator()
-        return self._gateway_coord
-
-    async def _coord_async(self):
-        """Resolve (and cache) the gateway-coordinator handle without blocking the event
-        loop. Cached fast path is a no-op; only after a reset (coordinator restart) does
-        this do work, and get_or_create's synchronous GCS lookup can stall on a
-        recovering GCS — so hop it to a thread to keep concurrent requests flowing."""
-        if self._gateway_coord is None:
-            self._gateway_coord = await asyncio.to_thread(gateway_coordinator.get_or_create_gateway_coordinator)
-        return self._gateway_coord
-
-    def _ensure_watching(self) -> None:
-        """First-request hook: do one synchronous sync so this request isn't blocked
-        on the loop's first tick, then start the background watch loop (once)."""
-        if self._watch_task is not None:
-            return
-        self._sync_routing_blocking()
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return  # no running loop yet; a later in-loop call starts it
-        self._watch_task = loop.create_task(self._watch_loop())
-
-    def _sync_routing_blocking(self) -> bool:
-        """One-shot synchronous reconcile (first request). Blocking ray.get is fine
-        here — it runs at most once per request until the loop is established."""
-        try:
-            snapshot = cast(dict, ray.get(self._coord().get_routing.remote(self._gateway_name)))
-        except Exception:
-            self._gateway_coord = None  # re-resolve next time in case the handle went stale
-            logger.debug("gateway: initial routing sync deferred; coordinator unavailable", exc_info=True)
-            return False
-        try:
-            self._apply_snapshot(snapshot)
-        except Exception:
-            # A deployment isn't handle-able yet; defer to the watch loop rather than
-            # failing the first request. The replica stays not-ready until it retries.
-            logger.debug("gateway: initial routing apply deferred; deployment not ready", exc_info=True)
-            return False
-        return True
-
-    async def _watch_loop(self) -> None:
-        """Long-poll the coordinator and reconcile on every generation change. The
-        await happens on the actor call; the reconcile mutation is await-free so it
-        stays atomic w.r.t. in-flight requests."""
-        while True:
-            try:
-                coord = await self._coord_async()
-                gen = await coord.wait_for_change.remote(
-                    self._gateway_name, self._gen, replica_id=self._replica_id, routing=self._routing_seq
-                )
-                if gen != self._gen:
-                    snapshot = await coord.get_routing.remote(self._gateway_name)
-                    self._apply_snapshot(snapshot)
-            except asyncio.CancelledError:
-                return
-            except Exception:
-                self._gateway_coord = None
-                GATEWAY_WATCH_ERRORS_TOTAL.inc()
-                logger.debug("gateway: watch iteration failed; retrying", exc_info=True)
-                await asyncio.sleep(_WATCH_RETRY_S)
+        # The routing table comes from the gateway coordinator, which every replica follows, restarted and
+        # autoscaled ones included; a push from the driver would reach only one replica.
+        replica_id = serve.get_replica_context().replica_id.unique_id
+        self.routes = GatewayRoutes(gateway_name, replica_id, _GatewayRoutingMetrics())
+        self.routes.start()
 
     async def __del__(self):
-        task = getattr(self, "_watch_task", None)
-        if task is not None and not task.done():
-            task.cancel()
+        if routes := getattr(self, "routes", None):
+            await routes.close()
         # Serve calls this once the replica's requests drain, and kills it after graceful_shutdown_timeout_s.
         if background := list(getattr(self, "_background_tasks", ())):
             logger.info("gateway: waiting for %d background response(s) before this replica stops", len(background))
             await asyncio.gather(*background, return_exceptions=True)
-
-    async def list_deployments(self) -> dict[str, list[str]]:
-        """Return model_name -> list of deployment app_names currently registered."""
-        return {model_name: list(handles.keys()) for model_name, handles in self.models.items()}
 
     @staticmethod
     def _set_request_id(request_id: str) -> None:
@@ -450,21 +300,23 @@ class ModelshipAPI:
         identity_tier_var.set(tier)
         return identity
 
-    def _get_handle(self, model_name: str | None, tracker: RequestTracker) -> DeploymentHandle:
-        self._ensure_watching()
-        if model_name is None or model_name not in self.models:
-            if model_name in self.expected_models:
+    async def _get_handle(self, model_name: str | None, tracker: RequestTracker) -> DeploymentHandle:
+        """*model_name*'s handle; before this replica's first table a request waits a while for it, and a model the
+        gateway expects but nothing serves yet, or any model while there is no table, is 503."""
+        ready = await self.routes.ready()
+        if model_name is not None:
+            if (handle := self.routes.handle(model_name)) is not None:
+                return handle
+            if not ready or self.routes.state(model_name) == "starting":
                 tracker.finish("error", "model_not_ready")
                 raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="model not ready")
-            tracker.model = ""
-            tracker.finish("error", "model_not_found")
-            raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
-        # The gateway coordinator's table maps each model to one app.
-        return next(reversed(self.models[model_name].values()))
+        tracker.model = ""
+        tracker.finish("error", "model_not_found")
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
 
     def _configured_mcp(self, model: str | None) -> list[str]:
         """The configured MCP servers *model* selects, from the routing version."""
-        return self.mcp.servers(model)
+        return self.routes.mcp.servers(model)
 
     def _runs_on_mcp_app(self, request: ResponsesRequest) -> bool:
         """Whether the MCP app runs *request*: it has `mcp` tools, or its model selects configured servers."""
@@ -482,7 +334,7 @@ class ModelshipAPI:
     def _mcp_app(self, tracker: RequestTracker) -> DeploymentHandle:
         """The handle of the gateway's MCP app, which runs every request with `mcp` tools; 503 while it isn't
         ready. Ready at zero replicas too: the request then waits for one to start."""
-        handle = self.mcp.handle()
+        handle = self.routes.mcp.handle()
         if handle is None:
             tracker.finish("error", "mcp_not_ready")
             raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready")
@@ -595,10 +447,6 @@ class ModelshipAPI:
 
         return StreamingResponse(content=_stream(), media_type=stream_media_type)
 
-    async def check_health(self) -> None:
-        # Serve calls this periodically, so an idle replica still polls and reports its routing seq.
-        self._ensure_watching()
-
     @app.get("/health")
     async def health(self):
         return {
@@ -607,15 +455,14 @@ class ModelshipAPI:
         }
 
     def _readyz_body(self) -> dict:
-        self._ensure_watching()
-        expected = list(self.expected_models)
-        pending = [m for m in expected if m not in self.models] if expected else []
+        expected = self.routes.expected
+        pending = [m for m in expected if self.routes.state(m) != "serving"]
         ready = bool(expected) and len(pending) == 0
         return {
             "status": "ok",
             "ready": ready,
             "uptime_s": round(time.time() - self._started_at, 1),
-            "models_loaded": sorted(self.models.keys()),
+            "models_loaded": self.routes.models(),
             "models_expected": expected,
             "models_pending": pending,
         }
@@ -629,22 +476,30 @@ class ModelshipAPI:
 
     @app.get("/v1/models", response_model=OpenaiModelList)
     async def list_models(self):
-        self._ensure_watching()
-        return OpenaiModelList(data=self.model_list + self._pipeline_cards())
+        await self._require_table()
+        return OpenaiModelList(data=self._model_cards() + self._pipeline_cards())
 
     @app.get("/v1/models/{model}", response_model=OpenAiModelCard)
     async def model_info(self, model: str) -> OpenAiModelCard:
-        self._ensure_watching()
-        for card in self.model_list + self._pipeline_cards():
+        await self._require_table()
+        for card in self._model_cards() + self._pipeline_cards():
             if card.id == model:
                 return card
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
+
+    async def _require_table(self) -> None:
+        """Waits a while for this replica's first routing table; 503 when none comes."""
+        if not await self.routes.ready():
+            raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="models not ready")
+
+    def _model_cards(self) -> list[OpenAiModelCard]:
+        return [OpenAiModelCard(id=model) for model in self.routes.models()]
 
     def _pipeline_cards(self) -> list[OpenAiModelCard]:
         """A card for each pipeline whose app can serve; clients pass a realtime pipeline's name to /v1/realtime."""
         return [
             OpenAiModelCard(id=name, owned_by="modelship-pipeline")
-            for name, pipeline in sorted(self.pipelines.items())
+            for name, pipeline in sorted(self.routes.pipelines.items())
             if pipeline["ready"]
         ]
 
@@ -652,28 +507,14 @@ class ModelshipAPI:
     async def realtime_ws(self, websocket: WebSocket):
         """OpenAI Realtime over WebSocket, relayed to a realtime pipeline: `/v1/realtime?model=<pipeline>`.
         Experimental."""
-        self._ensure_watching()
+        await self.routes.ready()
         identity = self._set_identity(websocket)
-        await serve_relay(websocket, self.pipelines, self._pipeline_link, dict(websocket.headers), identity)
+        await serve_relay(websocket, self.routes.pipelines, self._pipeline_link, dict(websocket.headers), identity)
 
     def _pipeline_link(self, pipeline: str) -> _HandleLink | None:
         """A session's link to *pipeline*'s app, while the routing table has it ready."""
-        route = self.pipelines.get(pipeline)
-        app_name = route["app"] if route is not None and route["ready"] else None
-        if app_name is None:
-            return None
-        handle = self._pipeline_apps.get(app_name)
-        if handle is None:
-            try:
-                handle = serve.get_app_handle(app_name)
-            except Exception:
-                logger.warning("Pipeline %s: app %s isn't reachable yet", pipeline, app_name, exc_info=True)
-                return None
-            # one handle per app the table names now
-            live = {route["app"] for route in self.pipelines.values()}
-            self._pipeline_apps = {name: kept for name, kept in self._pipeline_apps.items() if name in live}
-            self._pipeline_apps[app_name] = handle
-        return _HandleLink(handle)
+        handle = self.routes.pipeline_handle(pipeline)
+        return _HandleLink(handle) if handle is not None else None
 
     @app.post("/v1/chat/completions")
     async def create_chat_completion(self, request: ChatCompletionRequest, raw_request: Request):
@@ -683,7 +524,7 @@ class ModelshipAPI:
         model = request.model or ""
         tracker = RequestTracker(model, "create_chat_completion")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             # Materialize any lazy pydantic ValidatorIterators (from Iterable-typed fields
             # like tool_calls) in place — they can't be pickled across the Ray boundary.
@@ -715,7 +556,7 @@ class ModelshipAPI:
         model = request.model or ""
         tracker = RequestTracker(model, "create_response")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
 
             if request.background and request.store is False:
@@ -887,7 +728,7 @@ class ModelshipAPI:
         tracker.model = model
 
         try:
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
         except HTTPException as exc:
             await websocket.send_text(error_ws_frame(_as_error_response(exc)))
             return
@@ -1028,7 +869,7 @@ class ModelshipAPI:
         model = request.model
         tracker = RequestTracker(model, "compact_response")
         with _recorded(tracker):
-            handle = self._get_handle(model, tracker)
+            handle = await self._get_handle(model, tracker)
             headers = dict(raw_request.headers)
 
             items = as_input_items(request.input) if request.input is not None else []
@@ -1087,7 +928,7 @@ class ModelshipAPI:
         model = request.model or ""
         tracker = RequestTracker(model, "create_embeddings")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             logger.info("embeddings model=%s", model)
             response_gen = handle.embed.options(stream=True).remote(
@@ -1103,7 +944,7 @@ class ModelshipAPI:
         model = request.model or ""
         tracker = RequestTracker(model, "create_transcriptions")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             logger.info("transcription model=%s", model)
             if request.stream and request.response_format in ("srt", "vtt", "verbose_json"):
@@ -1138,7 +979,7 @@ class ModelshipAPI:
         model = request.model or ""
         tracker = RequestTracker(model, "create_translations")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             logger.info("translation model=%s", model)
             if request.stream and request.response_format in ("srt", "vtt", "verbose_json"):
@@ -1174,7 +1015,7 @@ class ModelshipAPI:
         logger.log(TRACE, "speech full request: %s", request.model_dump_json())
         tracker = RequestTracker(request.model, "create_speech")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             response_gen = handle.speak.options(stream=True).remote(
                 request, CallContext(headers, None, req_id, identity)
@@ -1191,7 +1032,7 @@ class ModelshipAPI:
         )
         tracker = RequestTracker(request.model, "create_image")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             response_gen = handle.imagine.options(stream=True).remote(
                 request, CallContext(headers, None, req_id, identity)
@@ -1213,7 +1054,7 @@ class ModelshipAPI:
         )
         tracker = RequestTracker(request.model, "create_image_edit")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             # Read image bytes before crossing the process boundary — UploadFile is not serializable.
             # The bytes are passed separately; the request is reconstructed without the file fields.
@@ -1241,7 +1082,7 @@ class ModelshipAPI:
         logger.info("image_variation model=%s n=%d size=%s", request.model, request.n, request.size)
         tracker = RequestTracker(request.model, "create_image_variation")
         with _recorded(tracker):
-            handle = self._get_handle(request.model, tracker)
+            handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             # Read image bytes before crossing the process boundary — UploadFile is not serializable.
             # `image` is Optional on the model (to accept the `image[]` alias) but the validator

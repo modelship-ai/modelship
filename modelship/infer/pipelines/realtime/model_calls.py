@@ -8,9 +8,9 @@ from typing import Any, cast
 from ray.exceptions import RayActorError, RayTaskError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
+from modelship.deploy.routes import GatewayRoutes, ModelState
 from modelship.infer.infer_config import CallContext
 from modelship.infer.pipelines.realtime.calls import Answer
-from modelship.infer.pipelines.routes import ModelRoutes, ModelState
 from modelship.logging import get_logger
 from modelship.openai.protocol import (
     ErrorResponse,
@@ -64,7 +64,7 @@ async def _mark_disconnected(registry: Any, req_id: str) -> None:
 class ModelCalls:
     """A session's `PipelineCalls`. *routes* is the replica's model table."""
 
-    def __init__(self, routes: ModelRoutes, headers: dict[str, str], registry: Any, identity: str):
+    def __init__(self, routes: GatewayRoutes, headers: dict[str, str], registry: Any, identity: str):
         self._routes = routes
         self._headers = headers
         self._registry = registry
