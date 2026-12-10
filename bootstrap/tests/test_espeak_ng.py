@@ -1,0 +1,94 @@
+import os
+
+import pytest
+
+from mship_bootstrap import espeak_ng, paths
+from mship_bootstrap.variants import VARIANTS
+
+_CPU = VARIANTS["cpu"]
+
+
+@pytest.fixture
+def release_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("MSHIP_HOME", str(tmp_path))
+    monkeypatch.setattr(espeak_ng.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(espeak_ng.platform, "machine", lambda: "x86_64")
+    return os.path.join(paths.builds_dir("cpu"), "espeak-ng", espeak_ng._ESPEAK_NG_RELEASE)
+
+
+def _unpack(extract_dir: str, library: str = "libespeak-ng.so") -> None:
+    os.makedirs(os.path.join(extract_dir, "espeak-ng-data"))
+    open(os.path.join(extract_dir, library), "w").close()
+    open(os.path.join(extract_dir, "espeak-ng-data", "phondata"), "w").close()
+
+
+def _fake_fetch(fetched: list[str], library: str = "libespeak-ng.so"):
+    def fetch(url, sha256, archive_path, extract_dir, **kwargs):
+        fetched.append(url.rsplit("/", 1)[1])
+        _unpack(extract_dir, library)
+
+    return fetch
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "build", "library"),
+    [
+        ("Linux", "x86_64", "linux-x64", "libespeak-ng.so"),
+        ("Linux", "aarch64", "linux-arm64", "libespeak-ng.so"),
+        ("Darwin", "arm64", "macos-arm64", "libespeak-ng.dylib"),
+    ],
+)
+def test_provision_fetches_the_platforms_build(release_dir, monkeypatch, system, machine, build, library):
+    monkeypatch.setattr(espeak_ng.platform, "system", lambda: system)
+    monkeypatch.setattr(espeak_ng.platform, "machine", lambda: machine)
+    fetched: list[str] = []
+    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", _fake_fetch(fetched, library))
+    found = espeak_ng.provision(_CPU)
+    assert fetched == [f"espeak-ng-{espeak_ng._ESPEAK_NG_COMMIT[:10]}-{build}.tar.gz"]
+    extract_dir = os.path.join(release_dir, "extracted")
+    assert found == espeak_ng.EspeakNg(os.path.join(extract_dir, library), os.path.join(extract_dir, "espeak-ng-data"))
+
+
+def test_provision_keeps_a_complete_build(release_dir, monkeypatch):
+    _unpack(os.path.join(release_dir, "extracted"))
+    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
+    assert espeak_ng.provision(_CPU) is not None
+
+
+def test_provision_refuses_an_archive_without_data(release_dir, monkeypatch):
+    def fetch(url, sha256, archive_path, extract_dir, **kwargs):
+        os.makedirs(extract_dir)
+        open(os.path.join(extract_dir, "libespeak-ng.so"), "w").close()
+
+    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", fetch)
+    with pytest.raises(espeak_ng.EspeakNgError, match="espeak-ng-data"):
+        espeak_ng.provision(_CPU)
+
+
+def test_a_failed_download_is_an_espeak_ng_error(release_dir, monkeypatch):
+    def fetch(*args, **kwargs):
+        raise OSError("404")
+
+    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", fetch)
+    with pytest.raises(espeak_ng.EspeakNgError, match="404"):
+        espeak_ng.provision(_CPU)
+
+
+def test_an_unknown_platform_is_refused(release_dir, monkeypatch):
+    monkeypatch.setattr(espeak_ng.platform, "machine", lambda: "riscv64")
+    with pytest.raises(espeak_ng.EspeakNgError, match="no espeak-ng build for Linux/riscv64"):
+        espeak_ng.provision(_CPU)
+
+
+def test_thin_needs_none(release_dir, monkeypatch):
+    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
+    assert espeak_ng.provision(VARIANTS["thin"]) is None
+    assert espeak_ng.locate(VARIANTS["thin"]) is None
+
+
+def test_locate_never_downloads(release_dir, monkeypatch, capsys):
+    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
+    assert espeak_ng.locate(_CPU) is None
+    assert "mship bootstrap --cpu" in capsys.readouterr().err
+    _unpack(os.path.join(release_dir, "extracted"))
+    assert espeak_ng.locate(_CPU) is not None

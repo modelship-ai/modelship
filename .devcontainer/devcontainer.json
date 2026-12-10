@@ -41,7 +41,9 @@
     "HF_TOKEN": "${localEnv:HF_TOKEN}",
     "MSHIP_METRICS": "true",
     "MSHIP_LLAMA_SERVER_BIN": "/opt/mship/bin/llama-server.sh",
-    "MSHIP_SD_SERVER_BIN": "/opt/mship/bin/sd-server.sh"
+    "MSHIP_SD_SERVER_BIN": "/opt/mship/bin/sd-server.sh",
+    "MSHIP_ESPEAK_NG_LIB": "/opt/mship/espeak-ng/libespeak-ng.so",
+    "MSHIP_ESPEAK_NG_DATA": "/opt/mship/espeak-ng/espeak-ng-data"
   },
   "customizations": {
     "vscode": {

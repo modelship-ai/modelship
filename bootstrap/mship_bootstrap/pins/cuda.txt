@@ -1258,9 +1258,6 @@ pillow==13.0.0 \
     #   mship-engine
     #   torchvision
     #   vllm
-piper-phonemize @ https://github.com/csukuangfj/piper-phonemize/releases/download/v1.5.9/piper_phonemize-1.5.9-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl ; platform_machine == 'x86_64' and sys_platform == 'linux' \
-    --hash=sha256:1b2c95c6c98abb54e7388b8daa4bc41ab6e06fcad1e6f349342de07a87f780aa
-    # via mship-engine
 platformdirs==4.9.4 \
     --hash=sha256:1ec356301b7dc906d83f371c8f487070e99d3ccf9e501686456394622a01a934 \
     --hash=sha256:68a9a4619a666ea6439f2ff250c12a853cd1cbd5158d258bd824a7df6be2f868

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fetches modelship's pinned llama-server and sd-server builds via
-# bootstrap/mship_bootstrap/{llama_cpp,sd_cpp}.py (stdlib-only, imported straight from source),
+# Fetches modelship's pinned llama-server, sd-server and espeak-ng builds via
+# bootstrap/mship_bootstrap/{llama_cpp,sd_cpp,espeak_ng}.py (stdlib-only, imported straight from source),
 # since the `dev` Dockerfile target never runs `mship bootstrap`. Symlinks /.venv into the
 # envs/<variant>/.venv layout those modules expect, so they find torch's bundled CUDA libs.
 set -euo pipefail
@@ -45,3 +45,20 @@ PY
 
 provision llama_cpp llama-server
 provision sd_cpp sd-server
+
+# espeak-ng is a library and its data, not an executable: link the extracted build, whose layout remoteEnv names.
+python3 - "$OUT_FILE" <<'PY'
+import os
+import sys
+
+sys.path.insert(0, "/modelship/bootstrap")
+from mship_bootstrap import espeak_ng
+from mship_bootstrap.variants import VARIANTS
+
+found = espeak_ng.provision(VARIANTS["cuda"])
+with open(sys.argv[1], "w") as f:
+    f.write(os.path.dirname(found.library))
+PY
+ESPEAK_DIR=$(cat "$OUT_FILE")
+ln -sfn "$ESPEAK_DIR" "$MSHIP_HOME/espeak-ng"
+echo "espeak-ng ready: $MSHIP_HOME/espeak-ng -> $ESPEAK_DIR"
