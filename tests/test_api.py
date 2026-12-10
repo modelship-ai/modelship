@@ -85,6 +85,21 @@ class TestGetHandle:
         assert exc_info.value.status_code == 503
 
 
+class TestModelList:
+    @pytest.mark.asyncio
+    async def test_the_models_are_listed_sorted(self, api):
+        route_models(api, {"qwen": MagicMock(), "kokoro": MagicMock()})
+        assert [card.id for card in (await api.list_models()).data] == ["kokoro", "qwen"]
+
+    @pytest.mark.asyncio
+    async def test_no_table_is_503(self, api, monkeypatch):
+        monkeypatch.setattr(api.routes, "ready", AsyncMock(return_value=False))
+        for call in (api.list_models(), api.model_info("qwen")):
+            with pytest.raises(HTTPException) as exc_info:
+                await call
+            assert exc_info.value.status_code == 503
+
+
 class TestReadyz:
     def test_ready_once_every_expected_model_is_served(self, api):
         route_models(api, {}, expected=["qwen"])

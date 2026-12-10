@@ -476,16 +476,21 @@ class ModelshipAPI:
 
     @app.get("/v1/models", response_model=OpenaiModelList)
     async def list_models(self):
-        await self.routes.ready()
+        await self._require_table()
         return OpenaiModelList(data=self._model_cards() + self._pipeline_cards())
 
     @app.get("/v1/models/{model}", response_model=OpenAiModelCard)
     async def model_info(self, model: str) -> OpenAiModelCard:
-        await self.routes.ready()
+        await self._require_table()
         for card in self._model_cards() + self._pipeline_cards():
             if card.id == model:
                 return card
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
+
+    async def _require_table(self) -> None:
+        """Waits a while for this replica's first routing table; 503 when none comes."""
+        if not await self.routes.ready():
+            raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="models not ready")
 
     def _model_cards(self) -> list[OpenAiModelCard]:
         return [OpenAiModelCard(id=model) for model in self.routes.models()]
