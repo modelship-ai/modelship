@@ -25,7 +25,7 @@ def test_dockerfile_carries_no_pin_of_its_own():
 def test_server_build_url_embeds_pinned_tag():
     for server in llama_cpp._SERVER_BUILDS.values():
         assert llama_cpp._LLAMA_CPP_TAG in server.url
-        assert server.url.startswith(f"https://github.com/{llama_cpp._LLAMA_CPP_BUILDS_REPO}/")
+        assert server.url.startswith(f"https://github.com/{llama_cpp._ENGINE_BUILDS_REPO}/")
 
 
 def test_release_is_a_build_of_the_pinned_tag():
@@ -42,7 +42,7 @@ def test_backends_come_from_the_same_build():
     different tag is an ABI mismatch."""
     for backend in llama_cpp._GGML_BACKENDS.values():
         assert llama_cpp._LLAMA_CPP_TAG in backend.url
-        assert backend.url.startswith(f"https://github.com/{llama_cpp._LLAMA_CPP_BUILDS_REPO}/")
+        assert backend.url.startswith(f"https://github.com/{llama_cpp._ENGINE_BUILDS_REPO}/")
 
 
 def test_every_backend_has_a_server_build_to_layer_over():

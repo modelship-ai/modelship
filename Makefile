@@ -63,7 +63,7 @@ llama-cpp-bump:
 		echo "Error: $$BRANCH differs from origin/$$BRANCH; push it first (the workflow runs the pushed branch)" >&2; exit 1; fi; \
 	gh workflow run llama-cpp-build.yml --ref "$$BRANCH" -f tag=$(TAG) $(if $(REBUILD),-f rebuild=$(REBUILD)) && \
 	echo "Triggered llama.cpp build for $(TAG) on $$BRANCH (~1h, gated on the CUDA job); its pin PR targets $$BRANCH."
-	@echo "Publishes https://github.com/modelship-ai/llama-cpp-builds/releases/tag/llamacpp-$(TAG)$(if $(REBUILD),-r$(REBUILD))"
+	@echo "Publishes https://github.com/modelship-ai/engine-builds/releases/tag/llamacpp-$(TAG)$(if $(REBUILD),-r$(REBUILD))"
 
 sd-cpp-bump:
 	@if [ -z "$(TAG)" ]; then echo "Error: usage: make sd-cpp-bump TAG=master-1106-532d2c1 [REBUILD=2]" >&2; exit 1; fi

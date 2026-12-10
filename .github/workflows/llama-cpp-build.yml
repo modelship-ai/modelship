@@ -17,7 +17,7 @@ concurrency:
   group: llama-cpp-build
 
 env:
-  LLAMA_CPP_BUILDS_REPO: modelship-ai/llama-cpp-builds
+  ENGINE_BUILDS_REPO: modelship-ai/engine-builds
   RELEASE: llamacpp-${{ inputs.tag }}${{ inputs.rebuild && format('-r{0}', inputs.rebuild) || '' }}
   CMAKE_ARGS: "-DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DGGML_RPC=ON"
   CUDA_VERSION_DASH: 13-0
@@ -30,18 +30,18 @@ jobs:
       # Publishing is the last step of a ~2h build, so fail on a bad token now.
       - name: Check publish token and release slot
         env:
-          GH_TOKEN: ${{ secrets.LLAMA_CPP_BUILDS_TOKEN }}
+          GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::LLAMA_CPP_BUILDS_TOKEN is unset"
+            echo "::error::ENGINE_BUILDS_TOKEN is unset"
             exit 1
           fi
-          PUSH=$(gh api "repos/${LLAMA_CPP_BUILDS_REPO}" --jq .permissions.push 2>/dev/null || echo denied)
+          PUSH=$(gh api "repos/${ENGINE_BUILDS_REPO}" --jq .permissions.push 2>/dev/null || echo denied)
           if [ "$PUSH" != "true" ]; then
-            echo "::error::LLAMA_CPP_BUILDS_TOKEN cannot write to ${LLAMA_CPP_BUILDS_REPO} (permissions.push=${PUSH}). A fine-grained PAT needs Contents: Read and write on that repo and, for an org-owned repo, org approval; a classic PAT needs the public_repo scope."
+            echo "::error::ENGINE_BUILDS_TOKEN cannot write to ${ENGINE_BUILDS_REPO} (permissions.push=${PUSH}). A fine-grained PAT needs Contents: Read and write on that repo and, for an org-owned repo, org approval; a classic PAT needs the public_repo scope."
             exit 1
           fi
-          if gh release view "${RELEASE}" --repo "${LLAMA_CPP_BUILDS_REPO}" >/dev/null 2>&1; then
+          if gh release view "${RELEASE}" --repo "${ENGINE_BUILDS_REPO}" >/dev/null 2>&1; then
             echo "::error::release ${RELEASE} already exists — pass a new rebuild number to build ${{ inputs.tag }} again"
             exit 1
           fi
@@ -399,7 +399,7 @@ jobs:
 
       - name: Publish release
         env:
-          GH_TOKEN: ${{ secrets.LLAMA_CPP_BUILDS_TOKEN }}
+          GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
         run: |
           TAG=${{ inputs.tag }}
           cd dist
@@ -425,7 +425,8 @@ jobs:
             echo '```'
           } > notes.md
           gh release create "${RELEASE}" \
-            --repo "${LLAMA_CPP_BUILDS_REPO}" \
+            --repo "${ENGINE_BUILDS_REPO}" \
+            --target main \
             --title "llama.cpp ${RELEASE#llamacpp-}" \
             --notes-file notes.md \
             --prerelease \
@@ -436,6 +437,21 @@ jobs:
         with:
           name: checksums
           path: dist/*.sha256
+
+  # Its own job, so a README push that fails never holds the pin back.
+  readme:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout modelship
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Point the engine-builds README at this release
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
+        run: .github/scripts/publish-engine-builds-row.sh llamacpp '`llama-server` + ggml CUDA/Vulkan backends' ggml-org/llama.cpp llama-cpp-build.yml
 
   pin:
     needs: publish
@@ -505,7 +521,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --base "${{ github.ref_name }}" \
             --title "build: bump llama.cpp to ${BUILD}" \
-            --body "Own-CI build published: https://github.com/${LLAMA_CPP_BUILDS_REPO}/releases/tag/${RELEASE}
+            --body "Own-CI build published: https://github.com/${ENGINE_BUILDS_REPO}/releases/tag/${RELEASE}
 
           Native installs and all three Docker variants fetch these same tarballs, so this bumps both in one go." \
             || echo "PR create failed or already exists for branch $BRANCH"

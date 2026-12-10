@@ -251,6 +251,23 @@ jobs:
           name: checksums
           path: dist/*.sha256
 
+  # Its own job, so a README push that fails never holds the pin back.
+  readme:
+    needs: [preflight, publish]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE: ${{ needs.preflight.outputs.release }}
+    steps:
+      - name: Checkout modelship
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Point the engine-builds README at this release
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
+        run: .github/scripts/publish-engine-builds-row.sh espeakng '`libespeak-ng` + `espeak-ng-data`' espeak-ng/espeak-ng espeak-ng-build.yml
+
   pin:
     needs: [preflight, publish]
     runs-on: ubuntu-latest
