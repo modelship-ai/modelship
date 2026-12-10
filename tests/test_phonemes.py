@@ -203,6 +203,12 @@ class TestEspeakNgLibrary:
             "hˈaʊ ɑːɹ juː?",  # noqa: RUF001
         ]
 
+    def test_every_clause_terminator_puts_its_punctuation_back(self, espeak):
+        """`_PUNCTUATION` copies translate.h's internal CLAUSE_* values: a bump that renumbers them drops marks."""
+        out = ["".join(s) for s in espeak.phonemize("One, two: three; four! Five? Six.", "en-us")]
+        assert ["".join(c for c in s if c in ".,?!:;") for s in out] == [",:;!", "?", "."]
+        assert all(mark in out[0] for mark in (", ", ": ", "; "))
+
     def test_survives_the_input_that_crashed_1_52_0(self, espeak):
         assert espeak.phonemize(":-\u0960", "es")
 
