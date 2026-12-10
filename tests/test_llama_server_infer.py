@@ -225,16 +225,21 @@ class TestContext:
             infer.shutdown()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("slot_ctx", "n_ctx", "budget"), [(8192, None, 8092), (None, 4096, 3996)])
-    async def test_truncation_budget_is_the_slots_context(self, monkeypatch, slot_ctx, n_ctx, budget):
+    @pytest.mark.parametrize(
+        ("slot_ctx", "n_ctx", "max_output_tokens", "budget"),
+        [(8192, None, 100, 8092), (None, 4096, 100, 3996), (8192, None, None, 8191)],
+    )
+    async def test_truncation_budget_is_the_slots_context(
+        self, monkeypatch, slot_ctx, n_ctx, max_output_tokens, budget
+    ):
         kwargs = {} if n_ctx is None else {"n_ctx": n_ctx}
         infer = _infer_with_client(lambda request: httpx.Response(500), preflight=False, **kwargs)
         if slot_ctx is not None:
             infer._slot_ctx = slot_ctx
         truncate = AsyncMock(side_effect=lambda messages, budget, count: messages)
-        with patch.object(llama_server_infer, "truncate_messages_to_fit", truncate):
+        with patch.object(base_infer, "truncate_messages_to_fit", truncate):
             await infer._prepare_responses(
-                _responses_request(truncation="auto", max_output_tokens=100), RawRequestProxy(None, {})
+                _responses_request(truncation="auto", max_output_tokens=max_output_tokens), RawRequestProxy(None, {})
             )
         assert truncate.call_args.args[1] == budget
 
@@ -242,7 +247,7 @@ class TestContext:
     async def test_an_unknown_context_skips_truncation(self, monkeypatch):
         infer = _infer_with_client(lambda request: httpx.Response(500), preflight=False)
         truncate = AsyncMock()
-        with patch.object(llama_server_infer, "truncate_messages_to_fit", truncate):
+        with patch.object(base_infer, "truncate_messages_to_fit", truncate):
             await infer._prepare_responses(_responses_request(truncation="auto"), RawRequestProxy(None, {}))
         truncate.assert_not_called()
 

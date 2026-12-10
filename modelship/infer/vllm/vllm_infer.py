@@ -61,7 +61,7 @@ from vllm.v1.engine.async_llm import AsyncLLM as VllmAsyncLLM
 from modelship.hardware import discover_hardware
 from modelship.hardware.budget import log_budget, memory_budget
 from modelship.hardware.limits import resolve_gpu_memory_utilization
-from modelship.infer.base_infer import MINIMAL_WAV, BaseInfer, ClientDisconnectedError
+from modelship.infer.base_infer import MINIMAL_WAV, BaseInfer, ClientDisconnectedError, ContentSupport, TokenCounter
 from modelship.infer.infer_config import (
     ModelshipModelConfig,
     ModelUsecase,
@@ -98,19 +98,12 @@ from modelship.openai.protocol import (
     create_error_response,
     encode_error_sse,
 )
-from modelship.openai.protocol.responses.adapter import (
-    UnsupportedResponsesFeatureError,
-    responses_request_to_chat,
-)
 from modelship.openai.utils.chat import (
     ParsedChatOutput,
-    UnsupportedContentError,
     build_from_parsed,
     encode_chat_sse_chunk,
-    normalize_chat_messages,
-    truncate_messages_to_fit,
 )
-from modelship.openai.utils.responses import build_response_from_parsed, responses_validation_error
+from modelship.openai.utils.responses import build_response_from_parsed
 from modelship.preflight import recommend_and_merge
 from modelship.utils import base_request_id
 from modelship.utils.socket_dir import session_socket_dir
@@ -702,26 +695,37 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
             else None
         )
 
-    async def _prepare_chat(
+    def _accepts_chat(self) -> bool:
+        return hasattr(self, "openai_serving_render")
+
+    def _content_support(self) -> ContentSupport:
+        return ContentSupport(image=self._caps.supports_image, audio=self._caps.supports_audio)
+
+    def _context_length(self) -> int | None:
+        return self.vllm_config.model_config.max_model_len
+
+    def _token_counter(self, request: ChatCompletionRequest) -> TokenCounter:
+        tokenizer = cast(Any, self._tokenizer)
+        tools = request.model_dump(exclude_none=True).get("tools")
+        template_kwargs = self.openai_serving_render.effective_chat_template_kwargs(
+            engine_ops.build_vllm_request(request)
+        )
+        template_args = {"add_generation_prompt": True, "tools": tools, **template_kwargs, "tokenize": False}
+
+        async def count(messages: list[dict]) -> int:
+            prompt = tokenizer.apply_chat_template(messages, **template_args)
+            return len(tokenizer.encode(prompt, add_special_tokens=False))
+
+        return count
+
+    async def _build_chat(
         self, request: ChatCompletionRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | _VllmPrepared:
-        if not hasattr(self, "openai_serving_render"):
-            return await super()._prepare_chat(request, raw_request)
-        try:
-            request.messages = normalize_chat_messages(
-                request.messages,
-                supports_image=self._caps.supports_image,
-                supports_audio=self._caps.supports_audio,
-            )
-        except UnsupportedContentError as exc:
-            return _to_error_response(exc)
         try:
             vllm_request = engine_ops.build_vllm_request(request, cache_salt=raw_request.identity)
         except ValidationError as exc:
             logger.info("Validation error building vllm request: %s", exc)
-            return create_error_response(
-                message=str(exc), err_type="invalid_request_error", status_code=HTTPStatus.BAD_REQUEST
-            )
+            return create_error_response(message=str(exc), err_type="invalid_request_error")
         except VllmValidationError as exc:
             logger.info("Validation error building vllm request: %s", exc)
             return _to_error_response(exc)
@@ -855,60 +859,6 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
             finish_reasons=finish_reasons,
             logprobs=logprobs_list,
         )
-
-    async def _prepare_responses(
-        self, request: ResponsesRequest, raw_request: RawRequestProxy
-    ) -> ErrorResponse | _VllmPrepared:
-        if not hasattr(self, "openai_serving_render"):
-            return await super()._prepare_responses(request, raw_request)
-
-        try:
-            chat_request = responses_request_to_chat(request)
-        except UnsupportedResponsesFeatureError as e:
-            return _to_error_response(e)
-        except ValidationError as e:
-            return responses_validation_error(e)
-
-        try:
-            chat_request.messages = normalize_chat_messages(
-                chat_request.messages,
-                supports_image=self._caps.supports_image,
-                supports_audio=self._caps.supports_audio,
-            )
-        except UnsupportedContentError as exc:
-            return _to_error_response(exc)
-
-        chat_request.stream = request.stream or False
-        try:
-            vllm_request = engine_ops.build_vllm_request(chat_request, cache_salt=raw_request.identity)
-            if request.truncation == "auto":
-                tokenizer = cast(Any, self._tokenizer)
-                tools = chat_request.model_dump(exclude_none=True).get("tools")
-                template_kwargs = self.openai_serving_render.effective_chat_template_kwargs(vllm_request)
-
-                async def _count_tokens(msgs: list[dict]) -> int:
-                    template_args = {
-                        "add_generation_prompt": True,
-                        "tools": tools,
-                        **template_kwargs,
-                        "tokenize": False,
-                    }
-                    prompt = tokenizer.apply_chat_template(msgs, **template_args)
-                    return len(tokenizer.encode(prompt, add_special_tokens=False))
-
-                budget = self.vllm_config.model_config.max_model_len - (request.max_output_tokens or 0)
-                truncated = await truncate_messages_to_fit(chat_request.messages, budget, _count_tokens)
-                if truncated is not chat_request.messages:
-                    chat_request.messages = truncated
-                    vllm_request = engine_ops.build_vllm_request(chat_request, cache_salt=raw_request.identity)
-        except ValidationError as exc:
-            # Same 400 as the `responses_request_to_chat` failure above.
-            logger.info("Validation error building vllm request: %s", exc)
-            return responses_validation_error(exc)
-        except VllmValidationError as exc:
-            logger.info("Validation error building vllm request: %s", exc)
-            return _to_error_response(exc)
-        return await self._render_bundle(vllm_request)
 
     async def _create_response_no_stream(
         self,
