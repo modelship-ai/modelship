@@ -283,8 +283,8 @@ class TestRefusals:
     @pytest.mark.asyncio
     async def test_a_model_call_outside_the_usecase_is_refused(self):
         base = _Base()
-        assert [item async for item in base.generate(MagicMock(), {}, None)] == [base_infer._NOT_SUPPORTED]
-        assert [item async for item in base.speak(MagicMock(), {}, None)] == [base_infer._NOT_SUPPORTED]
+        assert [item async for item in base.generate(MagicMock(), MagicMock())] == [base_infer._NOT_SUPPORTED]
+        assert [item async for item in base.speak(MagicMock(), MagicMock())] == [base_infer._NOT_SUPPORTED]
         assert await base.stt_capabilities() is None
 
     @pytest.mark.asyncio

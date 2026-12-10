@@ -20,22 +20,20 @@ class DeploymentBase:
         """The request router of *config*'s app."""
         return Routing(AffinityRouter)
 
-    async def generate(self, request, request_headers, disconnect_registry, request_id=None, identity=None):
+    async def generate(self, request, call):
         yield _NOT_SUPPORTED
 
     async def respond(self, request, call, response_id=None):
         yield _NOT_SUPPORTED
 
-    async def embed(self, request, request_headers, disconnect_registry, request_id=None, identity=None):
+    async def embed(self, request, call):
         yield _NOT_SUPPORTED
 
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
         return None
 
-    async def transcribe(
-        self, audio_data, request, request_headers, disconnect_registry, request_id=None, identity=None
-    ):
+    async def transcribe(self, audio_data, request, call):
         yield _NOT_SUPPORTED
 
     async def transcribe_push(self, key, pcm, rate, options, request_id=None, identity=None):
@@ -49,25 +47,19 @@ class DeploymentBase:
     async def transcribe_close(self, key: str) -> None:
         """Drops streamed transcription *key*."""
 
-    async def translate(
-        self, audio_data, request, request_headers, disconnect_registry, request_id=None, identity=None
-    ):
+    async def translate(self, audio_data, request, call):
         yield _NOT_SUPPORTED
 
-    async def speak(self, request, request_headers, disconnect_registry, request_id=None, identity=None):
+    async def speak(self, request, call):
         yield _NOT_SUPPORTED
 
-    async def imagine(self, request, request_headers, disconnect_registry, request_id=None, identity=None):
+    async def imagine(self, request, call):
         yield _NOT_SUPPORTED
 
-    async def edit_image(
-        self, image_data, mask_data, request, request_headers, disconnect_registry, request_id=None, identity=None
-    ):
+    async def edit_image(self, image_data, mask_data, request, call):
         yield _NOT_SUPPORTED
 
-    async def vary_image(
-        self, image_data, request, request_headers, disconnect_registry, request_id=None, identity=None
-    ):
+    async def vary_image(self, image_data, request, call):
         yield _NOT_SUPPORTED
 
     async def realtime(self, opening: RealtimeOpening) -> AsyncIterator[RealtimeFrame]:
