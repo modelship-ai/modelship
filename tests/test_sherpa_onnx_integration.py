@@ -10,7 +10,6 @@ import wave
 import httpx
 import pytest
 
-import openai
 from modelship.infer.sherpa_onnx.registry import REGISTRY
 from tests.conftest import run_on_cluster, serve_apps
 
@@ -164,13 +163,10 @@ class TestSherpaOnnxMultiLang:
         assert "washed" in text
         assert "hand" in text
 
-    def test_hostile_input_does_not_kill_the_replica(self, client):
-        # A short string that segfaults espeak: the helper process dies, the
-        # request fails, and the replica keeps serving.
-        with pytest.raises(openai.APIError):
-            self._speak(client, "ef_dora", ":-ॠ")
-        recovered = self._speak(client, "af_heart", "Still serving after the crash.")
-        assert recovered.startswith(b"RIFF")
+    def test_input_that_crashed_espeak_1_52_is_spoken(self, client):
+        # espeak-ng/espeak-ng#2639: segfaulted espeak-ng 1.52.0 and piper-phonemize's fork.
+        assert self._speak(client, "ef_dora", ":-ॠ").startswith(b"RIFF")
+        assert self._speak(client, "af_heart", "Still serving.").startswith(b"RIFF")
 
 
 def _silence(seconds: float, rate: int) -> bytes:
