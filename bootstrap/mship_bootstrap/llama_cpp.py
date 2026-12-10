@@ -20,8 +20,8 @@ from .variants import Variant
 # Own-CI builds for every platform; see .github/workflows/llama-cpp-build.yml.
 _LLAMA_CPP_TAG = "b12981"
 _LLAMA_CPP_RELEASE = "llamacpp-b12981"
-_LLAMA_CPP_BUILDS_REPO = "modelship-ai/llama-cpp-builds"
-_LLAMA_CPP_RELEASE_URL = f"https://github.com/{_LLAMA_CPP_BUILDS_REPO}/releases/download/{_LLAMA_CPP_RELEASE}"
+_ENGINE_BUILDS_REPO = "modelship-ai/engine-builds"
+_LLAMA_CPP_RELEASE_URL = f"https://github.com/{_ENGINE_BUILDS_REPO}/releases/download/{_LLAMA_CPP_RELEASE}"
 
 # Line-anchored: llama-cpp-build.yml's pin job rewrites these by sed.
 _SHA256_LINUX_X64 = "03b19b6774686641e1e688cf2c02009a93945562daab5e0c1581efe65a41d9e0"

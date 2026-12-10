@@ -318,6 +318,21 @@ jobs:
           name: checksums
           path: dist/*.sha256
 
+  # Its own job, so a README push that fails never holds the pin back.
+  readme:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout modelship
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Point the engine-builds README at this release
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
+        run: .github/scripts/publish-engine-builds-row.sh sdcpp '`sd-server`' leejet/stable-diffusion.cpp sd-cpp-build.yml
+
   pin:
     needs: publish
     runs-on: ubuntu-latest
