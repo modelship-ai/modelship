@@ -8,7 +8,7 @@ BOOTSTRAP_DIR ?= $(HOME)/.cache/mship-bootstrap
 # A variant runs the integration tests with no variant mark, plus those marked with it.
 VARIANT_TESTS = $(if $(filter-out cpu,$(VARIANT)),$(VARIANT) or )not (cuda or vulkan or metal)
 
-.PHONY: unit-test integration wheel bootstrap lint lint-fix pins release-patch release-minor release-major _release llama-cpp-bump sd-cpp-bump
+.PHONY: unit-test integration wheel bootstrap lint lint-fix pins release-patch release-minor release-major _release llama-cpp-bump sd-cpp-bump espeak-ng-bump
 
 unit-test:
 	uv run pytest tests/ -v -m "not integration"
@@ -75,6 +75,17 @@ sd-cpp-bump:
 	gh workflow run sd-cpp-build.yml --ref "$$BRANCH" -f tag=$(TAG) $(if $(REBUILD),-f rebuild=$(REBUILD)) && \
 	echo "Triggered stable-diffusion.cpp build for $(TAG) on $$BRANCH (~80 min, gated on the CUDA jobs); its pin PR targets $$BRANCH."
 	@echo "Publishes https://github.com/modelship-ai/engine-builds/releases/tag/sdcpp-$(TAG)$(if $(REBUILD),-r$(REBUILD))"
+
+espeak-ng-bump:
+	@if [ -z "$(COMMIT)" ]; then echo "Error: usage: make espeak-ng-bump COMMIT=<full espeak-ng/espeak-ng sha> [REBUILD=2]" >&2; exit 1; fi
+	@BRANCH=$$(git branch --show-current); \
+	if [ -z "$$BRANCH" ]; then echo "Error: HEAD is detached; check out a branch" >&2; exit 1; fi; \
+	git fetch -q origin "$$BRANCH" 2>/dev/null || { echo "Error: $$BRANCH is not on origin; push it first" >&2; exit 1; }; \
+	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse FETCH_HEAD)" ]; then \
+		echo "Error: $$BRANCH differs from origin/$$BRANCH; push it first (the workflow runs the pushed branch)" >&2; exit 1; fi; \
+	gh workflow run espeak-ng-build.yml --ref "$$BRANCH" -f commit=$(COMMIT) $(if $(REBUILD),-f rebuild=$(REBUILD)) && \
+	echo "Triggered espeak-ng build for $(COMMIT) on $$BRANCH; its pin PR targets $$BRANCH."
+	@echo "Publishes https://github.com/modelship-ai/engine-builds/releases/tag/espeakng-$(shell echo $(COMMIT) | cut -c1-10)$(if $(REBUILD),-r$(REBUILD))"
 
 release-patch:
 	$(eval NEW_VERSION := $(MAJOR).$(MINOR).$(shell echo $$(($(PATCH)+1))))
