@@ -47,6 +47,22 @@ jobs:
           echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
           echo "release=espeakng-${BUILD}${REBUILD:+-r${REBUILD}}" >> "$GITHUB_OUTPUT"
 
+      # The pin job runs after the release is published, so a branch it couldn't pin fails here, before anything is built.
+      - name: Checkout modelship
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          sparse-checkout: bootstrap/mship_bootstrap
+          sparse-checkout-cone-mode: true
+
+      - name: Check the branch has the pin file
+        run: |
+          PIN=bootstrap/mship_bootstrap/espeak_ng.py
+          test -f "$PIN" || { echo "::error::${PIN} is missing on ${GITHUB_REF_NAME}; run the build from a branch that has it"; exit 1; }
+          for VAR in _ESPEAK_NG_COMMIT _ESPEAK_NG_RELEASE _SHA256_LINUX_X64 _SHA256_LINUX_ARM64 _SHA256_MACOS_ARM64; do
+            grep -q "^${VAR} = " "$PIN" || { echo "::error::${PIN} has no ${VAR} line for the pin job to rewrite"; exit 1; }
+          done
+
       - name: Check publish token and release slot
         env:
           GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
