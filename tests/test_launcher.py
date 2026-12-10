@@ -317,6 +317,7 @@ class TestCmdInfo:
         assert "cache: /tmp/cache" in out
         assert "llama-server: unset" in out
         assert "sd-server: unset" in out
+        assert "espeak-ng: unset" in out
 
     def test_reports_an_unset_variant(self, capsys):
         with (
@@ -342,6 +343,14 @@ class TestCmdInfo:
         ):
             launcher._cmd_info()
         assert "sd-server: /builds/cuda/sd-server.sh" in capsys.readouterr().out
+
+    def test_prints_inherited_espeak_ng_lib(self, capsys):
+        with (
+            patch.dict(os.environ, {"MSHIP_ESPEAK_NG_LIB": "/builds/cpu/libespeak-ng.so"}, clear=True),
+            patch.object(launcher, "resolve_cache_root", return_value="/tmp/cache"),
+        ):
+            launcher._cmd_info()
+        assert "espeak-ng: /builds/cpu/libespeak-ng.so" in capsys.readouterr().out
 
 
 class TestCmdInfoCluster:

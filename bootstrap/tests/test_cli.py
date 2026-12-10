@@ -6,6 +6,8 @@ import pytest
 from mship_bootstrap import cli, paths, variants
 from mship_bootstrap.variants import VARIANTS
 
+_ESPEAK_NG = cli.espeak_ng.EspeakNg("/builds/espeak-ng/libespeak-ng.so", "/builds/espeak-ng/espeak-ng-data")
+
 
 @pytest.fixture
 def provisioned(tmp_path, monkeypatch):
@@ -25,6 +27,8 @@ def provisioned(tmp_path, monkeypatch):
         patch.object(cli.llama_cpp, "locate", return_value="/builds/llama-server.sh"),
         patch.object(cli.sd_cpp, "provision", return_value="/builds/sd-server.sh"),
         patch.object(cli.sd_cpp, "locate", return_value="/builds/sd-server.sh"),
+        patch.object(cli.espeak_ng, "provision", return_value=_ESPEAK_NG),
+        patch.object(cli.espeak_ng, "locate", return_value=_ESPEAK_NG),
         patch.object(cli.tflite, "provision", return_value=None),
         patch.object(cli.tflite, "locate", return_value=None),
         patch("os.execve") as execve,
@@ -112,6 +116,17 @@ class TestEngineEnvironment:
         cli.main(["deploy", "--cpu"])
         env = provisioned.call_args[0][2]
         assert env["MSHIP_SD_SERVER_BIN"] == "/builds/sd-server.sh"
+
+    def test_espeak_ng_is_set_before_exec(self, provisioned):
+        cli.main(["deploy", "--cpu"])
+        env = provisioned.call_args[0][2]
+        assert env["MSHIP_ESPEAK_NG_LIB"] == "/builds/espeak-ng/libespeak-ng.so"
+        assert env["MSHIP_ESPEAK_NG_DATA"] == "/builds/espeak-ng/espeak-ng-data"
+
+    def test_no_espeak_ng_leaves_its_variables_unset(self, provisioned):
+        cli.espeak_ng.locate.return_value = None
+        cli.main(["deploy", "--thin"])
+        assert "MSHIP_ESPEAK_NG_LIB" not in provisioned.call_args[0][2]
 
     def test_the_tflite_library_is_set_before_exec_where_there_is_one(self, provisioned):
         cli.main(["deploy", "--cpu"])
@@ -231,11 +246,13 @@ class TestThinSkipsLlamaServer:
         cli.main(["bootstrap", "--thin"])
         cli.llama_cpp.provision.assert_not_called()
         cli.sd_cpp.provision.assert_not_called()
+        cli.espeak_ng.provision.assert_not_called()
 
     def test_serving_variants_still_provision(self, provisioned):
         cli.main(["bootstrap", "--cpu"])
         cli.llama_cpp.provision.assert_called_once()
         cli.sd_cpp.provision.assert_called_once()
+        cli.espeak_ng.provision.assert_called_once()
 
     def test_thin_deploys_without_looking_for_one(self, provisioned):
         cli.main(["deploy", "--thin"])
@@ -280,6 +297,12 @@ class TestBootstrap:
 
     def test_a_failed_sd_server_download_fails_the_bootstrap(self, provisioned):
         cli.sd_cpp.provision.side_effect = cli.sd_cpp.SdCppError("error: stable-diffusion.cpp provisioning failed: 404")
+        with pytest.raises(SystemExit, match="404"):
+            cli.main(["bootstrap", "--cpu"])
+        assert not os.path.exists(paths.env_file())
+
+    def test_a_failed_espeak_ng_download_fails_the_bootstrap(self, provisioned):
+        cli.espeak_ng.provision.side_effect = cli.espeak_ng.EspeakNgError("error: espeak-ng provisioning failed: 404")
         with pytest.raises(SystemExit, match="404"):
             cli.main(["bootstrap", "--cpu"])
         assert not os.path.exists(paths.env_file())

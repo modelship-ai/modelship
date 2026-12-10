@@ -108,6 +108,7 @@ def _cmd_info() -> None:
 
     print(f"llama-server: {os.environ.get('MSHIP_LLAMA_SERVER_BIN') or 'unset'}")
     print(f"sd-server: {os.environ.get('MSHIP_SD_SERVER_BIN') or 'unset'}")
+    print(f"espeak-ng: {os.environ.get('MSHIP_ESPEAK_NG_LIB') or 'unset'}")
     variant = os.environ.get("MSHIP_VARIANT")
     if variant in ("cuda", "vulkan", "metal"):
         _print_gpus(variant)
