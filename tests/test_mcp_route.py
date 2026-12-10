@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from modelship.openai.mcp import route as route_module
+from modelship.deploy import app_handles as route_module
 from modelship.openai.mcp.route import McpRoute
 
 

@@ -27,7 +27,7 @@ from modelship.openai.protocol.responses.schemas import CompactionItem, CompactR
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils.responses import build_compaction, build_summarization_request
 from modelship.state import MemoryStoreActor
-from tests.conftest import build_gateway
+from tests.conftest import build_gateway, route_models
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -232,7 +232,6 @@ def api(compaction_key):
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         inst = build_gateway("test-gateway")
-        inst._watch_task = MagicMock()
         inst._state_store = _MemoryStore()
         return inst
 
@@ -267,7 +266,7 @@ def _error_gen(status_code):
 def _wire(api, *gens):
     handle = MagicMock()
     handle.generate.options.return_value.remote.side_effect = gens
-    api.models = {"m": {"m-a1b2c": handle}}
+    route_models(api, {"m": handle})
     return handle
 
 

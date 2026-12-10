@@ -72,7 +72,7 @@ def _pipeline_globals(pipeline, reports: list, **overrides):
             "configure_logging": MagicMock(),
             "stamp_gateway": MagicMock(),
             "serve": serve,
-            "ModelRoutes": MagicMock(),
+            "GatewayRoutes": MagicMock(),
             "load_pipeline": lambda config, routes: pipeline,
             "report_initialised": initialised,
             "report_load_failure": failed,

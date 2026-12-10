@@ -8,17 +8,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from modelship.deploy import gateway_coordinator
 from modelship.infer import base_infer
 from modelship.infer.deployment_base import DeploymentBase
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.infer.pipeline_deployment import load_pipeline
 from modelship.infer.pipelines import relay
-from modelship.infer.pipelines import routes as routes_module
 from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline, RelayChannel
 from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, RealtimeOpening
-from modelship.infer.pipelines.routes import ModelRoutes
 from modelship.openai.mcp.route import McpRoute
 from modelship.openai.protocol import ErrorInfo, ErrorResponse, SttStreamOptions, SttStreamText
 from modelship.utils import downloads, smart_turn
@@ -211,67 +208,6 @@ class TestRealtimePipeline:
 
     def test_a_realtime_config_loads_the_realtime_pipeline(self):
         assert isinstance(load_pipeline(CHAT, MagicMock()), RealtimePipeline)
-
-
-class _Coordinator:
-    """The gateway coordinator: one table, at generation 5 and routing seq 2."""
-
-    def __init__(self, snapshot: dict) -> None:
-        self.snapshot = snapshot
-        self.polls: list[tuple] = []
-        self.wait_for_change = MagicMock()
-        self.wait_for_change.remote = self._wait
-        self.get_routing = MagicMock()
-        self.get_routing.remote = AsyncMock(return_value=snapshot)
-
-    async def _wait(self, gateway, generation, *, replica_id, routing):
-        self.polls.append((gateway, generation, replica_id, routing))
-        if generation == self.snapshot["generation"]:
-            await asyncio.Event().wait()
-        return self.snapshot["generation"]
-
-
-SNAPSHOT = {"models": {"gw.qwen-0123456789": "qwen"}, "expected": ["qwen", "kokoro"], "generation": 5, "routing": 2}
-
-
-class TestModelRoutes:
-    @pytest.mark.asyncio
-    async def test_it_follows_the_gateways_table_and_reports_what_it_holds(self, monkeypatch):
-        coordinator = _Coordinator(SNAPSHOT)
-        monkeypatch.setattr(gateway_coordinator, "get_or_create_gateway_coordinator", lambda: coordinator)
-        handle = MagicMock()
-        monkeypatch.setattr(routes_module.serve, "get_app_handle", lambda app: handle)
-        routes = ModelRoutes("gw", "p1")
-        routes.start()
-        assert await routes.ready()
-        await _settle()
-        assert routes.handle("qwen") is handle
-        assert [routes.state(model) for model in ("qwen", "kokoro", "nope")] == ["serving", "starting", "unknown"]
-        assert coordinator.polls == [("gw", 0, "p1", None), ("gw", 5, "p1", 2)]
-        await routes.close()
-
-    def test_an_app_not_reachable_yet_stays_out_and_the_table_is_asked_for_again(self, monkeypatch):
-        def get_app_handle(app):
-            raise RuntimeError("not yet")
-
-        monkeypatch.setattr(routes_module.serve, "get_app_handle", get_app_handle)
-        routes = ModelRoutes("gw", "p1")
-        with pytest.raises(RuntimeError, match="not reachable yet"):
-            routes._apply(SNAPSHOT)
-        assert routes.handle("qwen") is None
-        assert routes.state("qwen") == "starting"
-        assert (routes._generation, routes._routing) == (0, None)
-
-    def test_it_takes_the_snapshots_mcp_entry_even_while_a_model_app_isnt_reachable(self, monkeypatch):
-        def get_app_handle(app):
-            raise RuntimeError("not yet")
-
-        monkeypatch.setattr(routes_module.serve, "get_app_handle", get_app_handle)
-        routes = ModelRoutes("gw", "p1")
-        mcp = {"app": "gw.mcp", "ready": True, "servers": {"qwen": ["home"]}}
-        with pytest.raises(RuntimeError, match="not reachable yet"):
-            routes._apply({**SNAPSHOT, "mcp": mcp})
-        assert routes.mcp.servers("qwen") == ["home"]
 
 
 class _Base(DeploymentBase):
