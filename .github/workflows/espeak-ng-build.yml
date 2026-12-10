@@ -1,0 +1,302 @@
+name: Build espeak-ng
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "espeak-ng/espeak-ng commit to build, the full 40-character sha"
+        required: true
+      rebuild:
+        description: "Rebuild number for a commit that already has a release (e.g. 2 publishes espeakng-<sha10>-r2)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: espeak-ng-build
+
+env:
+  ENGINE_BUILDS_REPO: modelship-ai/engine-builds
+  # Shell steps read the inputs from here, never by interpolation; preflight validates them.
+  COMMIT: ${{ inputs.commit }}
+  REBUILD: ${{ inputs.rebuild }}
+  # The library alone, as the Kokoro frontend calls it: no audio output, no synthesizers, no tests.
+  CMAKE_ARGS: >-
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF -DUSE_ASYNC=OFF -DUSE_MBROLA=OFF
+    -DUSE_LIBSONIC=OFF -DUSE_LIBPCAUDIO=OFF -DUSE_KLATT=OFF -DUSE_SPEECHPLAYER=OFF -DESPEAK_BUILD_MANPAGES=OFF
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.names.outputs.build }}
+      release: ${{ steps.names.outputs.release }}
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::commit must be a full 40-character lowercase sha"; exit 1; }
+          [[ -z "$REBUILD" || "$REBUILD" =~ ^[1-9][0-9]*$ ]] \
+            || { echo "::error::rebuild must be a positive integer"; exit 1; }
+
+      - name: Names
+        id: names
+        run: |
+          BUILD="${COMMIT:0:10}"
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "release=espeakng-${BUILD}${REBUILD:+-r${REBUILD}}" >> "$GITHUB_OUTPUT"
+
+      - name: Check publish token and release slot
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
+          RELEASE: ${{ steps.names.outputs.release }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::ENGINE_BUILDS_TOKEN is unset"
+            exit 1
+          fi
+          PUSH=$(gh api "repos/${ENGINE_BUILDS_REPO}" --jq .permissions.push 2>/dev/null || echo denied)
+          if [ "$PUSH" != "true" ]; then
+            echo "::error::ENGINE_BUILDS_TOKEN cannot write to ${ENGINE_BUILDS_REPO} (permissions.push=${PUSH}). A fine-grained PAT needs Contents: Read and write on that repo and, for an org-owned repo, org approval."
+            exit 1
+          fi
+          if gh release view "${RELEASE}" --repo "${ENGINE_BUILDS_REPO}" >/dev/null 2>&1; then
+            echo "::error::release ${RELEASE} already exists — pass a new rebuild number to build ${COMMIT} again"
+            exit 1
+          fi
+
+      - name: Check commit exists upstream
+        run: |
+          curl -fsSL -o /dev/null \
+            "https://api.github.com/repos/espeak-ng/espeak-ng/commits/${COMMIT}" \
+            || { echo "::error::espeak-ng/espeak-ng has no commit ${COMMIT}"; exit 1; }
+
+  # espeak-ng runs on the CPU only, so one build per platform serves every variant.
+  build:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos-arm64
+            os: macos-15
+            defines: -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
+    runs-on: ${{ matrix.os }}
+    env:
+      BUILD: ${{ needs.preflight.outputs.build }}
+    steps:
+      - name: Checkout espeak-ng
+        uses: actions/checkout@v4
+        with:
+          repository: espeak-ng/espeak-ng
+          ref: ${{ inputs.commit }}
+
+      # The build compiles espeak-ng-data with the espeak-ng it just built, so data and library come from one commit.
+      - name: Build
+        run: |
+          cmake -B build ${CMAKE_ARGS} ${{ matrix.defines }}
+          cmake --build build --config Release -j "$(getconf _NPROCESSORS_ONLN)"
+          cmake --install build --prefix "${PWD}/out"
+
+      - name: Package
+        id: package
+        run: |
+          NAME="espeak-ng-${BUILD}-${{ matrix.name }}"
+          mkdir "$NAME"
+          if [ "${{ runner.os }}" = Linux ]; then LIB=libespeak-ng.so; else LIB=libespeak-ng.dylib; fi
+          cp -L "out/lib/${LIB}" "$NAME/${LIB}"
+          cp -a out/share/espeak-ng-data "$NAME/espeak-ng-data"
+          cp COPYING COPYING.APACHE COPYING.BSD2 COPYING.UCD "$NAME"/
+          echo "https://github.com/espeak-ng/espeak-ng/tree/${COMMIT}" > "$NAME/SOURCE"
+          test -f "$NAME/espeak-ng-data/phondata" || { echo "::error::no compiled espeak-ng-data"; exit 1; }
+          tar czf "${NAME}.tar.gz" "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "lib=$LIB" >> "$GITHUB_OUTPUT"
+          ls -la "$NAME"
+          ls -lh "${NAME}.tar.gz"
+
+      - name: Verify linkage
+        run: |
+          LIB="${{ steps.package.outputs.name }}/${{ steps.package.outputs.lib }}"
+          if [ "${{ runner.os }}" = Linux ]; then
+            NEEDED=$(readelf -d "$LIB" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | sort -u)
+            echo "$NEEDED"
+            BAD=$(echo "$NEEDED" | grep -vxE 'libc\.so\.6|libm\.so\.6' || true)
+          else
+            NEEDED=$(otool -L "$LIB" | tail -n +2 | awk '{print $1}')
+            echo "$NEEDED"
+            BAD=$(echo "$NEEDED" | grep -vE '^(@rpath/libespeak-ng\.[0-9]+\.dylib|/usr/lib/libSystem\.B\.dylib)$' || true)
+          fi
+          if [ -n "$BAD" ]; then
+            echo "::error::unexpected dependency: ${BAD}"
+            exit 1
+          fi
+
+      # From the unpacked archive: the library loads, finds its data and phonemizes, and the input that crashed
+      # 1.52.0 (espeak-ng/espeak-ng#2639) doesn't crash it.
+      - name: Phonemize
+        run: |
+          mkdir verify && tar xzf "${{ steps.package.outputs.name }}.tar.gz" -C verify --strip-components=1
+          python3 - "verify/${{ steps.package.outputs.lib }}" verify/espeak-ng-data <<'EOF'
+          import ctypes, sys
+
+          lib = ctypes.CDLL(sys.argv[1])
+          lib.espeak_Initialize.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+          lib.espeak_SetVoiceByName.argtypes = [ctypes.c_char_p]
+          lib.espeak_TextToPhonemesWithTerminator.argtypes = [
+              ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)
+          ]
+          lib.espeak_TextToPhonemesWithTerminator.restype = ctypes.c_char_p
+          assert lib.espeak_Initialize(0x02, 0, sys.argv[2].encode(), 0) > 0, "espeak_Initialize failed"
+
+
+          def phonemize(text, voice):
+              assert lib.espeak_SetVoiceByName(voice.encode()) == 0, f"no voice {voice}"
+              buf = ctypes.create_string_buffer(text.encode())
+              ptr = ctypes.c_void_p(ctypes.addressof(buf))
+              terminator = ctypes.c_int(0)
+              out = []
+              while ptr.value:
+                  out.append(lib.espeak_TextToPhonemesWithTerminator(ctypes.byref(ptr), 1, 0x02, ctypes.byref(terminator)).decode())
+              return "".join(out)
+
+
+          hello = phonemize("hello world", "en-us")
+          print("en-us:", hello)
+          assert hello == "həlˈoʊ wˈɜːld", hello
+          print("es ':-ॠ':", phonemize(":-ॠ", "es"))
+          EOF
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.name }}.tar.gz
+
+  publish:
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    env:
+      BUILD: ${{ needs.preflight.outputs.build }}
+      RELEASE: ${{ needs.preflight.outputs.release }}
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksum
+        run: |
+          cd dist
+          for f in *.tar.gz; do
+            sha256sum "$f" | awk '{print $1}' > "${f}.sha256"
+          done
+          ls -lh
+          test "$(ls -1 *.tar.gz | wc -l)" -eq 3 \
+            || { echo "::error::expected 3 tarballs, got $(ls -1 *.tar.gz | wc -l)"; exit 1; }
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_BUILDS_TOKEN }}
+        run: |
+          cd dist
+          {
+            echo "Own-CI build of [espeak-ng/espeak-ng@${COMMIT}](https://github.com/espeak-ng/espeak-ng/tree/${COMMIT}), unmodified: \`libespeak-ng\` and the \`espeak-ng-data\` compiled from the same commit, from modelship's \`.github/workflows/espeak-ng-build.yml\`."
+            echo
+            echo "| asset | platform |"
+            echo "|---|---|"
+            echo "| \`espeak-ng-${BUILD}-linux-x64.tar.gz\` | Linux x86_64 |"
+            echo "| \`espeak-ng-${BUILD}-linux-arm64.tar.gz\` | Linux aarch64 |"
+            echo "| \`espeak-ng-${BUILD}-macos-arm64.tar.gz\` | macOS arm64 |"
+            echo
+            echo "espeak-ng is GPL-3.0-or-later; each archive carries its licence files and a \`SOURCE\` link to the commit."
+            echo
+            echo '```'
+            sha256sum *.tar.gz
+            echo '```'
+          } > notes.md
+          gh release create "${RELEASE}" \
+            --repo "${ENGINE_BUILDS_REPO}" \
+            --target main \
+            --title "espeak-ng ${RELEASE#espeakng-}" \
+            --notes-file notes.md \
+            --prerelease \
+            *.tar.gz *.sha256
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: dist/*.sha256
+
+  pin:
+    needs: [preflight, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BUILD: ${{ needs.preflight.outputs.build }}
+      RELEASE: ${{ needs.preflight.outputs.release }}
+    steps:
+      # The run's branch tip, not the run's commit: a workflow file changed on the branch since then
+      # would read as a revert, which github.token may not push.
+      - name: Checkout modelship
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Download checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: checksums
+          path: dist
+
+      # One `_SHA256_<PLATFORM>` line per archive, e.g. linux-arm64 → _SHA256_LINUX_ARM64.
+      - name: Rewrite pins
+        run: |
+          set -e
+          PIN=bootstrap/mship_bootstrap/espeak_ng.py
+          test -f "$PIN" || { echo "::error::${PIN} is missing on ${GITHUB_REF_NAME}"; exit 1; }
+          sed -i \
+            -e "s|^_ESPEAK_NG_COMMIT = .*|_ESPEAK_NG_COMMIT = \"${COMMIT}\"|" \
+            -e "s|^_ESPEAK_NG_RELEASE = .*|_ESPEAK_NG_RELEASE = \"${RELEASE}\"|" \
+            "$PIN"
+          for f in dist/*.tar.gz.sha256; do
+            NAME=$(basename "$f" .tar.gz.sha256)
+            NAME=${NAME#espeak-ng-${BUILD}-}
+            VAR="_SHA256_$(echo "$NAME" | tr 'a-z-' 'A-Z_')"
+            SHA=$(cat "$f")
+            sed -i "s|^${VAR} = .*|${VAR} = \"${SHA}\"|" "$PIN"
+            # sed exits 0 when a pattern matches nothing.
+            grep -qx "${VAR} = \"${SHA}\"" "$PIN" || { echo "::error::${PIN} has no ${VAR} line"; exit 1; }
+          done
+          grep -qx "_ESPEAK_NG_COMMIT = \"${COMMIT}\"" "$PIN" || { echo "::error::${PIN} kept its old commit"; exit 1; }
+          grep -qx "_ESPEAK_NG_RELEASE = \"${RELEASE}\"" "$PIN" || { echo "::error::${PIN} kept its old release"; exit 1; }
+
+      - name: Open pin-bump PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          BRANCH="espeak-ng/${RELEASE#espeakng-}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add bootstrap/mship_bootstrap/espeak_ng.py
+          git commit -m "build: bump espeak-ng to ${RELEASE#espeakng-}"
+          git push origin "$BRANCH" --force
+          gh pr create \
+            --repo "${{ github.repository }}" \
+            --base "${{ github.ref_name }}" \
+            --title "build: bump espeak-ng to ${RELEASE#espeakng-}" \
+            --body "Own-CI build published: https://github.com/${ENGINE_BUILDS_REPO}/releases/tag/${RELEASE}
+
+          Native installs and the Docker images fetch these same archives." \
+            || echo "PR create failed or already exists for branch $BRANCH"
