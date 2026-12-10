@@ -65,6 +65,8 @@ The following environment variables are set in the dev image with sensible defau
 | `MSHIP_GATEWAY_MAX_ONGOING_REQUESTS` | `1024` | Per-replica Ray Serve concurrency cap for the gateway (`--gateway-max-ongoing-requests`). The gateway holds a slot for the whole lifetime of each streamed response, so a low cap throttles before the engine does. |
 | `MSHIP_LLAMA_SERVER_BIN` | `/opt/mship/bin/llama-server.sh` in the Dev Container (unset otherwise) | Unified `llama` executable used by the `llama_server` loader and its preflight; see [llama-server binary](#llama-server-binary-llama_server-loader). |
 | `MSHIP_SD_SERVER_BIN` | `/opt/mship/bin/sd-server.sh` in the Dev Container (unset otherwise) | `sd-server` executable used by the `stable_diffusion_cpp` loader; see [sd-server binary](#sd-server-binary-stable_diffusion_cpp-loader). |
+| `MSHIP_ESPEAK_NG_LIB` | `/opt/mship/espeak-ng/libespeak-ng.so` in the Dev Container (unset otherwise) | libespeak-ng the Kokoro frontend phonemizes with; see [espeak-ng library](#espeak-ng-library-kokoro-text-to-speech). |
+| `MSHIP_ESPEAK_NG_DATA` | `/opt/mship/espeak-ng/espeak-ng-data` in the Dev Container (unset otherwise) | The `espeak-ng-data` directory compiled with that library. |
 
 ## Manual setup (without Dev Containers)
 
@@ -141,6 +143,10 @@ The `stable_diffusion_cpp` loader runs stable-diffusion.cpp's `sd-server`, found
 sd-server listens on `127.0.0.1` on a free port, since it can't listen on a Unix socket yet. Any process on the node can reach that port while the model is deployed.
 
 To use another build, extract it and point `MSHIP_SD_SERVER_BIN` at its `sd-server`; the Linux builds find their libraries beside the executable.
+
+## espeak-ng library (Kokoro text-to-speech)
+
+The Kokoro frontend phonemizes with libespeak-ng through ctypes (`modelship/utils/phonemes/espeak_ng.py`), in a helper process that restarts if the library crashes (`espeak.py`). It reads the library from `MSHIP_ESPEAK_NG_LIB` and its data from `MSHIP_ESPEAK_NG_DATA`, which `mship` sets for every variant but `thin`. `mship bootstrap` provisions both (downloaded, sha256-verified, cached under `$MSHIP_HOME/builds/<variant>/espeak-ng/`) — see `bootstrap/mship_bootstrap/espeak_ng.py`. The builds come from `.github/workflows/espeak-ng-build.yml`, published to [`modelship-ai/engine-builds`](https://github.com/modelship-ai/engine-builds): one unmodified espeak-ng commit, built for Linux x64/arm64 and macOS arm64 with the `espeak-ng-data` compiled from the same commit. espeak-ng has had no release since 1.52.0, so the pin is a master commit; `make espeak-ng-bump COMMIT=<sha>` builds one from the current branch and opens a PR that pins it.
 
 ## Production Builds
 

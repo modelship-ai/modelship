@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import sys
 
-from . import __version__, engine, gates, llama_cpp, paths, sd_cpp, tflite, uv_binary, variants
+from . import __version__, engine, espeak_ng, gates, llama_cpp, paths, sd_cpp, tflite, uv_binary, variants
 from .variants import VariantError, split_variant_flag
 from .variants import resolve as resolve_variant
 
@@ -61,6 +61,7 @@ def main(argv: list[str] | None = None) -> None:
         engine.EngineError,
         llama_cpp.LlamaCppError,
         sd_cpp.SdCppError,
+        espeak_ng.EspeakNgError,
         tflite.TfliteError,
     ) as e:
         sys.exit(str(e))
@@ -82,6 +83,7 @@ def _bootstrap(variant, rest: list[str]) -> None:
     if variant.serves_models:
         llama_cpp.provision(variant)
         sd_cpp.provision(variant)
+        espeak_ng.provision(variant)
         tflite.provision(variant)
     variants.write_recorded(paths.env_file(), variant.name)
 
@@ -103,6 +105,9 @@ def _engine_env(variant) -> dict[str, str]:
         env["MSHIP_LLAMA_SERVER_BIN"] = wrapper
     if variant.serves_models and (wrapper := sd_cpp.locate(variant)):
         env["MSHIP_SD_SERVER_BIN"] = wrapper
+    if espeak := espeak_ng.locate(variant):
+        env["MSHIP_ESPEAK_NG_LIB"] = espeak.library
+        env["MSHIP_ESPEAK_NG_DATA"] = espeak.data
     if library := tflite.locate(variant):
         env["MSHIP_TFLITE_C_LIB"] = library
 

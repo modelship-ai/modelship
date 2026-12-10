@@ -1,32 +1,40 @@
 """espeak-ng phonemization in a restartable helper process.
 
-The native phonemizer segfaults on some short inputs, so it runs in a spawned
-subprocess: a crash raises EspeakError for the one request and the helper is
-restarted, leaving the replica alive. One lock serializes the pipe."""
+libespeak-ng is C with global state, so it runs in a spawned subprocess: a crash
+raises EspeakError for the one request and the helper is restarted, leaving the
+replica alive. One lock serializes the pipe."""
 
 import multiprocessing as mp
 import threading
+from collections.abc import Callable
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
+
+from modelship.utils.phonemes.espeak_ng import EspeakNg, EspeakNgPaths, paths_from_env
 
 
 class EspeakError(RuntimeError):
     pass
 
 
-def _worker(conn) -> None:
-    import piper_phonemize
-
+def _worker(conn: Connection, paths: EspeakNgPaths) -> None:
+    espeak = EspeakNg(paths)
     while True:
         try:
             text, voice = conn.recv()
         except EOFError:
             return
-        conn.send(piper_phonemize.phonemize_espeak(text, voice))
+        conn.send(espeak.phonemize(text, voice))
 
 
 class Espeak:
-    def __init__(self):
+    def __init__(
+        self,
+        paths: EspeakNgPaths | None = None,
+        worker: Callable[[Connection, EspeakNgPaths], None] = _worker,
+    ):
+        self._paths = paths or paths_from_env()
+        self._worker = worker
         self._ctx = mp.get_context("spawn")
         self._lock = threading.Lock()
         self._proc: BaseProcess
@@ -35,7 +43,7 @@ class Espeak:
 
     def _start(self) -> None:
         self._parent, child = self._ctx.Pipe()
-        self._proc = self._ctx.Process(target=_worker, args=(child,), daemon=True)
+        self._proc = self._ctx.Process(target=self._worker, args=(child, self._paths), daemon=True)
         self._proc.start()
         child.close()
 

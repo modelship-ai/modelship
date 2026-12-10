@@ -1,10 +1,14 @@
-"""Unit tests for the shared phoneme primitives: token table, text shaping, and
-the CJK lexicon. The espeak helper-process recovery runs only where the native
-phonemizer is installed."""
+"""Unit tests for the shared phoneme primitives: token table, text shaping, the
+CJK lexicon, espeak-ng's clause handling and the helper process's recovery. The
+real-library check runs only where `mship bootstrap` provisioned espeak-ng."""
+
+import os
 
 import pytest
 
 from modelship.utils.phonemes import lexicon
+from modelship.utils.phonemes.espeak import Espeak, EspeakError
+from modelship.utils.phonemes.espeak_ng import Clause, EspeakNg, EspeakNgPaths, paths_from_env, sentences
 from modelship.utils.phonemes.japanese import _pieces
 from modelship.utils.phonemes.text import normalize_punctuation, split_to_limit
 from modelship.utils.phonemes.tokens import TokenTable
@@ -120,16 +124,94 @@ class TestJapanesePieces:
         assert "".join(pieces) == text
 
 
+# translate.h's CLAUSE_PERIOD, CLAUSE_COMMA, CLAUSE_QUESTION and a clause espeak-ng ends with no punctuation.
+_PERIOD = 40 | 0x00080000
+_COMMA = 20 | 0x00001000 | 0x00040000
+_QUESTION = 40 | 0x00002000 | 0x00080000
+_NONE = 0x00004000 | 0x00040000
+
+
+class TestSentences:
+    def test_punctuation_follows_its_clause(self):
+        assert sentences([Clause("ab", _COMMA), Clause("cd", _PERIOD)]) == [list("ab, cd.")]
+
+    def test_a_sentence_terminator_starts_a_new_sentence(self):
+        assert sentences([Clause("ab", _QUESTION), Clause("cd", _PERIOD)]) == [list("ab?"), list("cd.")]
+
+    def test_a_clause_without_punctuation_adds_nothing(self):
+        assert sentences([Clause("ab", _NONE)]) == [list("ab")]
+
+    def test_language_switch_markers_are_dropped(self):
+        assert sentences([Clause("ab(hi)cd(es)ef", _PERIOD)]) == [list("abcdef.")]
+
+    def test_phonemes_are_decomposed(self):
+        assert sentences([Clause("ç", _PERIOD)]) == [["c", "\u0327", "."]]
+
+    def test_no_clauses_no_sentences(self):
+        assert sentences([]) == []
+
+
+class TestPathsFromEnv:
+    def test_both_variables_are_required(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_ESPEAK_NG_LIB", "/builds/libespeak-ng.so")
+        monkeypatch.delenv("MSHIP_ESPEAK_NG_DATA", raising=False)
+        with pytest.raises(RuntimeError, match="mship bootstrap"):
+            paths_from_env()
+
+    def test_reads_both(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_ESPEAK_NG_LIB", "/builds/libespeak-ng.so")
+        monkeypatch.setenv("MSHIP_ESPEAK_NG_DATA", "/builds/espeak-ng-data")
+        assert paths_from_env() == EspeakNgPaths("/builds/libespeak-ng.so", "/builds/espeak-ng-data")
+
+
+def _crashing_worker(conn, paths) -> None:
+    """Answers like the real helper until asked for `crash`, then dies the way a native fault does."""
+    while True:
+        try:
+            text, _voice = conn.recv()
+        except EOFError:
+            return
+        if text == "crash":
+            os.abort()
+        conn.send([list(text)])
+
+
 class TestEspeakRecovery:
     def test_crash_raises_then_restarts(self):
-        pytest.importorskip("piper_phonemize")
-        from modelship.utils.phonemes.espeak import Espeak, EspeakError
-
-        espeak = Espeak()
+        espeak = Espeak(EspeakNgPaths("unused", "unused"), worker=_crashing_worker)
         try:
-            assert "".join(espeak.phonemize("hello", "en-us")[0])
+            assert espeak.phonemize("hello", "en-us") == [list("hello")]
             with pytest.raises(EspeakError):
-                espeak.phonemize(":-ॠ", "es")
-            assert "".join(espeak.phonemize("hello", "en-us")[0])
+                espeak.phonemize("crash", "en-us")
+            assert espeak.phonemize("hello", "en-us") == [list("hello")]
         finally:
             espeak.close()
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("MSHIP_ESPEAK_NG_LIB") and os.environ.get("MSHIP_ESPEAK_NG_DATA")),
+    reason="no espeak-ng build: run under `mship bootstrap`'s environment",
+)
+class TestEspeakNgLibrary:
+    @pytest.fixture(scope="class")
+    def espeak(self):
+        return EspeakNg(paths_from_env())
+
+    def test_phonemizes_sentence_by_sentence(self, espeak):
+        assert ["".join(s) for s in espeak.phonemize("Hello world. How are you?", "en-us")] == [
+            "həlˈoʊ wˈɜːld.",  # noqa: RUF001
+            "hˈaʊ ɑːɹ juː?",  # noqa: RUF001
+        ]
+
+    def test_every_clause_terminator_puts_its_punctuation_back(self, espeak):
+        """`_PUNCTUATION` copies translate.h's internal CLAUSE_* values: a bump that renumbers them drops marks."""
+        out = ["".join(s) for s in espeak.phonemize("One, two: three; four! Five? Six.", "en-us")]
+        assert ["".join(c for c in s if c in ".,?!:;") for s in out] == [",:;!", "?", "."]
+        assert all(mark in out[0] for mark in (", ", ": ", "; "))
+
+    def test_survives_the_input_that_crashed_1_52_0(self, espeak):
+        assert espeak.phonemize(":-\u0960", "es")
+
+    def test_an_unknown_voice_is_refused(self, espeak):
+        with pytest.raises(ValueError, match="no voice"):
+            espeak.phonemize("hello", "xx-nope")

@@ -52,7 +52,6 @@ metal = [
     "soxr>=1.0.0",
     "sherpa-onnx-core==2.0.1",
     "onnxruntime>=1.32.0",
-    "piper-phonemize==1.5.9 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "pymicro-wakeword==2.5.0",
     "misaki>=0.9.4",
     "fugashi>=1.5.2",
@@ -80,7 +79,6 @@ cuda = [
     "soxr>=1.0.0",
     "sherpa-onnx-core==2.0.1",
     "onnxruntime>=1.32.0",
-    "piper-phonemize==1.5.9 ; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "pymicro-wakeword==2.5.0",
     "misaki>=0.9.4",
     "fugashi>=1.5.2",
@@ -98,7 +96,6 @@ cpu = [
     "soxr>=1.0.0",
     "sherpa-onnx-core==2.0.1",
     "onnxruntime>=1.32.0",
-    "piper-phonemize==1.5.9 ; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "pymicro-wakeword==2.5.0",
     "misaki>=0.9.4",
     "fugashi>=1.5.2",
@@ -186,13 +183,6 @@ vllm = [
 ]
 triton = [
   { url = "https://github.com/triton-lang/triton-cpu/releases/download/v3.8.0/triton-3.8.0+cpu-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", extra = "vllm-cpu", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
-]
-# Not on PyPI (PyPI `piper-phonemize` is rhasspy 1.1.0, no cp312); the extras
-# pin the version, the URL rides here, one wheel per platform we ship.
-piper-phonemize = [
-  { url = "https://github.com/csukuangfj/piper-phonemize/releases/download/v1.5.9/piper_phonemize-1.5.9-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
-  { url = "https://github.com/csukuangfj/piper-phonemize/releases/download/v1.5.9/piper_phonemize-1.5.9-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
-  { url = "https://github.com/csukuangfj/piper-phonemize/releases/download/v1.5.9/piper_phonemize-1.5.9-cp312-cp312-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
 ]
 
 [tool.uv]

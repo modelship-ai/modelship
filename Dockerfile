@@ -19,7 +19,6 @@ RUN apt-get update -y && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
-        espeak-ng \
         gcc \
         g++ \
         gnupg \
