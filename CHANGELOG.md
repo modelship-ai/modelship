@@ -4,6 +4,80 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.13.0] - 2026-12-11
+
+### Breaking
+- rename the assistant pipeline to realtime
+- check a client's mcp entry as OpenAI does
+- the model calls an MCP tool as mcp_<label>__<tool>
+- configured MCP servers with tokens from the head's secrets file
+- run MCP responses in the MCP app; the gateway relays
+
+### Added
+- MCP servers' own instructions reach the model
+- MCP servers carry a description the model is told
+- Kokoro phonemizes with modelship's own espeak-ng build
+- approvals for a session's MCP calls
+- the model calls MCP tools in a realtime session
+- list the servers of a session's mcp tools
+- a stored tool listing is reused only while its server is the same one
+- an MCP app on every gateway, which nothing calls yet (#410)
+- let a pipeline's reasoning effort be any chat effort, and off
+
+### Fixed
+- the model list is 503 while the replica has no routing table
+- a single result's duration is recorded before it is sent
+- a Redis batch refreshes its log's expiry only when it appends
+- the relay leaves the app's stream to run out once the client has the response's end
+- compaction leaves the reasoning effort to the model and doesn't retry a 400
+- the streamed usage chunk reports cached prompt tokens
+- a call deleted before its approval request goes out asks nothing
+- approve takes only a boolean, an approved call deleted before its turn never runs
+- a label-only mcp entry sets the kept listing's filter, deleting a listing in progress drops the tools it kept
+- refuse tool name collisions and http servers, run a call on the server it was offered from
+- drop a call the model starts without a name
+- defer_loading is a strict boolean and the shared mapper doesn't assume lists of strings
+- an approved call runs only on the server that asked
+- block a metadata host written with a trailing root dot
+- block IPv4-mapped metadata addresses and replace a coordinator reading another secrets file
+- request errors come before the MCP app's readiness, and a first-item timeout cancels at once
+- a closed WebSocket cancels its turn, and a cancel stays a cancel
+- check max_tool_calls before an approved call and give an unavailable one the usual events
+- handle approvals as OpenAI does
+- act only on a request's own new approval responses
+- leave malformed chat_template_kwargs to validation when the effort is off
+- send an off reasoning effort as the template's thinking switch
+
+### Changed
+- loaders share one chat and Responses preparation
+- espeak-ng's real library puts every clause's punctuation back
+- build workflows keep the engine-builds README current; llama.cpp moves there
+- the input that crashed espeak-ng 1.52.0 is spoken
+- bump espeak-ng to 8b05a27f0a
+- allow the dynamic loader in espeak-ng's Linux linkage check
+- drop the unused espeak-ng apt package from the images
+- refuse an espeak-ng build from a branch without the pin file before building
+- build espeak-ng from an upstream commit into engine-builds
+- one routing follower for gateway and pipeline replicas
+- every model handle method takes a CallContext
+- the MCP and affinity integration tests run on llama_server, on every variant
+- one request path for HTTP, WebSocket and background
+- background stream events go to the state store in batches
+- one set of stream ends, RemoteStream for Serve calls, shared realtime errors
+- a call that needs approval runs once approved, a rejected one is told to the model
+- a session's model calls a configured MCP server's tool end to end
+- MCP tools in a realtime session
+- name the realtime pipeline where the tests still said assistant
+- inline the one-line problem wrapper
+- the stored-listing integration tests serve their MCP server over https
+- one McpOffer for the tools a response offers and what a call of one becomes
+- the MCP app answers single listings and calls
+- the bootstrapper passes MSHIP_HOME and the engine roots its defaults there
+- type the tool policy as strict pydantic models, refusing unknown keys as OpenAI does
+- count discovers, listings and calls apart in the stored-listing integration test
+- discover and list once per response, then send bare tools/call
+- open a connection per MCP request; tool policy, servers and executor as their own types
+
 ## [0.12.2] - 2026-12-04
 
 ### Added
