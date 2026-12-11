@@ -33,8 +33,14 @@ def _listed(*names: str) -> list[McpListToolsTool]:
 
 
 class _Executor:
-    def __init__(self, tools_of: dict[str, list[McpListToolsTool]], failing: set[str] = frozenset()):
+    def __init__(
+        self,
+        tools_of: dict[str, list[McpListToolsTool]],
+        failing: set[str] = frozenset(),
+        instructions_of: dict[str, str] | None = None,
+    ):
         self.tools_of, self.failing = tools_of, failing
+        self.instructions_of = instructions_of or {}
         self.listed: list[str] = []
         self.called: list[tuple[str, str]] = []
 
@@ -42,7 +48,9 @@ class _Executor:
         self.listed.append(server.label)
         if server.label in self.failing:
             return ListOutcome(error=f"server {server.label!r}: tools/list refused: HTTP 401.", unauthorized=True)
-        return ListOutcome(tools=self.tools_of.get(server.label, []))
+        return ListOutcome(
+            tools=self.tools_of.get(server.label, []), instructions=self.instructions_of.get(server.label)
+        )
 
     async def call_tool(self, server: McpServer, name: str, arguments: str) -> CallOutcome:
         self.called.append((server.label, name))
@@ -196,6 +204,53 @@ class TestReuse:
         assert (context.servers, context.configured) == ({"home": "fp1"}, ["home"])
         state = context.next_state()
         assert (state.servers, state.configured) == ({"home": "fp1"}, ["home"])
+
+
+class TestServerInstructions:
+    """What a server says about itself reaches the model, and a stored listing brings it back."""
+
+    @staticmethod
+    def _told(handle: FakeHandle) -> str | None:
+        return handle.remote_calls[0][0][0].instructions
+
+    async def test_a_listing_brings_the_servers_instructions_to_the_model_and_the_state(self):
+        handle = FakeHandle([_answer_turn("ok")])
+        executor = _Executor({"home": _listed("turn_on")}, instructions_of={"home": "Look up a name first."})
+        context = mcp_loop.McpLoopContext()
+        await _run(handle, _req(instructions="Be brief."), executor, [_home()], context)
+        assert self._told(handle) == (
+            "Be brief.\n\nAbout the MCP servers whose tools you can call:\n\n"
+            "[home] tools named mcp_home__*\nLook up a name first."
+        )
+        assert context.next_state().instructions == {"home": "Look up a name first."}
+
+    async def test_a_stored_listing_brings_its_instructions_without_listing_again(self):
+        handle = FakeHandle([_answer_turn("ok")])
+        executor = _Executor({"home": _listed("other")}, instructions_of={"home": "A newer note."})
+        listing = {
+            "fingerprint": "fp1",
+            "tools": [t.model_dump(mode="json") for t in _listed("turn_on")],
+            "instructions": "Look up a name first.",
+        }
+        context = mcp_loop.McpLoopContext(mcp_listings={"home": listing})
+        await _run(handle, _req(), executor, [_home()], context)
+        assert executor.listed == []
+        assert self._told(handle) is not None and "Look up a name first." in self._told(handle)
+        assert context.next_state().instructions == {"home": "Look up a name first."}
+
+    async def test_a_changed_server_forgets_the_stored_instructions(self):
+        handle = FakeHandle([_answer_turn("ok")])
+        executor = _Executor({"home": _listed("turn_on")})
+        listing = {"fingerprint": "fp0", "tools": [], "instructions": "Look up a name first."}
+        context = mcp_loop.McpLoopContext(mcp_listings={"home": listing})
+        await _run(handle, _req(), executor, [_home()], context)
+        assert self._told(handle) is None
+        assert context.next_state().instructions == {}
+
+    async def test_a_server_without_instructions_leaves_the_requests_untouched(self):
+        handle = FakeHandle([_answer_turn("ok")])
+        await _run(handle, _req(instructions="Be brief."), _Executor({"home": _listed("turn_on")}), [_home()])
+        assert self._told(handle) == "Be brief."
 
 
 class TestApprovals:

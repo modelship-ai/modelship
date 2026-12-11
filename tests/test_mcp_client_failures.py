@@ -71,7 +71,7 @@ def _get_refused(app, seen: list[str]):
 def tools():
     """Tools ``roll`` and ``fail``, which raises, on a server of the older protocol, whose client opens a GET stream;
     the server answers every GET with 405."""
-    server = MCPServer("tools")
+    server = MCPServer("tools", instructions="Roll first.")
 
     @server.tool()
     def roll(num_dice: int) -> str:
@@ -166,6 +166,13 @@ async def test_a_refused_get_stream_is_no_failure(tools):
     outcome = await client.call_tool("home", target, "roll", '{"num_dice": 2}')
     assert (outcome.output, outcome.error, outcome.failure) == ("total: 6", None, None)
     assert "GET" in seen, seen
+
+
+async def test_a_server_of_the_older_protocol_gives_its_instructions_too(tools):
+    target, _ = tools
+    outcome = await client.list_tools("tools", target)
+    assert outcome.error is None
+    assert outcome.instructions == "Roll first."
 
 
 async def test_a_tool_error_is_a_tool_execution_error_without_our_prefix(tools):

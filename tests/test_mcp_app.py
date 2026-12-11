@@ -95,7 +95,7 @@ def _recording_bearer(app, bearers: list[str | None]):
 @pytest.fixture(scope="module")
 def tools_server():
     """Tools ``roll`` and ``flip``; yields its URL, the methods it was sent and each request's Authorization."""
-    server = MCPServer("tools")
+    server = MCPServer("tools", instructions="  Roll before you flip.  ")
 
     @server.tool()
     def roll(num_dice: int) -> str:
@@ -155,6 +155,12 @@ class TestListTools:
         assert [tool.name for tool in listing.outcome.tools] == ["roll"]
         assert listing.policy == McpServerConfig(name="home", url=url, require_approval="never").policy()
         assert set(bearers) == {"Bearer token"}
+
+    @pytest.mark.asyncio
+    async def test_a_listing_carries_the_instructions_the_server_gave_trimmed(self, tools, plain_http_mcp_servers):
+        url, _, _ = tools
+        listing = await _replica().list_tools(ClientServerRef("s", ClientTarget(url)))
+        assert listing.outcome.instructions == "Roll before you flip."
 
     @pytest.mark.asyncio
     async def test_a_configured_servers_listing_carries_its_description(self, tools):

@@ -223,6 +223,28 @@ async def test_a_configured_servers_description_comes_with_its_listing():
 
 
 @pytest.mark.asyncio
+async def test_a_servers_own_instructions_come_with_its_listing():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}, instructions={"home": "Look up a name first."}))
+    rig.listings.update([_entry(server_description="Use for the home.")])
+    await rig.settle()
+    told = McpTurn(rig.listings).instructions(None)
+    assert told is not None and told.endswith(
+        "[home] tools named mcp_home__*\nLook up a name first.\n\nUse for the home."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_relisting_drops_the_servers_instructions():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}, instructions={"home": "Look up a name first."}))
+    rig.listings.update([_entry()])
+    await rig.settle()
+    rig.mcp.servers["home"] = "unreachable"
+    rig.listings.update(None)
+    await rig.settle()
+    assert McpTurn(rig.listings).instructions(None) is None
+
+
+@pytest.mark.asyncio
 async def test_a_server_that_isnt_listed_yet_says_nothing():
     rig = _Rig(FakeMcpApp({"home": TOOLS}))
     rig.listings.update([_entry(server_description="Use for the home.")])

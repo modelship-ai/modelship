@@ -60,13 +60,15 @@ class Handshake:
 
 @dataclass
 class ListOutcome:
-    """A server's tools, every page of them, and its handshake; or why they
-    couldn't be listed, and whether the server refused the credentials."""
+    """A server's tools, every page of them, its handshake and the ``instructions`` it gave when connected to (None
+    when it gave none, or only blanks); or why the tools couldn't be listed, and whether the server refused the
+    credentials."""
 
     tools: list[McpListToolsTool] = field(default_factory=list)
     handshake: Handshake | None = None
     error: str | None = None
     unauthorized: bool = False
+    instructions: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,11 @@ def _handshake_of(client: Client) -> Handshake:
     return Handshake(version=client.protocol_version, discover=client.session.discover_result)
 
 
+def _instructions_of(client: Client) -> str | None:
+    """The server's own usage notes, trimmed; None when it gave none."""
+    return (client.instructions or "").strip() or None
+
+
 async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
     """Every tool *target* offers, following ``nextCursor`` to the last page."""
     errors = _HttpErrors()
@@ -142,7 +149,9 @@ async def list_tools(label: str, target: ClientTarget) -> ListOutcome:
                 tools.extend(_listed(tool) for tool in page.tools)
                 cursor = page.next_cursor
                 if cursor is None:
-                    return ListOutcome(tools=tools, handshake=_handshake_of(client))
+                    return ListOutcome(
+                        tools=tools, handshake=_handshake_of(client), instructions=_instructions_of(client)
+                    )
     except TimeoutError:
         return ListOutcome(error=f"server {label!r}: tools/list timed out after {LIST_TOOLS_TIMEOUT_S}s.")
     except Exception as exc:

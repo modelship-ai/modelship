@@ -29,6 +29,7 @@ class FakeMcpApp:
     configured: dict[str, list[str]] = field(default_factory=dict)
     policies: dict[str, ToolPolicy] = field(default_factory=dict)
     descriptions: dict[str, str] = field(default_factory=dict)
+    instructions: dict[str, str] = field(default_factory=dict)
     hold: dict[str, asyncio.Event] = field(default_factory=dict)
     listed: list[ServerRef] = field(default_factory=list)
     called: list[tuple[ServerRef, str, str, Handshake | None]] = field(default_factory=list)
@@ -52,10 +53,13 @@ class FakeMcpApp:
         if isinstance(found, str):
             return ServerListing(ListOutcome(error=found), policy)
         handshake = Handshake(version="2026-07-28", discover=None)
+        said = self.instructions.get(name)
         if isinstance(ref, ClientServerRef):
-            return ServerListing(ListOutcome(tools=list(found), handshake=handshake), ref.policy)
+            return ServerListing(ListOutcome(tools=list(found), handshake=handshake, instructions=said), ref.policy)
         return ServerListing(
-            ListOutcome(tools=policy.filter(found), handshake=handshake), policy, self.descriptions.get(name)
+            ListOutcome(tools=policy.filter(found), handshake=handshake, instructions=said),
+            policy,
+            self.descriptions.get(name),
         )
 
     async def call_tool(self, ref: ServerRef, name: str, arguments: str, handshake: Handshake | None) -> CallOutcome:

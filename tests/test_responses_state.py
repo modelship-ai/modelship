@@ -222,6 +222,21 @@ class TestMcpListings:
         }
 
     @pytest.mark.asyncio
+    async def test_the_listing_comes_with_the_instructions_its_response_stored(self, store):
+        await _write(
+            store,
+            response=_mcp_turn("resp_1", [_LISTING], allowed_tools=["roll"]),
+            mcp=McpState(servers={"dice": "fp1"}, instructions={"dice": "Roll first."}),
+        )
+        await _write(
+            store, response_id="resp_2", response=_mcp_turn("resp_2", []), parent={"log": "resp_1", "depth": 1}
+        )
+
+        history = await _resolve(store, "resp_2")
+
+        assert history.mcp_listings["dice"]["instructions"] == "Roll first."
+
+    @pytest.mark.asyncio
     async def test_a_failed_listing_hides_the_older_one(self, store):
         await _write(store, response=_mcp_turn("resp_1", [_LISTING]))
         failed = {**_LISTING, "tools": [], "error": "unreachable"}

@@ -19,6 +19,7 @@ from tests.conftest import MODEL_CONFIGS
 
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
 _PORT = 8934
+_CHATTY_PORT = 8940
 
 _TERMINAL_STATUSES = {"completed", "incomplete", "failed", "cancelled"}
 
@@ -228,3 +229,69 @@ class TestMcpIntegration:
         body = response.json()
         assert body["status"] == "failed"
         assert "far" in body["error"]["message"]
+
+
+# a long note the server gives every client: about 600 prompt tokens or more, however the model's tokenizer splits it
+_NOTES = " ".join(f"note{i}" for i in range(300))
+_PROMPT_TOKENS_OF_NOTES = 500
+
+
+@pytest.fixture(scope="module")
+def chatty_server():
+    """A server whose own `instructions` are a long note, so what reaches the model shows in its prompt tokens."""
+    server = MCPServer("chatty", instructions=_NOTES)
+
+    @server.tool()
+    def roll(num_dice: int) -> str:
+        """Roll num_dice six-sided dice and return the total."""
+        return f"total: {num_dice * 3}"
+
+    with serve_mcp(server, _CHATTY_PORT) as url:
+        yield url
+
+
+def _deploy_chatty(model_deployer, chatty_server: str) -> None:
+    """The model, selecting the configured server `chatty`, which has a description of its own too."""
+    model = {**_MODEL, "mcp_servers": ["chatty"]}
+    server = {"name": "chatty", "url": chatty_server, "require_approval": "never", "description": "Rolls dice."}
+    model_deployer.deploy_document([model], {"servers": [server]}, slug="chatty")
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestMcpServerInstructionsReachTheModel:
+    """A configured server's own `instructions` (from its handshake) and `description` go into the model's prompt, in
+    the response that lists the server and in one that reuses the stored listing."""
+
+    @pytest.fixture(autouse=True, scope="class")
+    def _deploy(self, model_deployer, chatty_server):
+        _deploy_chatty(model_deployer, chatty_server)
+
+    def test_the_servers_instructions_are_in_the_prompt_and_in_a_continued_conversation(self, client):
+        first = client.responses.create(
+            model=_MODEL["name"], input="Say hello.", tool_choice="none", max_output_tokens=32
+        )
+        assert first.status in {"completed", "incomplete"}, first.model_dump()
+        assert first.usage is not None and first.usage.input_tokens > _PROMPT_TOKENS_OF_NOTES
+
+        second = client.responses.create(
+            model=_MODEL["name"],
+            previous_response_id=first.id,
+            input="Say hello again.",
+            tool_choice="none",
+            max_output_tokens=32,
+        )
+        assert second.status in {"completed", "incomplete"}, second.model_dump()
+        # the stored listing is reused, so the notes come from the conversation's state, not from a new listing
+        assert "mcp_list_tools" not in [item.type for item in second.output]
+        assert second.usage is not None and second.usage.input_tokens > _PROMPT_TOKENS_OF_NOTES
+
+    def test_a_server_without_instructions_adds_none(self, client, model_deployer, dice_server, chatty_server):
+        _deploy_dice(model_deployer, dice_server, "never")
+        try:
+            resp = client.responses.create(
+                model=_MODEL["name"], input="Say hello.", tool_choice="none", max_output_tokens=32
+            )
+            assert resp.usage is not None and resp.usage.input_tokens < _PROMPT_TOKENS_OF_NOTES
+        finally:
+            _deploy_chatty(model_deployer, chatty_server)
