@@ -98,7 +98,8 @@ class ResponsesTurn:
 
     def as_parent(self, response: dict[str, Any]) -> responses_state.History:
         """The conversation up to *response*, which this turn ended with, for a transport that keeps it itself."""
-        listings = {**self.context.mcp_listings, **mcp_listings_in(response, self.context.servers)}
+        fresh = mcp_listings_in(response, self.context.servers, self.context.instructions)
+        listings = {**self.context.mcp_listings, **fresh}
         return responses_state.History(
             items=[*as_input_items(self.request.input), *(response.get("output") or [])],
             position=None,

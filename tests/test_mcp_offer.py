@@ -71,6 +71,27 @@ class TestInstructions:
             "About the MCP servers whose tools you can call:\n\n[a] tools named mcp_a__*\nUse for lights."
         )
 
+    def test_the_servers_own_instructions_come_before_its_description(self):
+        offer = McpOffer()
+        offer.add(_described("a", "Use for lights."), [_tool("x")], "Look up a name first.")
+        assert offer.instructions("Be brief.") == (
+            "Be brief.\n\nAbout the MCP servers whose tools you can call:\n\n"
+            "[a] tools named mcp_a__*\nLook up a name first.\n\nUse for lights."
+        )
+
+    def test_a_server_with_only_instructions_gets_its_block(self):
+        offer = McpOffer()
+        offer.add(_server("a"), [_tool("x")], "Look up a name first.")
+        offer.add(_server("b"), [_tool("y")])
+        assert offer.instructions(None) == (
+            "About the MCP servers whose tools you can call:\n\n[a] tools named mcp_a__*\nLook up a name first."
+        )
+
+    def test_instructions_of_a_server_that_offers_no_tool_are_left_out(self):
+        offer = McpOffer()
+        offer.add(_server("a"), [], "Look up a name first.")
+        assert offer.instructions("Be brief.") == "Be brief."
+
     def test_a_server_that_offers_no_tool_says_nothing(self):
         offer = _offer((_described("a", "Use for lights."), []))
         assert offer.instructions("Be brief.") == "Be brief."

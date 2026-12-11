@@ -269,11 +269,14 @@ def _items(entries: list[dict]) -> list[dict]:
     return [item for entry in entries for item in (*entry["input"], *entry["output"])]
 
 
-def mcp_listings_in(response: dict, servers: dict[str, str]) -> dict[str, dict | None]:
+def mcp_listings_in(
+    response: dict, servers: dict[str, str], instructions: dict[str, str] | None = None
+) -> dict[str, dict | None]:
     """The tool listings *response*'s output holds, by server label, as the MCP loop reuses them; None for a failed
     one, or one of a server *servers* (label -> fingerprint) doesn't name. A listing carries its server's fingerprint,
     and a client server's also its echoed ``allowed_tools``, which filtered the tools the item shows; a configured
-    server's tools are never echoed."""
+    server's tools are never echoed. A server's *instructions* (label -> text) are not in the item, so they come
+    from the stored state."""
     tools = {tool.get("server_label"): tool for tool in response.get("tools") or [] if tool.get("type") == "mcp"}
     listings: dict[str, dict | None] = {}
     for item in response.get("output") or []:
@@ -285,6 +288,8 @@ def mcp_listings_in(response: dict, servers: dict[str, str]) -> dict[str, dict |
             listings[label] = None
         else:
             listing = {"fingerprint": servers[label], "tools": listed}
+            if text := (instructions or {}).get(label):
+                listing["instructions"] = text
             if (tool := tools.get(label)) is not None:
                 listing["allowed_tools"] = tool.get("allowed_tools")
             listings[label] = listing
@@ -303,8 +308,9 @@ async def _mcp_listings(store: StateStore, identity: str, record: dict, entries:
         else:
             origin = await _read_record(store, identity, response_id) if response_id else None
         tools = origin["response"].get("tools") if origin else None
-        servers = McpState.from_dict(origin.get("mcp")).servers if origin else {}
-        for label, listing in mcp_listings_in({"output": entry["output"], "tools": tools}, servers).items():
+        stored = McpState.from_dict(origin.get("mcp")) if origin else McpState()
+        listings = mcp_listings_in({"output": entry["output"], "tools": tools}, stored.servers, stored.instructions)
+        for label, listing in listings.items():
             found.setdefault(label, listing)
     return {label: listing for label, listing in found.items() if listing is not None}
 

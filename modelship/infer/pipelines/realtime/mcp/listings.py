@@ -36,12 +36,13 @@ class Listing:
     ``item_id`` is the `mcp_list_tools` item they came with, None until a listing finishes; ``listing_item_id`` is the
     item of the listing in progress, which deleting stops the tools it kept from being the model's. ``description`` is
     the client's `server_description` for its server, or the operator's for a configured one (which its listing
-    brings)."""
+    brings); ``instructions`` are what the server itself said about using its tools when it was listed."""
 
     ref: ServerRef
     policy: ToolPolicy
     fingerprint: str | None
     description: str | None = None
+    instructions: str | None = None
     tools: list[McpListToolsTool] = field(default_factory=list)
     handshake: Handshake | None = None
     item_id: str | None = None
@@ -131,7 +132,7 @@ class McpListings:
         for label, listing in self._listings.items():
             if listing.item_id is None:
                 continue
-            offer.add(listing.server(label), listing.offered())
+            offer.add(listing.server(label), listing.offered(), listing.instructions)
             served[label] = Served(listing.ref, listing.handshake)
         return offer, served
 
@@ -152,7 +153,7 @@ class McpListings:
         longer the model's."""
         for listing in self._listings.values():
             if item_id in (listing.item_id, listing.listing_item_id):
-                listing.tools, listing.handshake, listing.item_id = [], None, None
+                listing.tools, listing.handshake, listing.item_id, listing.instructions = [], None, None, None
 
     def _begin(self, label: str, entry: McpTool) -> None:
         """Lists *entry*'s server again. The tools kept from the last listing stay the model's while it runs, but only
@@ -164,7 +165,8 @@ class McpListings:
         previous = self._listings.get(label)
         listing = Listing(ref, server.policy, server.fingerprint, server.description)
         if previous is not None and previous.fingerprint == server.fingerprint:
-            listing.tools, listing.handshake, listing.item_id = previous.tools, previous.handshake, previous.item_id
+            listing.tools, listing.handshake = previous.tools, previous.handshake
+            listing.item_id, listing.instructions = previous.item_id, previous.instructions
         self._listings[label] = listing
         self._tasks.spawn(self._list(label, listing))
 
@@ -188,13 +190,14 @@ class McpListings:
         if listed.outcome.error is not None:
             logger.info("MCP server %r: listing failed: %s", label, listed.outcome.error)
             if current:
-                listing.tools, listing.handshake, listing.item_id = [], None, None
+                listing.tools, listing.handshake, listing.item_id, listing.instructions = [], None, None, None
             await self._send(server_event("mcp_list_tools.failed", item_id=item.id))
             return
         if current:
             if listing.fingerprint is None:
                 listing.policy, listing.description = listed.policy, listed.description
             listing.tools, listing.handshake, listing.item_id = listed.outcome.tools, listed.outcome.handshake, item.id
+            listing.instructions = listed.outcome.instructions
         offered = listing.policy.filter(listed.outcome.tools)
         item.tools = [
             ListedTool(name=t.name, description=t.description, input_schema=t.input_schema, annotations=t.annotations)

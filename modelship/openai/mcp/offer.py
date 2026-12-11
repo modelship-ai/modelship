@@ -62,12 +62,16 @@ class McpOffer:
     def __init__(self) -> None:
         self._servers: list[McpServer] = []
         self._listed: dict[str, list[McpListToolsTool]] = {}
+        self._instructions: dict[str, str] = {}
         self._by_name: dict[str, tuple[McpServer, McpListToolsTool]] = {}
 
-    def add(self, server: McpServer, tools: list[McpListToolsTool]) -> None:
-        """Offer *tools*, the ones *server*'s policy lets through."""
+    def add(self, server: McpServer, tools: list[McpListToolsTool], instructions: str | None = None) -> None:
+        """Offer *tools*, the ones *server*'s policy lets through; *instructions* are what the server itself said
+        about using them."""
         self._servers.append(server)
         self._listed[server.label] = tools
+        if instructions:
+            self._instructions[server.label] = instructions
         for tool in tools:
             self._by_name[mcp_function_name(server.label, tool.name)] = (server, tool)
 
@@ -80,14 +84,15 @@ class McpOffer:
 
     def instructions(self, base: str | None) -> str | None:
         """*base*, the response's instructions, followed by what each offered server says about itself: one block per
-        server that offers a tool and has a description, in the order the servers were added, so the text is the same
-        from one request to the next. Both APIs append it after the instructions, so the part a cached prompt starts
-        with doesn't change."""
-        blocks = [
-            f"[{server.label}] tools named {mcp_function_name(server.label, '*')}\n{server.description}"
-            for server in self._servers
-            if server.description and self._listed.get(server.label)
-        ]
+        server that offers a tool and has instructions of its own or a description, the instructions first, in the
+        order the servers were added, so the text is the same from one request to the next. Both APIs append it after
+        the instructions, so the part a cached prompt starts with doesn't change."""
+        blocks = []
+        for server in self._servers:
+            about = [text for text in (self._instructions.get(server.label), server.description) if text]
+            if about and self._listed.get(server.label):
+                heading = f"[{server.label}] tools named {mcp_function_name(server.label, '*')}"
+                blocks.append(f"{heading}\n" + "\n\n".join(about))
         if not blocks:
             return base
         servers = "About the MCP servers whose tools you can call:\n\n" + "\n\n".join(blocks)

@@ -51,12 +51,15 @@ class McpState:
     response asks for at most one), the ids of every approval request its
     chain answered, and the servers it had, label -> fingerprint, which its
     ``mcp_list_tools`` items are reused by, with the labels of those that were
-    configured. Stored in the response's record, never in its output."""
+    configured and the ``instructions`` the servers gave (label -> text), which
+    a reused listing brings back. Stored in the response's record, never in its
+    output."""
 
     pending: dict | None = None
     answered: list[str] = field(default_factory=list)
     servers: dict[str, str] = field(default_factory=dict)
     configured: list[str] = field(default_factory=list)
+    instructions: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -64,6 +67,7 @@ class McpState:
             "answered": list(self.answered),
             "servers": dict(self.servers),
             "configured": list(self.configured),
+            "instructions": dict(self.instructions),
         }
 
     @classmethod
@@ -82,15 +86,35 @@ class McpState:
         configured = value.get("configured") or []
         if not (isinstance(configured, list) and all(isinstance(label, str) for label in configured)):
             configured = []
-        return cls(pending=pending, answered=list(answered), servers=dict(servers), configured=list(configured))
+        instructions = value.get("instructions") or {}
+        if not (isinstance(instructions, dict) and all(isinstance(v, str) for v in instructions.values())):
+            instructions = {}
+        return cls(
+            pending=pending,
+            answered=list(answered),
+            servers=dict(servers),
+            configured=list(configured),
+            instructions=dict(instructions),
+        )
 
     def after(
-        self, approvals: list[Approval], asked: dict | None, servers: dict[str, str], configured: list[str]
+        self,
+        approvals: list[Approval],
+        asked: dict | None,
+        servers: dict[str, str],
+        configured: list[str],
+        instructions: dict[str, str],
     ) -> McpState:
         """The state of a response that continues this one: it answered *approvals*, asked *asked*, if anything,
-        and had the *servers*, *configured* of them the operator's."""
+        and had the *servers*, *configured* of them the operator's, and the *instructions* those gave."""
         answered = [*self.answered, *(approval.request["id"] for approval in approvals)]
-        return McpState(pending=asked, answered=answered, servers=dict(servers), configured=list(configured))
+        return McpState(
+            pending=asked,
+            answered=answered,
+            servers=dict(servers),
+            configured=list(configured),
+            instructions=dict(instructions),
+        )
 
 
 def _rejection(message: str, *, param: str | None = None) -> ApprovalRejectionError:

@@ -94,6 +94,12 @@ def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsT
     return server.offered(tools)
 
 
+def _stored_instructions(listing: dict | None) -> str | None:
+    """The instructions the server gave when *listing* was made, if it gave any."""
+    instructions = listing.get("instructions") if listing else None
+    return instructions if isinstance(instructions, str) and instructions else None
+
+
 @dataclass
 class McpLoopContext:
     """The conversation context a ``/v1/responses`` request carries: the stored
@@ -103,8 +109,8 @@ class McpLoopContext:
     connection cache.
 
     The loop sets ``asked`` when the response ends with an approval request, and
-    ``servers`` to the servers it had (label -> fingerprint), ``configured`` the labels of the operator's;
-    :meth:`next_state` is then the approval state the gateway stores with it."""
+    ``servers`` to the servers it had (label -> fingerprint), ``configured`` the labels of the operator's and
+    ``instructions`` to what the servers said about themselves (label -> text); :meth:`next_state` is then the approval state the gateway stores with it."""
 
     mcp_listings: dict[str, dict] = field(default_factory=dict)
     state: McpState = field(default_factory=McpState)
@@ -112,20 +118,22 @@ class McpLoopContext:
     asked: dict[str, Any] | None = None
     servers: dict[str, str] = field(default_factory=dict)
     configured: list[str] = field(default_factory=list)
+    instructions: dict[str, str] = field(default_factory=dict)
 
     def next_state(self) -> McpState:
-        return self.state.after(self.approvals, self.asked, self.servers, self.configured)
+        return self.state.after(self.approvals, self.asked, self.servers, self.configured, self.instructions)
 
 
 @dataclass(frozen=True)
 class McpOutcome:
     """What the gateway needs of a response the MCP app ran, streamed just before its terminal event and never sent
     to the client: the approval request it ended with, if any, and its servers, label -> fingerprint, with the labels
-    of the configured ones, which the gateway stores with the response."""
+    of the configured ones and what the servers said about themselves, which the gateway stores with the response."""
 
     asked: dict[str, Any] | None
     servers: dict[str, str] = field(default_factory=dict)
     configured: list[str] = field(default_factory=list)
+    instructions: dict[str, str] = field(default_factory=dict)
 
 
 class TurnOutcome(enum.Enum):
@@ -195,7 +203,12 @@ class McpResponse:
             async for event in self._turns():
                 yield event
         final = self._failure if self._failure is not None else self.finish()
-        yield McpOutcome(asked=self._context.asked, servers=self._context.servers, configured=self._context.configured)
+        yield McpOutcome(
+            asked=self._context.asked,
+            servers=self._context.servers,
+            configured=self._context.configured,
+            instructions=self._context.instructions,
+        )
         yield final
 
     def check(self) -> ErrorResponse | None:
@@ -222,8 +235,11 @@ class McpResponse:
         stamp = self._stamper.stamp
         self._context.servers = {server.label: server.fingerprint for server in self._servers}
         self._context.configured = [server.label for server in self._configured]
+        self._context.instructions = {}
         for server in self._servers:
-            tools = _stored_tools(server, self._context.mcp_listings.get(server.label))
+            stored = self._context.mcp_listings.get(server.label)
+            tools = _stored_tools(server, stored)
+            instructions = _stored_instructions(stored) if tools is not None else None
             if tools is None:
                 oi = self._output.claim()
                 item = McpListToolsItem(id=f"mcpl_{random_uuid()}", server_label=server.label, tools=[])
@@ -239,12 +255,14 @@ class McpResponse:
                         continue
                     self._fail(f"mcp server {server.label!r} discovery failed: {listing.error}", "server_error")
                     return
-                tools = listing.tools
+                tools, instructions = listing.tools, listing.instructions
                 item = item.model_copy(update={"tools": tools})
                 self._output.put(oi, item.model_dump(mode="json"))
                 yield stamp("response.mcp_list_tools.completed", oi, item_id=item.id)
                 yield stamp("response.output_item.done", oi, item=item.model_dump(mode="json"))
-            self._offer.add(server, tools)
+            if instructions:
+                self._context.instructions[server.label] = instructions
+            self._offer.add(server, tools, instructions)
         collision = self._offer.collision(self._other_tools)
         if collision is not None:
             self._fail(collision.message, "server_error" if collision.operator else "invalid_prompt")
