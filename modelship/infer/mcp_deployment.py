@@ -156,7 +156,13 @@ def _configured_server(config: McpServerConfig) -> McpServer:
         secret=config.authorization.secret if config.authorization is not None else None,
         declined=frozenset(config.declined_tools),
     )
-    return McpServer(label=config.name, target=ClientTarget(config.url), policy=config.policy(), configured=configured)
+    return McpServer(
+        label=config.name,
+        target=ClientTarget(config.url),
+        policy=config.policy(),
+        configured=configured,
+        description=config.description or None,
+    )
 
 
 async def _fetch_secret(name: str) -> str | None:

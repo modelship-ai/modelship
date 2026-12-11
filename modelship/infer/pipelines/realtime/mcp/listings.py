@@ -34,11 +34,14 @@ class Listing:
     """What a session holds of one MCP server: how to reach it, the policy its tools follow, and its tools as the MCP
     app listed them. ``fingerprint`` says which server they are of (None for a configured server, which is listed once);
     ``item_id`` is the `mcp_list_tools` item they came with, None until a listing finishes; ``listing_item_id`` is the
-    item of the listing in progress, which deleting stops the tools it kept from being the model's."""
+    item of the listing in progress, which deleting stops the tools it kept from being the model's. ``description`` is
+    the client's `server_description` for its server, or the operator's for a configured one (which its listing
+    brings)."""
 
     ref: ServerRef
     policy: ToolPolicy
     fingerprint: str | None
+    description: str | None = None
     tools: list[McpListToolsTool] = field(default_factory=list)
     handshake: Handshake | None = None
     item_id: str | None = None
@@ -52,8 +55,10 @@ class Listing:
         """The server as an offer names it. A configured server's address and credentials stay in the MCP app: the
         session knows its name and policy."""
         if isinstance(self.ref, ClientServerRef):
-            return McpServer(label, self.ref.target, self.policy)
-        return McpServer(label, ClientTarget(""), self.policy, configured=Configured(fingerprint=""))
+            return McpServer(label, self.ref.target, self.policy, description=self.description)
+        return McpServer(
+            label, ClientTarget(""), self.policy, configured=Configured(fingerprint=""), description=self.description
+        )
 
 
 @dataclass(frozen=True)
@@ -132,11 +137,15 @@ class McpListings:
 
     def _apply_policy(self, entry: McpTool) -> None:
         """An entry by its label alone keeps the listing, and the fields it gives set the policy the listing's tools
-        follow from now on."""
+        follow from now on, and its description."""
         listing = self._listings.get(entry.server_label)
+        if listing is None:
+            return
         given = {"allowed_tools", "require_approval"} & entry.model_fields_set
-        if listing is not None and given:
+        if given:
             listing.policy = listing.policy.model_copy(update={key: getattr(entry, key) for key in given})
+        if "server_description" in entry.model_fields_set:
+            listing.description = entry.server_description or None
 
     def forget(self, item_id: str) -> None:
         """The client deleted the item *item_id*, the listing's or the one in progress: the tools they kept are no
@@ -153,7 +162,7 @@ class McpListings:
         # the app returns every tool: the session applies `allowed_tools`, so a changed filter applies at once
         ref = ClientServerRef(label, server.target, ToolPolicy(require_approval=server.policy.require_approval))
         previous = self._listings.get(label)
-        listing = Listing(ref, server.policy, server.fingerprint)
+        listing = Listing(ref, server.policy, server.fingerprint, server.description)
         if previous is not None and previous.fingerprint == server.fingerprint:
             listing.tools, listing.handshake, listing.item_id = previous.tools, previous.handshake, previous.item_id
         self._listings[label] = listing
@@ -184,7 +193,7 @@ class McpListings:
             return
         if current:
             if listing.fingerprint is None:
-                listing.policy = listed.policy
+                listing.policy, listing.description = listed.policy, listed.description
             listing.tools, listing.handshake, listing.item_id = listed.outcome.tools, listed.outcome.handshake, item.id
         offered = listing.policy.filter(listed.outcome.tools)
         item.tools = [

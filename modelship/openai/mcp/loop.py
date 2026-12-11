@@ -303,6 +303,7 @@ class McpResponse:
         self.outcome = TurnOutcome.FAILED
         inner_request = self._request.model_copy(
             update={
+                "instructions": self._offer.instructions(self._request.instructions),
                 "input": [*self._input, *self._output.items()],
                 "tools": [*self._other_tools, *self._offer.functions()],
                 # A forced tool_choice is a one-shot nudge, not a standing constraint —

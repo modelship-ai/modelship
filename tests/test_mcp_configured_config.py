@@ -61,6 +61,13 @@ class TestMcpServerConfig:
         for change in ({"url": "http://other/mcp"}, {"declined_tools": ["x"]}, {"authorization": {"secret": "t"}}):
             assert base.fingerprint() != McpServerConfig.model_validate({**HOME, **change}).fingerprint()
 
+    def test_a_description_is_outside_the_fingerprint_and_reaches_the_app(self):
+        base = McpServerConfig.model_validate(HOME)
+        described = McpServerConfig.model_validate({**HOME, "description": "Use for the home."})
+        assert base.fingerprint() == described.fingerprint()
+        user_config = McpConfig(servers=[described]).user_config()
+        assert user_config["servers"][0]["description"] == "Use for the home."
+
     def test_two_servers_of_one_name_are_refused(self):
         with pytest.raises(ValidationError, match="'home' is used twice"):
             McpConfig.model_validate({"servers": [HOME, HOME]})

@@ -157,6 +157,13 @@ class TestListTools:
         assert set(bearers) == {"Bearer token"}
 
     @pytest.mark.asyncio
+    async def test_a_configured_servers_listing_carries_its_description(self, tools):
+        url, _, _ = tools
+        replica = _configured_replica(url, description="Use for dice.")
+        listing = await replica.list_tools(ConfiguredServerRef("home"))
+        assert listing.description == "Use for dice."
+
+    @pytest.mark.asyncio
     async def test_a_client_server_offers_its_allowed_tools(self, tools, plain_http_mcp_servers):
         url, _, _ = tools
         policy = ToolPolicy.parse(allowed_tools=["flip"])

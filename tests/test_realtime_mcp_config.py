@@ -24,6 +24,9 @@ class TestCheckTools:
             assert check_tools([_entry(require_approval=setting)], configured=()) is None
             assert check_tools([_entry(server_url=None, require_approval=setting)], configured=()) is None
 
+    def test_a_server_description_is_taken(self):
+        assert check_tools([_entry(server_description="Use for the home.")], configured=()) is None
+
     def test_a_filter_must_name_its_tools(self):
         error = check_tools([_entry(require_approval={"never": {"read_only": True}})], configured=())
         assert error is not None

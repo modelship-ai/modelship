@@ -41,12 +41,15 @@ class Configured:
 @dataclass(frozen=True)
 class McpServer:
     """One MCP server of a response, under the ``server_label`` it answers to.
-    ``configured`` is set for a server of the operator's ``mcp.servers``."""
+    ``configured`` is set for a server of the operator's ``mcp.servers``. ``description`` is what tells the model
+    when to use the server: the client's ``server_description``, or the operator's ``description``. It stays
+    outside the fingerprint, since it changes no listing."""
 
     label: str
     target: ClientTarget
     policy: ToolPolicy = field(default_factory=ToolPolicy)
     configured: Configured | None = None
+    description: str | None = None
 
     @property
     def fingerprint(self) -> str:

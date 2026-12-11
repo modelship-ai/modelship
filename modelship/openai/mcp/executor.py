@@ -33,10 +33,12 @@ class McpExecutor(Protocol):
 class ServerListing:
     """One listing of *server*: the tools it offers a response (its policy's allowed ones, less a configured
     server's declined ones) and the policy that decides which of them ask for approval; or why it couldn't be
-    listed, in ``outcome``."""
+    listed, in ``outcome``. ``description`` is the server's, which a caller outside the MCP app can't know for a
+    configured server."""
 
     outcome: ListOutcome
     policy: ToolPolicy
+    description: str | None = None
 
 
 async def list_offered(executor: McpExecutor, server: McpServer) -> ServerListing:
@@ -46,7 +48,7 @@ async def list_offered(executor: McpExecutor, server: McpServer) -> ServerListin
     if outcome.error is None:
         _warn_declined_unknown(server, outcome.tools)
         outcome = replace(outcome, tools=server.offered(outcome.tools))
-    return ServerListing(outcome=outcome, policy=server.policy)
+    return ServerListing(outcome=outcome, policy=server.policy, description=server.description)
 
 
 def _warn_declined_unknown(server: McpServer, tools: list) -> None:

@@ -190,6 +190,46 @@ async def test_an_entry_by_its_label_alone_sets_the_filter_of_the_kept_listing()
 
 
 @pytest.mark.asyncio
+async def test_a_client_servers_description_is_in_what_a_response_is_told():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}))
+    rig.listings.update([_entry(server_description="Use for the home.")])
+    await rig.settle()
+    told = McpTurn(rig.listings).instructions("Be brief.")
+    assert told is not None and told.startswith("Be brief.\n\n") and "[home] tools named mcp_home__*" in told
+    assert told.endswith("Use for the home.")
+
+
+@pytest.mark.asyncio
+async def test_an_entry_by_its_label_alone_sets_the_description_of_the_kept_listing():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}))
+    rig.listings.update([_entry(server_description="Use for the home.")])
+    await rig.settle()
+    rig.listings.update([McpTool.model_validate({"type": "mcp", "server_label": "home"})])
+    assert McpTurn(rig.listings).instructions(None) is not None
+    rig.listings.update(
+        [McpTool.model_validate({"type": "mcp", "server_label": "home", "server_description": "Lights only."})]
+    )
+    told = McpTurn(rig.listings).instructions(None)
+    assert told is not None and told.endswith("Lights only.")
+
+
+@pytest.mark.asyncio
+async def test_a_configured_servers_description_comes_with_its_listing():
+    rig = _Rig(FakeMcpApp({"docs": TOOLS}, descriptions={"docs": "Use for the docs."}))
+    rig.listings.open(["docs"])
+    await rig.settle()
+    told = McpTurn(rig.listings).instructions(None)
+    assert told is not None and told.endswith("[docs] tools named mcp_docs__*\nUse for the docs.")
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_isnt_listed_yet_says_nothing():
+    rig = _Rig(FakeMcpApp({"home": TOOLS}))
+    rig.listings.update([_entry(server_description="Use for the home.")])
+    assert McpTurn(rig.listings).instructions("Be brief.") == "Be brief."
+
+
+@pytest.mark.asyncio
 async def test_deleting_the_listing_in_progress_leaves_the_kept_tools_no_longer_offered():
     rig = _Rig(FakeMcpApp({"home": TOOLS}))
     rig.listings.update([_entry()])

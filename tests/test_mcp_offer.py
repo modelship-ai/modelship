@@ -44,6 +44,42 @@ class TestFunctions:
         assert offer.collision([]) is None
 
 
+def _described(label: str, description: str | None) -> McpServer:
+    return McpServer(label=label, target=ClientTarget(f"http://{label}"), description=description)
+
+
+class TestInstructions:
+    def test_without_a_description_the_instructions_are_untouched(self):
+        offer = _offer((_server("a"), [_tool("x")]))
+        assert offer.instructions("Be brief.") == "Be brief."
+        assert offer.instructions(None) is None
+
+    def test_each_described_server_follows_the_instructions_in_the_order_it_was_added(self):
+        offer = _offer(
+            (_described("a", "Use for lights."), [_tool("x")]),
+            (_described("b", "Use for media."), [_tool("y")]),
+            (_described("c", None), [_tool("z")]),
+        )
+        assert offer.instructions("Be brief.") == (
+            "Be brief.\n\nAbout the MCP servers whose tools you can call:\n\n"
+            "[a] tools named mcp_a__*\nUse for lights.\n\n[b] tools named mcp_b__*\nUse for media."
+        )
+
+    def test_the_block_stands_alone_without_instructions(self):
+        offer = _offer((_described("a", "Use for lights."), [_tool("x")]))
+        assert offer.instructions(None) == (
+            "About the MCP servers whose tools you can call:\n\n[a] tools named mcp_a__*\nUse for lights."
+        )
+
+    def test_a_server_that_offers_no_tool_says_nothing(self):
+        offer = _offer((_described("a", "Use for lights."), []))
+        assert offer.instructions("Be brief.") == "Be brief."
+
+    def test_the_text_is_the_same_each_time(self):
+        offer = _offer((_described("a", "Use for lights."), [_tool("x")]))
+        assert offer.instructions("Be brief.") == offer.instructions("Be brief.")
+
+
 class TestDecide:
     def test_a_name_no_server_offers_is_the_clients(self):
         assert _offer((_server("a"), [_tool("x")])).decide("other", complete=True) == ForClient()

@@ -143,8 +143,9 @@ class Responder:
                 return no_such_tool("response.tool_choice")
             tool_choice = {"type": "function", "name": mcp_function_name(tool_choice.server_label, tool_choice.name)}
         parallel = params.parallel_tool_calls
+        instructions = params.instructions if params.instructions is not None else state.instructions
         return {
-            "instructions": params.instructions if params.instructions is not None else state.instructions,
+            "instructions": mcp.instructions(instructions) if mcp is not None else instructions,
             "max_output_tokens": None if max_output_tokens == "inf" else max_output_tokens,
             "reasoning": {"effort": reasoning.effort} if reasoning is not None and reasoning.effort else None,
             "tools": tools or None,
