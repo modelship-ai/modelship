@@ -413,8 +413,11 @@ models:
 | `allowed_tools` | all | As a request's `mcp` tool's: a list of names, or `{tool_names, read_only}` |
 | `declined_tools` | `[]` | Tools never offered, whatever `allowed_tools` says. A name that is also in `allowed_tools` or `require_approval` is a config error; a name the server doesn't offer is logged as a warning when it is listed |
 | `require_approval` | `always` | As a request's `mcp` tool's: `always`, `never`, or `{never: {...}, always: {...}}`. A call that needs approval ends the response with an `mcp_approval_request`, as a request's own server's would |
+| `description` | — | Tells the model when to use the server. Appended after the response's instructions, once per response that offers one of the server's tools (see below). Changing it updates the MCP app and never re-lists the server |
 
 How a response treats them:
+
+- A server's description is appended to the response's `instructions` as `[<label>] tools named mcp_<label>__*` and the text, one block per server that offers a tool, in the order the servers were added and after the instructions, so the start of the prompt doesn't change between requests. A configured server's text is its `description`; a server a client names takes the `server_description` of its `mcp` entry, on `/v1/responses` and in a Realtime session's `tools`. A Realtime entry by its `server_label` alone sets the description of the kept listing, as it sets `allowed_tools` and `require_approval`. No client entry can name a configured server, so a configured server's description is the operator's alone.
 
 - Their tools follow the client's own: client `function` tools, then the request's `mcp` servers', then the configured ones, in the model's `mcp_servers` order.
 - A client tool never replaces a configured one: a client `function` tool, or a tool of a request's `mcp` server, with the name of a configured server's tool fails the response, naming both. Two configured servers offering one name fail it too: decline the name on one of them with `declined_tools`.

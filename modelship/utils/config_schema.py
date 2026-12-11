@@ -853,6 +853,8 @@ class McpServerConfig(_StrictModel):
     # tools never offered, whatever `allowed_tools` says; config only, never part of the request API
     declined_tools: list[str] = Field(default_factory=list)
     require_approval: RequireApproval | None = None
+    # tells the model when to use the server; appended to its instructions, outside the fingerprint
+    description: str | None = None
 
     @field_validator("name")
     @classmethod

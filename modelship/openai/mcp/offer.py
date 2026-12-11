@@ -78,6 +78,21 @@ class McpOffer:
             for name, (_server, tool) in self._by_name.items()
         ]
 
+    def instructions(self, base: str | None) -> str | None:
+        """*base*, the response's instructions, followed by what each offered server says about itself: one block per
+        server that offers a tool and has a description, in the order the servers were added, so the text is the same
+        from one request to the next. Both APIs append it after the instructions, so the part a cached prompt starts
+        with doesn't change."""
+        blocks = [
+            f"[{server.label}] tools named {mcp_function_name(server.label, '*')}\n{server.description}"
+            for server in self._servers
+            if server.description and self._listed.get(server.label)
+        ]
+        if not blocks:
+            return base
+        servers = "About the MCP servers whose tools you can call:\n\n" + "\n\n".join(blocks)
+        return f"{base}\n\n{servers}" if base else servers
+
     def decide(self, name: str, *, complete: bool) -> Decision:
         """What a call of the function *name* becomes; *complete* is false for a call the model cut off."""
         entry = self._by_name.get(name)

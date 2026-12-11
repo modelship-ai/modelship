@@ -38,6 +38,7 @@ class McpEntry(BaseModel):
     tunnel_id: str | None = None
     defer_loading: StrictBool | None = None
     allowed_callers: list[str] | None = None
+    server_description: str | None = None
 
     def server(self, url: str) -> McpServer:
         """The server the entry names at *url*: its headers, with the bearer from ``authorization``, and its policy."""
@@ -45,7 +46,12 @@ class McpEntry(BaseModel):
         if self.authorization:
             headers["Authorization"] = f"Bearer {self.authorization}"
         policy = ToolPolicy(allowed_tools=self.allowed_tools, require_approval=self.require_approval)
-        return McpServer(label=self.server_label, target=ClientTarget(url, headers), policy=policy)
+        return McpServer(
+            label=self.server_label,
+            target=ClientTarget(url, headers),
+            policy=policy,
+            description=self.server_description or None,
+        )
 
     def problem(self, where: str, *, label_only: bool) -> Problem | None:
         """The first problem with how the entry's keys go together, as OpenAI words it, or None; *where* is the
@@ -79,10 +85,9 @@ class McpEntry(BaseModel):
 
 
 class ResponsesMcpEntry(McpEntry):
-    """An ``mcp`` entry of ``/v1/responses``: its label starts with a letter, and it may carry a description."""
+    """An ``mcp`` entry of ``/v1/responses``: its label starts with a letter."""
 
     server_label: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
-    server_description: str | None = None
 
 
 __all__ = ["McpEntry", "ResponsesMcpEntry"]

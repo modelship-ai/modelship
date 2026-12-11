@@ -13,6 +13,8 @@ mcp:
       authorization: {secret: "ha_mcp_token"}
       allowed_tools: ["HassTurnOn", "HassTurnOff", "GetLiveContext"]
       declined_tools: ["HassBroadcast"]
+      # appended to the model's instructions, so it knows when to use this server
+      description: "Controls the lights, switches and media players of the house. Look a device up by name first."
       require_approval:
         never: {tool_names: ["GetLiveContext"]}
 

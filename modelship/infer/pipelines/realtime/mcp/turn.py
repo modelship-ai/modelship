@@ -39,6 +39,10 @@ class McpTurn:
         """The offered tools as `function` tools, named `mcp_<label>__<tool>`."""
         return self._offer.functions()
 
+    def instructions(self, base: str | None) -> str | None:
+        """*base*, the response's instructions, with what the offered servers say about themselves after it."""
+        return self._offer.instructions(base)
+
     def offers(self, choice: ToolChoiceMcp) -> bool:
         """Whether the tool a forced *choice* names is offered."""
         decided = self._offer.decide(mcp_function_name(choice.server_label, choice.name), complete=True)

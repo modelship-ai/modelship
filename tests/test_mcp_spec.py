@@ -63,6 +63,12 @@ class TestSplitMcpTools:
         [server], _ = split_mcp_tools([{"type": "mcp", **tool}])
         assert server.target.headers == {"authorization": "Basic x"}
 
+    def test_a_server_description_is_kept_on_the_server(self):
+        servers, _ = split_mcp_tools(
+            [{"type": "mcp", "server_label": "s", "server_url": "http://x", "server_description": "Use for x."}]
+        )
+        assert servers[0].description == "Use for x."
+
     def test_missing_server_url_rejected(self):
         with pytest.raises(ResponsesApiError, match="server_url"):
             split_mcp_tools([{"type": "mcp", "server_label": "s"}])

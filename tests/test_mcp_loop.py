@@ -283,6 +283,32 @@ class TestSingleTurnNoToolCalls:
         assert isinstance(terminals[0]["response"]["completed_at"], int)
 
 
+class TestServerDescription:
+    @staticmethod
+    def _one_turn() -> FakeHandle:
+        events, msg_item, seq = _message_events(oi=0, text="hi", start_seq=2)
+        return FakeHandle([[_created("i1"), _in_progress("i1"), *events, _terminal("i1", [msg_item], seq=seq)]])
+
+    @staticmethod
+    def _described(description: str | None) -> dict:
+        tool = {"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp", "require_approval": "never"}
+        return {"tools": [tool | {"server_description": description}]}
+
+    @pytest.mark.asyncio
+    async def test_a_description_follows_the_requests_instructions(self):
+        handle = self._one_turn()
+        await _run(handle, _req(instructions="Be brief.", **self._described("Rolls dice.")))
+        assert handle.remote_calls[0][0][0].instructions == (
+            "Be brief.\n\nAbout the MCP servers whose tools you can call:\n\n[dice] tools named mcp_dice__*\nRolls dice."
+        )
+
+    @pytest.mark.asyncio
+    async def test_without_a_description_the_instructions_are_the_requests(self):
+        handle = self._one_turn()
+        await _run(handle, _req(instructions="Be brief.", **self._described(None)))
+        assert handle.remote_calls[0][0][0].instructions == "Be brief."
+
+
 class TestMcpCallExecutesAndContinues:
     @pytest.mark.asyncio
     async def test_mcp_call_auto_executes_and_turn_continues(self):
