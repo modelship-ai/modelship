@@ -980,15 +980,44 @@ class TestDiscoveryFailure:
 
 
 class TestInnerFailurePassthrough:
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [(400, "invalid_prompt"), (503, "server_error")],
+    )
     @pytest.mark.asyncio
-    async def test_inner_error_response_passthrough(self):
-        handle = FakeHandle([[create_error_response("bad request")]])
+    async def test_a_refused_turn_fails_a_streamed_response(self, executor, status, code):
+        handle = FakeHandle([[create_error_response("bad effort", status_code=status)]])
         result = await _run(handle, _req())
-        assert isinstance(result[-1], ErrorResponse)
-        # No terminal envelope follows an inner error: the loop stops right there.
-        assert not any(
-            isinstance(e, dict) and e["type"] in ("response.completed", "response.incomplete") for e in result
+
+        assert not any(isinstance(e, ErrorResponse) for e in result)
+        failed = result[-1]
+        assert failed["type"] == "response.failed"
+        assert failed["response"]["id"] == result[0]["response"]["id"]
+        assert failed["response"]["error"] == {"code": code, "message": "bad effort"}
+        assert [item["type"] for item in failed["response"]["output"]] == ["mcp_list_tools"]
+        assert failed["sequence_number"] == result[-2]["sequence_number"] + 1
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_after_a_call_keeps_the_call_in_the_failed_response(self, executor):
+        events, call_item, seq = _tool_call_events(
+            call_id="c1", fc_id="fc1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
         )
+        turn1 = [_created("i1"), _in_progress("i1"), *events, _terminal("i1", [call_item], seq=seq)]
+        handle = FakeHandle([turn1, [create_error_response("context too long")]])
+        result = await _run(handle, _req())
+
+        failed = result[-1]
+        assert failed["type"] == "response.failed"
+        assert [item["type"] for item in failed["response"]["output"]] == ["mcp_list_tools", "mcp_call"]
+        assert failed["response"]["usage"]["input_tokens"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_refused_turn_keeps_the_http_error_when_not_streamed(self, executor):
+        refusal = create_error_response("bad effort")
+        handle = FakeHandle([[refusal]])
+        result = await _run(handle, _req(stream=False))
+
+        assert result == [refusal]
 
     @pytest.mark.asyncio
     async def test_inner_response_failed_rewrites_id_to_outer(self):

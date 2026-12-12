@@ -61,6 +61,7 @@ from modelship.openai.protocol.error import (
     client_safe,
     create_error_response,
     encode_error_sse,
+    response_error_code,
     server_error,
     validation_error_from_cause,
 )
@@ -178,6 +179,7 @@ __all__ = [
     "failure_event_from_frames",
     "frame_sse",
     "random_uuid",
+    "response_error_code",
     "server_error",
     "validation_error_from_cause",
 ]
