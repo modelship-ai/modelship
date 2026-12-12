@@ -1,13 +1,15 @@
 # Modelship
 
-**Your agents already speak OpenAI. Give them a `/v1/responses` backend you own.**
+**Your agents already speak OpenAI. Give them a backend you own: `/v1/responses` for text, `/v1/realtime` for voice.**
 
 Modelship serves the whole agentic surface — reasoning, tool calling,
-server-side conversation state, and MCP servers the gateway calls for you — and
+server-side conversation state, and MCP servers it calls for you — and
 scores **17/17** on the independent
 [Open Responses](https://github.com/openresponses/openresponses) conformance
-suite. Embeddings, speech, and image generation ride the same `/v1`. Change the
-base URL and your agent runs unchanged, on hardware you control.
+suite. Realtime voice sessions (experimental) run on your own speech-to-text,
+chat, and text-to-speech models. Embeddings, transcription, speech, and image
+generation ride the same `/v1`. Change the base URL and your agent runs
+unchanged, on hardware you control.
 
 [Quick start :material-arrow-right:](#quick-start){ .md-button .md-button--primary }
 [View on GitHub :fontawesome-brands-github:](https://github.com/modelship-ai/modelship){ .md-button }
@@ -106,12 +108,13 @@ suite (`bun run test:compliance`), which drives the endpoint over real HTTP
 against a live deployment rather than mocks.
 
 **Latest result: 17/17** — every core, compaction, vision, and WebSocket test
-(`Qwen3-VL-8B-Instruct` AWQ 4-bit, vLLM, 2026-10-04).
+(modelship 0.13.0, `Qwen3-VL-8B-Instruct` GGUF Q4_K_M, llama.cpp on Vulkan,
+2026-12-12).
 
-**Loader parity:** the `vllm` and `llama_server` loaders return the same result
-on all 17 tests.
+**Loader parity:** the `vllm` and `llama_server` loaders returned the same
+result on all 17 tests when last compared (2026-09-10).
 
-Fourteen cluster guarantees — zero-downtime model cutover, load-driven
+Sixteen cluster guarantees — zero-downtime model cutover, load-driven
 autoscaling, engine crash recovery, fractional-GPU multi-tenancy, server-side
 MCP tool loops — are likewise asserted end-to-end against a live cluster with
 real models over real HTTP. See
@@ -126,6 +129,16 @@ real models over real HTTP. See
 - **One endpoint for the whole app** — chat, embeddings for RAG,
   speech-to-text, text-to-speech, and image generation on a single
   OpenAI-compatible `/v1`, instead of a service per modality.
+- **Voice on hardware you own** — a
+  [realtime pipeline](model-configuration.md#pipelines-experimental) serves
+  OpenAI's Realtime API from your own speech-to-text, chat, and text-to-speech
+  models, on CPU if that's what you have. It finds each turn in the audio, can
+  wait for a wake word, lets the user talk over an answer, and calls your
+  functions and MCP tools. Experimental.
+- **MCP tools without the plumbing** — name a server in the request, or
+  [configure it on the cluster](model-configuration.md#configured-mcp-servers)
+  with its token in a secrets file on the head. Modelship lists the tools, calls
+  them, and asks for approval where you require it.
 - **A stack that fits the hardware you have** — allocate GPU fractions per
   model (70% for the LLM, 5% for TTS), or run the same model CPU-only. vLLM,
   llama.cpp, stable-diffusion.cpp, Diffusers, sherpa-onnx, and whisper.cpp
@@ -190,7 +203,7 @@ See [Architecture](architecture.md) for the full request lifecycle and design.
 | `POST /v1/audio/speech` | Text-to-speech (SSE streaming or single-response) |
 | `POST /v1/images/generations` | Image generation |
 | `GET /v1/models` | List available models and [pipelines](model-configuration.md#pipelines-experimental) |
-| `WS /v1/realtime` | Realtime API on an `assistant` [pipeline](model-configuration.md#pipelines-experimental). Experimental: text and voice conversations, function tools, turn detection (server VAD, semantic VAD or client commit), wake words and talking over a spoken answer |
+| `WS /v1/realtime` | Realtime API on a `realtime` [pipeline](model-configuration.md#pipelines-experimental). Experimental: text and voice conversations, turn detection (server VAD, semantic VAD or client commit), wake words, talking over a spoken answer, function tools, and MCP tools with approvals |
 
 ## Next steps
 
