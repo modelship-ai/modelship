@@ -17,8 +17,10 @@ Public surface: :func:`wants_mcp` and :func:`mcp_labels`, which the gateway read
 :class:`McpLoopContext` (what a request brings from its conversation, and the
 approval state it leaves); :func:`stream_mcp_response`, what the app streams back:
 event dicts, an :class:`McpOutcome` just before the terminal event, or an
-``ErrorResponse`` first for a request it refuses. The gateway's relay
-(``mcp/relay.py``) turns that into what a model's stream gives.
+``ErrorResponse`` first for a request it refuses. A model that refuses a turn
+fails a streamed response; for one that isn't streamed its ``ErrorResponse``
+is the terminal item. The gateway's relay (``mcp/relay.py``) turns that into
+what a model's stream gives.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ from modelship.openai.mcp.queue import ApprovedCall, CallQueue
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.mcp.spec import split_mcp_tools
 from modelship.openai.mcp.stitch import Stitcher, TurnResult
-from modelship.openai.protocol import ErrorResponse, create_error_response
+from modelship.openai.protocol import ErrorResponse, create_error_response, response_error_code
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpListToolsItem, McpListToolsTool, ResponsesRequest
 from modelship.openai.responses.errors import ResponsesApiError
@@ -345,7 +347,12 @@ class McpResponse:
                 yield event
 
         if result.error is not None:
-            self._failure = result.error
+            # A streamed response has begun, so it fails. A request that isn't streamed has sent nothing yet and
+            # keeps the HTTP error.
+            if self._request.stream:
+                self._fail(result.error.error.message, response_error_code(result.error))
+            else:
+                self._failure = result.error
             return
         if result.failed is not None:
             failed = {**result.failed, "id": self._response_id}

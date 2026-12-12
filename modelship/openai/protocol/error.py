@@ -104,6 +104,11 @@ def server_error(status_code: HTTPStatus | int = HTTPStatus.INTERNAL_SERVER_ERRO
     )
 
 
+def response_error_code(error: ErrorResponse) -> str:
+    """The ``response.failed`` code for *error*: ``invalid_prompt`` when the request is at fault."""
+    return "invalid_prompt" if error._http_status < 500 else "server_error"
+
+
 def client_safe(item: Any) -> Any:
     if isinstance(item, ErrorResponse):
         if item._http_status < 500:

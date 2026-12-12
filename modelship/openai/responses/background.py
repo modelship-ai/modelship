@@ -12,7 +12,7 @@ from ray.serve.handle import DeploymentHandle
 from modelship.infer.infer_config import CallContext, get_disconnect_registry
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
-from modelship.openai.protocol import ErrorResponse, server_error
+from modelship.openai.protocol import ErrorResponse, response_error_code, server_error
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.adapter import build_response_object
 from modelship.openai.protocol.responses.streaming import ending
@@ -274,8 +274,7 @@ async def run_background(
 async def _write_failed(store: StateStore, identity: str, response_id: str, error: ErrorResponse) -> None:
     record = await responses_state.read_async(store, identity, response_id)
     if record is not None:
-        code = "invalid_prompt" if error._http_status < 500 else "server_error"
-        failed = _mark_failed(record.get("response") or {}, error.error.message, code)
+        failed = _mark_failed(record.get("response") or {}, error.error.message, response_error_code(error))
         await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=failed)
 
 
