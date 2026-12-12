@@ -193,6 +193,26 @@ class TestWsTurns:
         assert (ws.events[0]["status"], ws.events[0]["error"]["message"]) == (503, "mcp not ready")
 
 
+class TestMcpRefusal:
+    @pytest.mark.asyncio
+    async def test_a_model_refusal_after_the_listing_is_a_response_failed_not_an_error_frame(self, api):
+        _wire(api, "m", _events(create_error_response("bad effort")))
+        ws = _FakeWebSocket()
+        tool = {"type": "mcp", "server_label": "dice", "server_url": "https://dice/mcp"}
+
+        async def fake_list(_self, _server):
+            return ListOutcome(tools=[McpListToolsTool(name="roll", input_schema={"type": "object"})])
+
+        with patch("modelship.openai.mcp.executor.LocalExecutor.list_tools", fake_list):
+            await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False, tools=[tool]), {}, MagicMock(), "req-1")
+
+        assert "error" not in ws.types
+        failed = ws.events[-1]
+        assert failed["type"] == "response.failed"
+        assert failed["response"]["error"] == {"code": "invalid_prompt", "message": "bad effort"}
+        assert [o["type"] for o in failed["response"]["output"]] == ["mcp_list_tools"]
+
+
 class TestFrameValidation:
     @pytest.mark.asyncio
     async def test_invalid_json_yields_error_frame(self, api, request_outcomes):

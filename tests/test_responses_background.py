@@ -11,13 +11,15 @@ from fastapi import HTTPException
 from ray.exceptions import RayTaskError
 
 from modelship.openai.api import ModelshipAPI
+from modelship.openai.mcp.client import ListOutcome
 from modelship.openai.mcp.loop import McpOutcome
-from modelship.openai.protocol import ResponsesRequest
+from modelship.openai.protocol import ResponsesRequest, create_error_response
+from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.openai.responses.background import _StreamBuffer
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
-from tests.conftest import CancellableStream, build_gateway, route_models, wire_mcp_app
+from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, route_models, wire_mcp_app
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -306,8 +308,8 @@ def _mcp_app(output: list | None = None, seen: dict | None = None):
 
 
 class TestMcpBackgroundWiring:
-    """Wiring only: run_background sends a request with `mcp` tools to the MCP app, whose loop is covered by
-    test_mcp_loop.py and test_mcp_approvals_e2e.py."""
+    """run_background sends a request with `mcp` tools to the MCP app and stores what comes back; the loop itself is
+    covered by test_mcp_loop.py and test_mcp_approvals_e2e.py."""
 
     @pytest.mark.asyncio
     async def test_background_mcp_goes_to_the_app_and_persists_its_output(self, api):
@@ -340,6 +342,36 @@ class TestMcpBackgroundWiring:
         assert body["status"] == "completed"
         assert body["output"][0]["type"] == "mcp_approval_request"
         assert body["output"][0]["name"] == "roll"
+
+    @pytest.mark.asyncio
+    async def test_a_model_refusal_stores_a_failed_response_with_the_listing(self, api):
+        handle = MagicMock()
+
+        async def refuses(*_args, **_kwargs):
+            yield create_error_response("bad effort")
+
+        handle.respond.options.return_value.remote.return_value = CancellableStream(refuses())
+        route_models(api, {"m": handle})
+        wire_mcp_app(api, InProcessMcpApp(handle))
+
+        async def fake_list(_self, _server):
+            return ListOutcome(tools=[McpListToolsTool(name="roll", input_schema={"type": "object"})])
+
+        request = ResponsesRequest(
+            model="m",
+            input="hi",
+            background=True,
+            tools=[{"type": "mcp", "server_label": "dice", "server_url": "https://dice/mcp"}],
+        )
+        with patch("modelship.openai.mcp.executor.LocalExecutor.list_tools", fake_list):
+            result = await api.create_response(request, _raw_request())
+            response_id = json.loads(bytes(result.body))["id"]
+            await _drain_background_tasks(api)
+
+        body = json.loads(bytes((await api.get_response(response_id, _raw_request())).body))
+        assert body["status"] == "failed"
+        assert body["error"] == {"code": "invalid_prompt", "message": "bad effort"}
+        assert [o["type"] for o in body["output"]] == ["mcp_list_tools"]
 
     @pytest.mark.asyncio
     async def test_the_loop_context_comes_from_the_stored_chain(self, api):
