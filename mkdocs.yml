@@ -84,6 +84,7 @@ nav:
   - Integrations:
       - Overview: integrations/index.md
       - OpenAI SDK: integrations/openai-sdk.md
+      - Realtime clients: integrations/realtime-clients.md
       - Open WebUI: integrations/open-webui.md
       - Dify: integrations/dify.md
       - n8n: integrations/n8n.md

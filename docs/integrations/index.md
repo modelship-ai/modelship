@@ -1,8 +1,8 @@
 # Integrations
 
 Modelship speaks the OpenAI API (`/v1/chat/completions`, `/v1/responses`,
-`/v1/embeddings`, `/v1/audio/*`, `/v1/images/generations`), so anything that
-already talks to OpenAI — an SDK, a chat UI, a low-code agent builder — can
+`/v1/embeddings`, `/v1/audio/*`, `/v1/images/generations`, `/v1/realtime`), so
+anything that already talks to OpenAI — an SDK, a chat UI, a low-code agent builder — can
 point at Modelship instead by changing its base URL.
 
 All of these guides assume a running Modelship gateway reachable at
@@ -12,6 +12,8 @@ works, unless an auth layer in front of it expects a real one; most
 OpenAI-compatible clients require *some* value in that field.
 
 - [OpenAI SDK](openai-sdk.md) — Python and JS/TS, the direct integration path
+- [Realtime clients](realtime-clients.md) — voice over `/v1/realtime`: the
+  OpenAI SDK and Agents SDK, Pipecat, LiveKit Agents
 - [Open WebUI](open-webui.md) — a self-hosted chat UI
 - [Dify](dify.md) — a low-code agent/app builder
 - [n8n](n8n.md) — workflow automation
