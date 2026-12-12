@@ -100,6 +100,28 @@ Hitting an error? Check [Troubleshooting](troubleshooting.md).
     disk-backed storage instead of `/dev/shm` if the container's shared memory
     is too small for the object store.
 
+## Talk to it
+
+A [realtime pipeline](model-configuration.md#pipelines-experimental) serves
+OpenAI's Realtime API from your own speech-to-text, chat, and text-to-speech
+models (experimental). This starts a voice assistant on CPU, from
+[`config/examples/realtime.yaml`](https://github.com/modelship-ai/modelship/blob/main/config/examples/realtime.yaml):
+
+```bash
+curl -LO https://raw.githubusercontent.com/modelship-ai/modelship/main/config/examples/realtime.yaml
+docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+  -v ./realtime.yaml:/realtime.yaml \
+  ghcr.io/modelship-ai/modelship:latest-cpu start --config /realtime.yaml
+```
+
+It reserves eight CPU cores. Point a Realtime client at
+`ws://localhost:8000/modelship/v1/realtime?model=assistant`: the
+[OpenAI SDK and Agents SDK, Pipecat, and LiveKit Agents](integrations/realtime-clients.md)
+are tested.
+
+![A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the MCP app.](assets/realtime-light.svg#only-light)
+![A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the MCP app.](assets/realtime-dark.svg#only-dark)
+
 ## Open Responses conformance
 
 `/v1/responses` is tested against the independent

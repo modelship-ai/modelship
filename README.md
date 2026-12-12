@@ -111,6 +111,25 @@ The response carries both `output_text` and a first-class `reasoning` output ite
 
 </details>
 
+## Talk to it
+
+A [realtime pipeline](docs/model-configuration.md#pipelines-experimental) serves OpenAI's Realtime API from your own speech-to-text, chat, and text-to-speech models (experimental). This starts a voice assistant on CPU, from [`config/examples/realtime.yaml`](config/examples/realtime.yaml):
+
+```bash
+curl -LO https://raw.githubusercontent.com/modelship-ai/modelship/main/config/examples/realtime.yaml
+docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+  -v ./realtime.yaml:/realtime.yaml \
+  ghcr.io/modelship-ai/modelship:latest-cpu start --config /realtime.yaml
+```
+
+It reserves eight CPU cores. Point a Realtime client at `ws://localhost:8000/modelship/v1/realtime?model=assistant`: the [OpenAI SDK and Agents SDK, Pipecat, and LiveKit Agents](docs/integrations/realtime-clients.md) are tested.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/realtime-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/realtime-light.svg">
+  <img alt="A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the MCP app." src="docs/assets/realtime-light.svg">
+</picture>
+
 ## See it run
 
 A pre-built Grafana dashboard ships with Modelship: request rates and latency per model, time to first token, replica load, GPU and system resources, Ray Serve internals and alert thresholds. Below, two nodes (an AMD Strix Halo on Vulkan and an NVIDIA box with two GPUs) serve seven models on five loaders under load:
