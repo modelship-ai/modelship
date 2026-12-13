@@ -20,11 +20,13 @@ class TestWrite:
         assert out == f"vllm|{python.parent}:/usr/bin|worker.py --flag"
         assert os.path.basename(path) == "mship-python-vllm"
 
-    def test_the_script_writes_only_installed_loaders(self, tmp_path):
+    def test_the_script_leaves_launchers_for_installed_loaders_only(self, tmp_path):
         (tmp_path / "vllm").mkdir()
         (tmp_path / "vllm" / "__init__.py").write_text("")
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
         python = tmp_path / "venv" / "bin" / "python"
+        # left by an earlier sync that had diffusers
+        launchers.write(str(python.parent), "diffusers", str(python))
 
         subprocess.run([str(python), launchers.__file__], env={"PYTHONPATH": str(tmp_path)}, check=True)
 

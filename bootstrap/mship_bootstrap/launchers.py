@@ -6,6 +6,7 @@ environment the running interpreter belongs to.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import shlex
@@ -37,11 +38,21 @@ def write(bin_dir: str, env: str, python: str) -> str:
     return path
 
 
+def remove(bin_dir: str, env: str) -> None:
+    """Deletes *env*'s launcher from *bin_dir*, when there is one."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(bin_dir, launcher_name(env)))
+
+
 def main() -> None:
     bin_dir = os.path.dirname(sys.executable)
-    installed = [loader for loader in OPTIONAL_LOADERS if importlib.util.find_spec(loader)]
-    for env in (BASE_ENV, *installed):
-        print(write(bin_dir, env, sys.executable))
+    print(write(bin_dir, BASE_ENV, sys.executable))
+    for loader in OPTIONAL_LOADERS:
+        if importlib.util.find_spec(loader):
+            print(write(bin_dir, loader, sys.executable))
+        else:
+            # A resync without the loader leaves its launcher behind, and the node would still be labelled with it.
+            remove(bin_dir, loader)
 
 
 if __name__ == "__main__":
