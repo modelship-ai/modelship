@@ -182,6 +182,14 @@ class TestEngineEnvironment:
         bin_dir = os.path.dirname(cli.paths.venv_python("cuda"))
         assert provisioned.call_args[0][2]["PATH"] == os.pathsep.join([bin_dir, "/usr/bin"])
 
+    def test_the_launcher_dirs_follow_the_env_bin_dir_on_path(self, provisioned, monkeypatch):
+        monkeypatch.setenv("PATH", "/usr/bin")
+        os.makedirs(paths.launcher_dir("cuda", "vllm"))
+        cli.main(["deploy", "--cuda"])
+        bin_dir = os.path.dirname(paths.venv_python("cuda"))
+        expected = [bin_dir, paths.launcher_dir("cuda", "vllm"), "/usr/bin"]
+        assert provisioned.call_args[0][2]["PATH"] == os.pathsep.join(expected)
+
     def test_cuda_numbers_gpus_in_pci_bus_order(self, provisioned, monkeypatch):
         monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
         cli.main(["deploy", "--cuda"])

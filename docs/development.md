@@ -24,6 +24,8 @@ The recommended way to develop Modelship is with VS Code Dev Containers. The con
    uv sync --extra dev
    ```
 
+   `vllm` and `diffusers` models start through a launcher per loader. The dev image writes them; outside it, run `make launchers` after syncing.
+
 4. Start the server. It starts its own Ray head, auto-detecting CPUs/GPUs unless `MSHIP_NODE_NUM_CPUS` / `MSHIP_NODE_NUM_GPUS` are set:
 
    ```bash

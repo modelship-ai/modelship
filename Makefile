@@ -8,7 +8,7 @@ BOOTSTRAP_DIR ?= $(HOME)/.cache/mship-bootstrap
 # A variant runs the integration tests with no variant mark, plus those marked with it.
 VARIANT_TESTS = $(if $(filter-out cpu,$(VARIANT)),$(VARIANT) or )not (cuda or vulkan or metal)
 
-.PHONY: unit-test integration wheel bootstrap lint lint-fix pins release-patch release-minor release-major _release llama-cpp-bump sd-cpp-bump espeak-ng-bump
+.PHONY: unit-test integration wheel bootstrap launchers lint lint-fix pins release-patch release-minor release-major _release llama-cpp-bump sd-cpp-bump espeak-ng-bump
 
 unit-test:
 	uv run pytest tests/ -v -m "not integration"
@@ -28,6 +28,10 @@ wheel:
 	rm -rf dist
 	uv build -o dist .
 	uv build -o dist bootstrap
+
+# The loader launchers for a run from source; the engine finds them on PATH, which `uv run` sets.
+launchers:
+	uv run --no-sync python bootstrap/mship_bootstrap/launchers.py
 
 bootstrap:
 	@case "$(VARIANT)" in cuda|cpu|vulkan|metal) ;; *) echo "Error: usage: make bootstrap VARIANT=cuda|cpu|vulkan|metal" >&2; exit 1;; esac

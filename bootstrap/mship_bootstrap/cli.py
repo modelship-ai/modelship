@@ -94,8 +94,9 @@ def _bootstrap(variant, rest: list[str]) -> None:
 def _engine_env(variant) -> dict[str, str]:
     env = dict(os.environ)
     env["MSHIP_VARIANT"] = variant.name
-    # The env's own tools (ninja, which flashinfer's JIT runs) come before the system's.
-    env["PATH"] = os.pathsep.join(p for p in (os.path.dirname(paths.venv_python(variant.name)), env.get("PATH")) if p)
+    # The env's own tools (ninja, which flashinfer's JIT runs) come before the system's; then the launchers.
+    path = (os.path.dirname(paths.venv_python(variant.name)), *paths.launcher_dirs(variant.name), env.get("PATH"))
+    env["PATH"] = os.pathsep.join(p for p in path if p)
     # The engine has no default of its own: its cache dirs and secrets file default under it.
     env["MSHIP_HOME"] = paths.home()
     if variant.name == "cuda":

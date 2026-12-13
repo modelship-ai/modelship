@@ -12,7 +12,7 @@ from modelship.deploy.actor_options import build_cache_env_vars
 from modelship.logging import configure_logging, get_logger
 from modelship.utils import head_node_options
 from modelship.utils.cache import reject_unset_cache_roots
-from modelship.utils.runtime_env import cluster_env_vars
+from modelship.utils.runtime_env import cluster_env_vars, shared_actor_runtime_env
 from modelship.utils.sources import RemoteSource, remove_leftovers
 
 logger = get_logger("download_leases")
@@ -139,6 +139,6 @@ def get_or_create_leases():
         lifetime="detached",
         # a restart would trust an empty table; a fresh actor waits out a lease period instead
         max_restarts=0,
-        runtime_env={"env_vars": cluster_env_vars()},
+        runtime_env=shared_actor_runtime_env(cluster_env_vars()),
         **head_node_options(),
     ).remote()

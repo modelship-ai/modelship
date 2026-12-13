@@ -20,6 +20,7 @@ from modelship.infer.infer_config import (
     ModelUsecase,
     RawRequestProxy,
 )
+from modelship.infer.portable_errors import portable_errors
 from modelship.infer.sherpa_onnx.registry import is_streaming
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import (
@@ -47,6 +48,7 @@ from modelship.openai.protocol import (
 from modelship.preflight import ModelNotSizedError
 from modelship.utils import vulkan_probe
 from modelship.utils.cache import reject_unset_cache_roots
+from modelship.utils.loader_envs import current_env
 from modelship.utils.sources import ModelDownloadError
 from modelship.utils.variant import current_variant
 
@@ -68,6 +70,7 @@ class ModelDeployment(DeploymentBase):
         stamp_gateway(os.environ.get("MSHIP_GATEWAY_NAME", ""))
         self.config = config
         self.infer: BaseInfer
+        logger.info("Loading '%s' in the %s environment", config.name, current_env())
         try:
             if current_variant() == "vulkan":
                 slots = ray.get_runtime_context().get_accelerator_ids().get("GPU", [])
@@ -174,17 +177,18 @@ class ModelDeployment(DeploymentBase):
         self._set_request_id(call.request_id)
         self._set_identity(call.identity)
         start = time.monotonic()
-        result = await run(call.proxy())
-        if not isinstance(result, AsyncGenerator):
-            # recorded before the yield: a caller that has its one item needn't resume this generator
-            duration.observe(time.monotonic() - start, tags={"model": self.config.name})
-            yield client_safe(result)
-            return
-        try:
-            async for chunk in result:
-                yield client_safe(chunk)
-        finally:
-            duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+        with portable_errors():
+            result = await run(call.proxy())
+            if not isinstance(result, AsyncGenerator):
+                # recorded before the yield: a caller that has its one item needn't resume this generator
+                duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+                yield client_safe(result)
+                return
+            try:
+                async for chunk in result:
+                    yield client_safe(chunk)
+            finally:
+                duration.observe(time.monotonic() - start, tags={"model": self.config.name})
 
     async def generate(self, request: ChatCompletionRequest, call: CallContext):
         run = partial(self.infer.create_chat_completion, request)
@@ -203,7 +207,8 @@ class ModelDeployment(DeploymentBase):
 
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
-        return await self.infer.stt_capabilities()
+        with portable_errors():
+            return await self.infer.stt_capabilities()
 
     async def transcribe(self, audio_data: bytes, request: TranscriptionRequest, call: CallContext):
         run = partial(self.infer.create_transcription, audio_data, request)
@@ -221,7 +226,8 @@ class ModelDeployment(DeploymentBase):
     ):
         self._set_request_id(request_id)
         self._set_identity(identity)
-        return client_safe(await self.infer.transcribe_push(key, pcm, rate, options))
+        with portable_errors():
+            return client_safe(await self.infer.transcribe_push(key, pcm, rate, options))
 
     async def transcribe_finish(
         self,
@@ -234,10 +240,12 @@ class ModelDeployment(DeploymentBase):
     ):
         self._set_request_id(request_id)
         self._set_identity(identity)
-        return client_safe(await self.infer.transcribe_finish(key, pcm, rate, options))
+        with portable_errors():
+            return client_safe(await self.infer.transcribe_finish(key, pcm, rate, options))
 
     async def transcribe_close(self, key: str) -> None:
-        await self.infer.transcribe_close(key)
+        with portable_errors():
+            await self.infer.transcribe_close(key)
 
     async def translate(self, audio_data: bytes, request: TranslationRequest, call: CallContext):
         run = partial(self.infer.create_translation, audio_data, request)

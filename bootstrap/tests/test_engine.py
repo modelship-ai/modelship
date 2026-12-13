@@ -126,6 +126,16 @@ class TestProvision:
         assert open(paths.pins_copy("thin")).read().splitlines()[-1] == "mship-engine[thin]==0.8.0"
         assert not os.path.exists(paths.pins_staging("thin"))
 
+    @pytest.mark.parametrize("name", sorted(VARIANTS))
+    def test_writes_a_launcher_for_the_base_env_and_each_optional_loader(self, home, name):
+        with patch.object(engine, "_run"):
+            engine.provision(VARIANTS[name], "/usr/bin/uv", "0.8.0")
+        envs = ("base", *VARIANTS[name].optional_loaders)
+        assert paths.launcher_dirs(name) == sorted(paths.launcher_dir(name, env) for env in envs)
+        for env in envs:
+            body = open(os.path.join(paths.launcher_dir(name, env), f"mship-python-{env}")).read()
+            assert f'exec {paths.venv_python(name)} "$@"' in body
+
     def test_a_failed_sync_leaves_no_success_stamp(self, home):
         with patch.object(engine, "_run", side_effect=[None, engine.EngineError("boom")]):
             with pytest.raises(engine.EngineError):

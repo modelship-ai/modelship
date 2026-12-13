@@ -15,6 +15,7 @@ Operational notes for agents working in this repo. Read before making changes.
 # Install deps for development (choose cuda OR cpu, plus dev)
 uv sync --extra dev --extra cuda   # what CI uses
 uv sync --extra dev --extra cpu --extra vllm-cpu   # CPU-only dev (vllm-cpu pulls `openai`, which conftest needs)
+make launchers                     # to run vllm/diffusers models from source
 
 # The canonical dev loop (mirrored in CI and Makefile)
 make lint        # ruff check + ruff format --check + pyright  (all three MUST pass)

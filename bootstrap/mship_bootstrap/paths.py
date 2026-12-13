@@ -6,6 +6,7 @@ shared storage, and is not read here.
 
 from __future__ import annotations
 
+import glob
 import os
 
 _DEFAULT_HOME = "~/.modelship"
@@ -29,6 +30,15 @@ def venv_dir(variant: str) -> str:
 
 def venv_python(variant: str) -> str:
     return os.path.join(venv_dir(variant), "bin", "python")
+
+
+def launcher_dir(variant: str, env: str) -> str:
+    return os.path.join(env_dir(variant), env, "bin")
+
+
+def launcher_dirs(variant: str) -> list[str]:
+    """Every environment's launcher directory on disk, for the engine's PATH."""
+    return sorted(glob.glob(os.path.join(glob.escape(env_dir(variant)), "*", "bin")))
 
 
 def env_file() -> str:

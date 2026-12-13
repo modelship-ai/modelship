@@ -33,6 +33,7 @@ from modelship.openai.mcp.approvals import McpState
 from modelship.openai.protocol.base import random_uuid
 from modelship.state import LogEntry, StateStore
 from modelship.utils import head_node_options
+from modelship.utils.runtime_env import shared_actor_runtime_env
 
 logger = get_logger("api")
 
@@ -170,6 +171,7 @@ def get_heartbeat_registry():
             namespace="modelship",
             # Restarts with the same actor id, so handles cached across a head restart keep working.
             max_restarts=-1,
+            runtime_env=shared_actor_runtime_env(),
             **head_node_options(),
         ).remote(stale_seconds())
     return _heartbeat_registry

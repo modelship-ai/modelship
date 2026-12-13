@@ -18,6 +18,7 @@ import yaml
 
 from modelship.deploy.capabilities import node_labels, operator_node_labels, runs_on
 from modelship.utils.cache import HomeError, mship_home, resolve_cache_root, resolve_node_cache_root
+from modelship.utils.loader_envs import OPTIONAL_LOADERS, installed_loaders
 from modelship.utils.variant import VariantError, current_variant
 
 if TYPE_CHECKING:
@@ -297,11 +298,17 @@ def _flagged(error: ValidationError, args: argparse.Namespace) -> str:
 
 def _check_capabilities(models: list[ModelshipModelConfig]) -> None:
     variant = current_variant()
+    installed = installed_loaders()
     for model in models:
         if not runs_on(model.loader.value, model.num_gpus, variant, platform.system()):
             sys.exit(
                 f"error: model '{model.name}' uses loader: {model.loader.value} with num_gpus: {model.num_gpus:g}, "
                 f"which a {variant} node doesn't run."
+            )
+        if model.loader.value in OPTIONAL_LOADERS and model.loader.value not in installed:
+            sys.exit(
+                f"error: model '{model.name}' uses loader: {model.loader.value}, which isn't installed on this node. "
+                f"Run: mship bootstrap --{variant} (from source: make launchers)"
             )
 
 

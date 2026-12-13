@@ -12,7 +12,7 @@ import subprocess
 import sys
 from importlib import resources
 
-from . import gates, paths
+from . import gates, launchers, paths
 from .variants import VARIANTS, Variant, engine_requirement, read_recorded
 
 PYTHON_VERSION = "3.12.15"
@@ -45,9 +45,16 @@ def provision(variant: Variant, uv: str, version: str) -> str:
         [uv, "pip", "sync", "--python", venv, *variant.index_args, requirements],
         f"install the {variant.name} engine environment",
     )
+    _write_launchers(variant)
     # Only now — a failed sync must not leave the stamp is_current reads.
     os.replace(requirements, paths.pins_copy(variant.name))
     return paths.venv_python(variant.name)
+
+
+def _write_launchers(variant: Variant) -> None:
+    python = paths.venv_python(variant.name)
+    for env in (launchers.BASE_ENV, *variant.optional_loaders):
+        launchers.write(paths.launcher_dir(variant.name, env), env, python)
 
 
 def _venv_python_version(venv: str) -> str | None:
