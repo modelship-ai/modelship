@@ -20,7 +20,7 @@ from modelship.infer.infer_config import (
     ModelUsecase,
     RawRequestProxy,
 )
-from modelship.infer.portable_errors import portable_errors
+from modelship.infer.replica_errors import replica_errors
 from modelship.infer.sherpa_onnx.registry import is_streaming
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import (
@@ -177,7 +177,7 @@ class ModelDeployment(DeploymentBase):
         self._set_request_id(call.request_id)
         self._set_identity(call.identity)
         start = time.monotonic()
-        with portable_errors():
+        with replica_errors():
             result = await run(call.proxy())
             if not isinstance(result, AsyncGenerator):
                 # recorded before the yield: a caller that has its one item needn't resume this generator
@@ -207,7 +207,7 @@ class ModelDeployment(DeploymentBase):
 
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
-        with portable_errors():
+        with replica_errors():
             return await self.infer.stt_capabilities()
 
     async def transcribe(self, audio_data: bytes, request: TranscriptionRequest, call: CallContext):
@@ -226,7 +226,7 @@ class ModelDeployment(DeploymentBase):
     ):
         self._set_request_id(request_id)
         self._set_identity(identity)
-        with portable_errors():
+        with replica_errors():
             return client_safe(await self.infer.transcribe_push(key, pcm, rate, options))
 
     async def transcribe_finish(
@@ -240,11 +240,11 @@ class ModelDeployment(DeploymentBase):
     ):
         self._set_request_id(request_id)
         self._set_identity(identity)
-        with portable_errors():
+        with replica_errors():
             return client_safe(await self.infer.transcribe_finish(key, pcm, rate, options))
 
     async def transcribe_close(self, key: str) -> None:
-        with portable_errors():
+        with replica_errors():
             await self.infer.transcribe_close(key)
 
     async def translate(self, audio_data: bytes, request: TranslationRequest, call: CallContext):
