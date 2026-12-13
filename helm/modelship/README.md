@@ -129,10 +129,11 @@ secrets:
   included ([kuberay#1739](https://github.com/ray-project/kuberay/issues/1739)): scale
   the group to 0 (`replicas`, `minReplicas`, `maxReplicas`) in one upgrade, then
   remove it in the next.
-- **Cache** — a shared PVC for model weights at `/.cache`. Single-node clusters
+- **Cache** — a shared PVC for model weights at `/data/cache`. Single-node clusters
   can use `ReadWriteOnce`; **multi-node requires `ReadWriteMany`** so every worker
-  shares one copy.
-- **Node cache** — an emptyDir per pod at `/opt/mship/node-cache` for vLLM, Triton
+  shares one copy. Keep `cache.mountPath` below `/data`, never `/data` itself:
+  `/data/node-cache` is per pod.
+- **Node cache** — an emptyDir per pod at `/data/node-cache` for vLLM, Triton
   and FlashInfer compile caches, kept off the shared PVC. A rescheduled pod
   compiles them again; cap the size with `nodeCache.sizeLimit`.
 - **/dev/shm** — an in-memory emptyDir (default 8Gi); vLLM/NCCL need it.

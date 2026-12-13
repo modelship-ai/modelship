@@ -108,7 +108,7 @@ cache:
   accessModes:
     - ReadWriteOnce
   size: 100Gi
-  mountPath: /.cache
+  mountPath: /data/cache
 
 # -- Node-local compile/JIT caches, one emptyDir per pod. Empty sizeLimit =
 # uncapped; a pod over its cap is evicted.

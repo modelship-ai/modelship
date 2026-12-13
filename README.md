@@ -53,7 +53,7 @@ One command, one model. Pick your hardware:
 **NVIDIA GPU** — needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html):
 
 ```bash
-docker run --rm --shm-size=8g --gpus all -p 8000:8000 -v modelship-cache:/.cache \
+docker run --rm --shm-size=8g --gpus all -p 8000:8000 -v modelship:/data \
   ghcr.io/modelship-ai/modelship:latest-cuda start \
   --model "Qwen/Qwen3-8B-GGUF:*Q4_K_M.gguf" --model.loader llama_server \
   --model.usecase generate --model.num-gpus 1
@@ -62,7 +62,7 @@ docker run --rm --shm-size=8g --gpus all -p 8000:8000 -v modelship-cache:/.cache
 **AMD or Intel GPU** — Linux, through Vulkan:
 
 ```bash
-docker run --rm --shm-size=8g --device /dev/dri -p 8000:8000 -v modelship-cache:/.cache \
+docker run --rm --shm-size=8g --device /dev/dri -p 8000:8000 -v modelship:/data \
   ghcr.io/modelship-ai/modelship:latest-vulkan start \
   --model "Qwen/Qwen3-8B-GGUF:*Q4_K_M.gguf" --model.loader llama_server \
   --model.usecase generate --model.num-gpus 1
@@ -79,7 +79,7 @@ mship start --model "Qwen/Qwen3-8B-GGUF:*Q4_K_M.gguf" --model.loader llama_serve
 **CPU** — Linux, Windows, or macOS via Docker (images are multi-arch: amd64 + arm64):
 
 ```bash
-docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+docker run --rm --shm-size=8g -p 8000:8000 -v modelship:/data \
   ghcr.io/modelship-ai/modelship:latest-cpu start \
   --model "Qwen/Qwen3-8B-GGUF:*Q4_K_M.gguf" --model.loader llama_server \
   --model.usecase generate --model.num-cpus 4
@@ -117,7 +117,7 @@ A [realtime pipeline](docs/model-configuration.md#pipelines-experimental) serves
 
 ```bash
 curl -LO https://raw.githubusercontent.com/modelship-ai/modelship/main/config/examples/realtime.yaml
-docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+docker run --rm --shm-size=8g -p 8000:8000 -v modelship:/data \
   -v ./realtime.yaml:/realtime.yaml \
   ghcr.io/modelship-ai/modelship:latest-cpu start --config /realtime.yaml
 ```
@@ -216,7 +216,7 @@ Sixteen cluster guarantees — zero-downtime model cutover, load-driven autoscal
 **Several models at once** — a `models.yaml` replaces the flags and unlocks the nested tuning blocks (`vllm_engine_kwargs`, `llama_server_config`, `autoscaling_config`):
 
 ```bash
-docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+docker run --rm --shm-size=8g -p 8000:8000 -v modelship:/data \
   -v ./models.yaml:/models.yaml \
   ghcr.io/modelship-ai/modelship:latest-cpu start --config /models.yaml
 ```

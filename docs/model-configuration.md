@@ -39,8 +39,8 @@ marked for it (env vars work as fallbacks; CLI wins over env):
 | `--cancel` | deploy | — | — | Cancel the deploy request with this id, as `mship deploy` printed it, instead of sending one; takes no model options. A queued request is dropped; a running one is rolled back, models already up included. A request that has committed, or that failed and is already rolling back, can't be cancelled |
 | `--ray-dashboard-url` | deploy | `MSHIP_RAY_DASHBOARD_URL` | — | Send the deploy (or `--cancel`) to the cluster whose Ray dashboard answers at this URL, e.g. `http://head:8265`, instead of the one on this machine. It runs as a Ray job on that cluster's head, with the head's env. Needs `MSHIP_RAY_AUTH_TOKEN` when the cluster runs with `--enable-ray-auth`. See [Deploy from another machine](multi-node-docker.md#deploy-from-another-machine) |
 | `--timeout` | stop | — | `90` | Seconds a node may take to shut down before `mship stop` kills it and every process it started |
-| `--cache-dir` | start, join | `MSHIP_CACHE_DIR` | `$MSHIP_HOME/cache` (`/.cache` in the images) | Base cache directory for model weights; may be shared storage |
-| `--node-cache-dir` | start, join | `MSHIP_NODE_CACHE_DIR` | `$MSHIP_HOME/node-cache` | Node-local compile/JIT cache directory (vLLM, Triton, FlashInfer). Must not be shared storage |
+| `--cache-dir` | start, join | `MSHIP_CACHE_DIR` | `$MSHIP_HOME/cache` (`/data/cache` in the images) | Base cache directory for model weights; may be shared storage |
+| `--node-cache-dir` | start, join | `MSHIP_NODE_CACHE_DIR` | `$MSHIP_HOME/node-cache` (`/data/node-cache` in the images) | Node-local compile/JIT cache directory (vLLM, Triton, FlashInfer). Must not be shared storage |
 | `--state-store` | start | `MSHIP_STATE_STORE` | `memory://` | Connection URI for the gateways' deploy versions + `/v1/responses` state (see [State store](#state-store-mship_state_store)) |
 | `--secrets-file` | start | `MSHIP_SECRETS_FILE` | `$MSHIP_HOME/secrets.yaml` | The head's secrets file, which `{secret: name}` in a config refers to (see [Secrets](#secrets)) |
 | `--log-level` | start, join | `MSHIP_LOG_LEVEL` | `INFO` | Log level of this node's actors: `TRACE`, `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; library levels follow it |
@@ -120,7 +120,7 @@ Inference is deterministic, so re-running the same command is idempotent. It als
 
 ### Cache directory structure
 
-Under `MSHIP_CACHE_DIR` (default `$MSHIP_HOME/cache`, `/.cache` in the images; may be shared storage):
+Under `MSHIP_CACHE_DIR` (default `$MSHIP_HOME/cache`, `/data/cache` in the images; may be shared storage):
 
 | Subdir | Contents | Env var |
 |---|---|---|
@@ -129,7 +129,7 @@ Under `MSHIP_CACHE_DIR` (default `$MSHIP_HOME/cache`, `/.cache` in the images; m
 | `vad/<file>-<sha256 prefix>` | the Silero voice activity model, from `model-bundles` | — |
 | `.mship-cache-id` | Identifies this cache, so nodes sharing it take turns downloading | — |
 
-Under `MSHIP_NODE_CACHE_DIR` (default `$MSHIP_HOME/node-cache` — `/opt/mship/node-cache` in the image). Never put this on storage shared between nodes: vLLM keys its GPU peer-access cache by device index alone, so nodes would read each other's results.
+Under `MSHIP_NODE_CACHE_DIR` (default `$MSHIP_HOME/node-cache` — `/data/node-cache` in the images). Never put this on storage shared between nodes: vLLM keys its GPU peer-access cache by device index alone, so nodes would read each other's results.
 
 | Subdir | Contents | Env var |
 |---|---|---|
@@ -1082,8 +1082,8 @@ Changing `autoscaling_config` on a deployed model is applied to the running depl
 | Variable | Description | Default |
 |---|---|---|
 | `HF_TOKEN` | HuggingFace access token. Read from each node's own environment, never forwarded by the driver | — |
-| `MSHIP_CACHE_DIR` | Model cache directory (HuggingFace, sherpa_onnx, etc.); may be shared storage | `/.cache` |
-| `MSHIP_NODE_CACHE_DIR` | Node-local compile/JIT cache directory (vLLM, Triton, FlashInfer); must not be shared storage | `$MSHIP_HOME/node-cache` |
+| `MSHIP_CACHE_DIR` | Model cache directory (HuggingFace, sherpa_onnx, etc.); may be shared storage | `$MSHIP_HOME/cache` (`/data/cache` in the images) |
+| `MSHIP_NODE_CACHE_DIR` | Node-local compile/JIT cache directory (vLLM, Triton, FlashInfer); must not be shared storage | `$MSHIP_HOME/node-cache` (`/data/node-cache` in the images) |
 | `MSHIP_STATE_STORE` | State-store connection URI for the gateways' deploy versions + `/v1/responses` conversations (see [State store](#state-store-mship_state_store)) | `memory://` |
 | `MSHIP_SECRETS_FILE` | The head's secrets file (see [Secrets](#secrets)) | `$MSHIP_HOME/secrets.yaml` |
 | `MSHIP_DEPLOY_SWITCH_TIMEOUT_S` | Seconds a deploy waits, once its new models are running, for every gateway replica to switch to them before it rolls back. Read by the deploy coordinator, set on the process that creates it (`start`) | `60` |

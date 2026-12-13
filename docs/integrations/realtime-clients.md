@@ -13,7 +13,7 @@ cores, so lower each model's `num_cpus` on a smaller machine.
 
 ```bash
 curl -LO https://raw.githubusercontent.com/modelship-ai/modelship/main/config/examples/realtime.yaml
-docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+docker run --rm --shm-size=8g -p 8000:8000 -v modelship:/data \
   -v ./realtime.yaml:/realtime.yaml \
   ghcr.io/modelship-ai/modelship:latest-cpu start --config /realtime.yaml
 ```

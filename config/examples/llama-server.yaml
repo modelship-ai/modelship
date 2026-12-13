@@ -8,7 +8,7 @@ models:
       parallel: 4
 
   - name: "qwen-local"
-    model: "/.cache/huggingface/qwen3-8b-instruct.Q4_K_M.gguf"
+    model: "/data/cache/huggingface/qwen3-8b-instruct.Q4_K_M.gguf"
     usecase: "generate"
     loader: "llama_server"
     num_cpus: 4

@@ -130,7 +130,7 @@ Metrics are enabled by default. Set `MSHIP_METRICS=false` to disable:
 docker run --rm --shm-size=8g --gpus all \
   -e HF_TOKEN=your_token \
   -v ./models.yaml:/models.yaml \
-  -v ./models-cache:/.cache \
+  -v modelship:/data \
   -p 8000:8000 -p 8079:8079 -p 8265:8265 \
   ghcr.io/modelship-ai/modelship:latest-cuda start --config /models.yaml --ray-dashboard-host 0.0.0.0 --enable-ray-auth
 ```
