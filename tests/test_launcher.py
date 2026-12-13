@@ -38,7 +38,10 @@ class TestCheckCapabilities:
         [(ModelLoader.vllm, 1), (ModelLoader.llama_server, 0), (ModelLoader.sherpa_onnx, 1)],
     )
     def test_passes_a_model_the_node_runs(self, loader, num_gpus):
-        with patch.dict(os.environ, {"MSHIP_VARIANT": "cuda"}, clear=True):
+        with (
+            patch.dict(os.environ, {"MSHIP_VARIANT": "cuda"}, clear=True),
+            patch.object(launcher, "installed_loaders", return_value=("vllm",)),
+        ):
             launcher._check_capabilities([SimpleNamespace(name="m", loader=loader, num_gpus=num_gpus)])
 
     def test_exits_naming_a_model_the_node_doesnt_run(self):
@@ -47,6 +50,14 @@ class TestCheckCapabilities:
             pytest.raises(SystemExit, match="model 'm' uses loader: vllm with num_gpus: 0, which a cuda node"),
         ):
             launcher._check_capabilities([SimpleNamespace(name="m", loader=ModelLoader.vllm, num_gpus=0)])
+
+    def test_exits_naming_a_loader_the_node_hasnt_installed(self):
+        with (
+            patch.dict(os.environ, {"MSHIP_VARIANT": "cuda"}, clear=True),
+            patch.object(launcher, "installed_loaders", return_value=()),
+            pytest.raises(SystemExit, match="loader: vllm, which isn't installed on this node"),
+        ):
+            launcher._check_capabilities([SimpleNamespace(name="m", loader=ModelLoader.vllm, num_gpus=1)])
 
 
 class TestValidateConfig:

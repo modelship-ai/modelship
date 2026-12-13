@@ -24,7 +24,7 @@ from modelship.logging import configure_logging, get_logger
 from modelship.metrics import GATEWAY_REPLICAS_BEHIND, MODEL_UP
 from modelship.utils import head_node_options
 from modelship.utils.config_schema import parse_gateway_app_name
-from modelship.utils.runtime_env import cluster_env_vars
+from modelship.utils.runtime_env import cluster_env_vars, shared_actor_runtime_env
 
 logger = get_logger("gateway_coordinator")
 
@@ -237,6 +237,6 @@ def get_or_create_gateway_coordinator():
         lifetime="detached",
         num_cpus=0,
         max_restarts=-1,
-        runtime_env={"env_vars": cluster_env_vars()},
+        runtime_env=shared_actor_runtime_env(cluster_env_vars()),
         **head_node_options(),
     ).remote()

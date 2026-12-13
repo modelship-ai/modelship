@@ -29,6 +29,7 @@ from modelship.utils.config_schema import (
     VllmEngineConfig,
     WhispercppConfig,
 )
+from modelship.utils.runtime_env import shared_actor_runtime_env
 
 __all__ = [
     "AutoscalingConfig",
@@ -139,6 +140,7 @@ def get_disconnect_registry():
             namespace="modelship",
             # Restarts with the same actor id, so handles cached across a head restart keep working.
             max_restarts=-1,
+            runtime_env=shared_actor_runtime_env(),
             **head_node_options(),
         ).remote()
     return _disconnect_registry

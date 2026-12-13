@@ -1,5 +1,6 @@
-"""Node labels and deployment label selectors: a node labels itself with its variant and OS, and a deploy selects
-the variants that run its loader on its device, so it only schedules onto a node that can run it.
+"""Node labels and deployment label selectors: a node labels itself with its variant, OS and installed optional
+loaders, and a deploy selects the variants that run its loader on its device, and for an optional loader the nodes
+that have it, so it only schedules onto a node that can run it.
 
 Must stay ray-free at import time: modelship/launcher.py imports it before resolve_ray_auth_env runs.
 """
@@ -11,6 +12,7 @@ import platform
 import re
 import socket
 
+from modelship.utils.loader_envs import OPTIONAL_LOADERS, installed_loaders
 from modelship.utils.variant import current_variant
 
 LABEL_PREFIX = "modelship/"
@@ -72,12 +74,20 @@ def runs_on(loader: str, num_gpus: float, variant: str, system: str) -> bool:
     return variant in capable_variants(loader, num_gpus) and (loader not in LINUX_ONLY_LOADERS or system == "Linux")
 
 
+def loader_label(loader: str) -> str:
+    """The label of a node that has the optional *loader*; one per loader, since Ray's selectors can't test a
+    list for a member."""
+    return f"{LABEL_PREFIX}loader-{loader}"
+
+
 def deployment_label_selector(loader: str, num_gpus: float, node_selector: dict[str, str]) -> dict[str, str]:
-    """Ray label selector for a deploy: the variants that run *loader* on its device, then *node_selector*,
-    whose keys replace the computed ones."""
+    """Ray label selector for a deploy: the variants that run *loader* on its device and, for an optional loader,
+    the nodes that have it, then *node_selector*, whose keys replace the computed ones."""
     selector = {VARIANT_LABEL: f"in({','.join(capable_variants(loader, num_gpus))})"}
     if loader in LINUX_ONLY_LOADERS:
         selector[OS_LABEL] = "linux"
+    if loader in OPTIONAL_LOADERS:
+        selector[loader_label(loader)] = "true"
     return selector | node_selector
 
 
@@ -86,6 +96,7 @@ def node_labels() -> dict[str, str]:
     hostname = _INVALID_VALUE_CHARS.sub("-", socket.gethostname().split(".")[0])[:63].strip("-_.")
     if hostname:
         labels[HOSTNAME_LABEL] = hostname
+    labels |= {loader_label(loader): "true" for loader in installed_loaders()}
     return labels | operator_node_labels()
 
 

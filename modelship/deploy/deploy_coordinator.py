@@ -49,7 +49,12 @@ from modelship.metrics import (
 from modelship.state import get_state_store, state_store_env_var
 from modelship.utils import head_node_options, random_uuid
 from modelship.utils.config_schema import mcp_app_name, parse_deployment_name, parse_gateway_app_name
-from modelship.utils.runtime_env import DEPLOY_COORDINATOR_ENV_VARS, build_env_vars, cluster_env_vars
+from modelship.utils.runtime_env import (
+    DEPLOY_COORDINATOR_ENV_VARS,
+    build_env_vars,
+    cluster_env_vars,
+    shared_actor_runtime_env,
+)
 
 if TYPE_CHECKING:
     from modelship.deploy.diff import Diff
@@ -694,12 +699,12 @@ def _coordinator_actor(secrets_file: str):
         lifetime="detached",
         num_cpus=0,
         max_restarts=-1,
-        runtime_env={
-            "env_vars": build_env_vars(DEPLOY_COORDINATOR_ENV_VARS + GATEWAY_SIZING_ENV_VARS)
+        runtime_env=shared_actor_runtime_env(
+            build_env_vars(DEPLOY_COORDINATOR_ENV_VARS + GATEWAY_SIZING_ENV_VARS)
             | cluster_env_vars()
             | state_store_env_var()
             | {SECRETS_FILE_ENV: secrets_file}
-        },
+        ),
         **head_node_options(),
     ).remote()
 

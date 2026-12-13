@@ -193,6 +193,9 @@ RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
         *) uv sync --locked --no-install-project --extra dev --extra $MSHIP_VARIANT ;; \
     esac
 
+ADD --chown=$UID:$GID ./bootstrap/mship_bootstrap/launchers.py /tmp/launchers.py
+RUN /.venv/bin/python /tmp/launchers.py
+
 USER root
 
 ENTRYPOINT ["/modelship/scripts/entrypoint.sh"]

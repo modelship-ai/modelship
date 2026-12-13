@@ -7,6 +7,7 @@ from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig
 from modelship.logging import get_logger
 from modelship.state import state_store_env_var
 from modelship.utils.config_schema import McpConfig, PipelineConfig
+from modelship.utils.loader_envs import OPTIONAL_LOADERS, launcher_name
 from modelship.utils.runtime_env import MODEL_ENV_VARS, build_env_vars, cluster_env_vars
 
 logger = get_logger("startup")
@@ -64,6 +65,8 @@ def build_deployment_options(config: ModelshipModelConfig, env: dict[str, str] |
     env_vars.update(cluster_env_vars() | state_store_env_var())
 
     runtime_env: dict = {"env_vars": env_vars}
+    if config.loader.value in OPTIONAL_LOADERS:
+        runtime_env["py_executable"] = launcher_name(config.loader.value)
 
     label_selector = deployment_label_selector(config.loader.value, config.num_gpus, config.node_selector)
 

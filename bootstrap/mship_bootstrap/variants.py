@@ -33,6 +33,8 @@ class Variant(NamedTuple):
     requires_accelerator: str | None
     serves_models: bool
     summary: str
+    # Loaders that run in an environment of their own, each reached through a launcher.
+    optional_loaders: tuple[str, ...] = ()
 
 
 VARIANTS: dict[str, Variant] = {
@@ -43,6 +45,7 @@ VARIANTS: dict[str, Variant] = {
         requires_accelerator="cuda",
         serves_models=True,
         summary="NVIDIA GPU node (vLLM, Diffusers, llama.cpp GPU offload)",
+        optional_loaders=("vllm", "diffusers"),
     ),
     "cpu": Variant(
         name="cpu",
@@ -51,6 +54,7 @@ VARIANTS: dict[str, Variant] = {
         requires_accelerator=None,
         serves_models=True,
         summary="CPU node (vLLM CPU, llama.cpp, whisper.cpp, sherpa-onnx, SD)",
+        optional_loaders=("vllm",),
     ),
     # cpu's engine environment; only the llama.cpp build differs.
     "vulkan": Variant(
@@ -60,6 +64,7 @@ VARIANTS: dict[str, Variant] = {
         requires_accelerator="vulkan",
         serves_models=True,
         summary="Vulkan GPU node (everything --cpu runs, plus llama.cpp GPU offload)",
+        optional_loaders=("vllm",),
     ),
     "metal": Variant(
         name="metal",

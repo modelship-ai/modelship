@@ -18,13 +18,15 @@ from modelship.deploy.capabilities import (
     runs_on_gpu,
 )
 from modelship.utils.config_schema import ModelLoader
+from modelship.utils.loader_envs import BASE_ENV, OPTIONAL_LOADERS, launcher_name
 from modelship.utils.variant import VARIANTS, VariantError
 
 _BOOTSTRAP_DIR = Path(__file__).resolve().parents[1] / "bootstrap"
 if str(_BOOTSTRAP_DIR) not in sys.path:
     sys.path.insert(0, str(_BOOTSTRAP_DIR))
 
-from mship_bootstrap import sd_cpp  # noqa: E402
+from mship_bootstrap import launchers, sd_cpp  # noqa: E402
+from mship_bootstrap.variants import VARIANTS as BOOTSTRAP_VARIANTS  # noqa: E402
 
 from modelship.infer.stable_diffusion_cpp.stable_diffusion_cpp_infer import _GPU_DEVICES  # noqa: E402
 
@@ -78,6 +80,20 @@ class TestVariantLoaders:
         assert capable_variants(loader.value, num_gpus)
 
 
+class TestLoaderEnvs:
+    """The bootstrapper and the engine are separate packages that must name the same envs and launchers."""
+
+    def test_the_loaders_with_their_own_env(self):
+        assert set(launchers.OPTIONAL_LOADERS) == OPTIONAL_LOADERS
+        assert launchers.BASE_ENV == BASE_ENV
+        assert launchers.launcher_name("vllm") == launcher_name("vllm")
+
+    @pytest.mark.parametrize("variant", VARIANTS)
+    def test_a_variant_gets_a_launcher_for_each_one_it_runs(self, variant):
+        expected = set(VARIANT_LOADERS[variant]) & OPTIONAL_LOADERS
+        assert set(BOOTSTRAP_VARIANTS[variant].optional_loaders) == expected
+
+
 class TestSdServerLoader:
     @pytest.mark.parametrize("variant", VARIANTS)
     def test_listed_where_sd_server_is_built(self, variant):
@@ -96,6 +112,11 @@ class TestNodeLabels:
             "modelship/os": "linux",
             "modelship/hostname": "node-a",
         }
+
+    def test_each_installed_loader_is_labelled(self):
+        with patch("modelship.deploy.capabilities.installed_loaders", return_value=("diffusers", "vllm")):
+            labels = _labels({"MSHIP_VARIANT": "cuda"})
+        assert labels["modelship/loader-diffusers"] == labels["modelship/loader-vllm"] == "true"
 
     def test_hostname_is_made_a_valid_label_value(self):
         labels = _labels({"MSHIP_VARIANT": "cpu"}, hostname="_My Box!" + "x" * 80)
@@ -145,6 +166,11 @@ class TestDeploymentLabelSelector:
         assert deployment_label_selector("vllm", 0, {})["modelship/os"] == "linux"
         assert "modelship/os" not in deployment_label_selector("llama_server", 0, {})
 
+    @pytest.mark.parametrize("loader", list(ModelLoader))
+    def test_only_a_loader_with_its_own_env_selects_the_nodes_that_have_it(self, loader):
+        selector = deployment_label_selector(loader.value, 1, {})
+        assert (f"modelship/loader-{loader.value}" in selector) == (loader.value in OPTIONAL_LOADERS)
+
     def test_node_selector_is_added_and_replaces_a_computed_key(self):
         selector = deployment_label_selector("llama_server", 1, {"modelship/variant": "vulkan", "gpu": "fast"})
         assert selector == {"modelship/variant": "vulkan", "gpu": "fast"}
@@ -164,6 +190,29 @@ class TestRunsOn:
 
     def test_a_thin_node_runs_nothing(self):
         assert not any(runs_on(loader.value, n, "thin", "Linux") for loader in ModelLoader for n in (0, 1))
+
+
+class TestRayStartsAWorkerWithItsPyExecutable:
+    """A loader's replica starts through its launcher only while Ray keeps this."""
+
+    def test_the_runtime_env_takes_one(self):
+        from ray.runtime_env import RuntimeEnv
+
+        assert RuntimeEnv(py_executable="mship-python-vllm")["py_executable"] == "mship-python-vllm"
+
+    def test_the_worker_command_runs_it(self):
+        from ray._private.runtime_env.context import RuntimeEnvContext
+        from ray._private.runtime_env.py_executable import PyExecutablePlugin
+        from ray.core.generated.common_pb2 import Language
+        from ray.runtime_env import RuntimeEnv
+
+        context = RuntimeEnvContext()
+        PyExecutablePlugin().modify_context([], RuntimeEnv(py_executable="mship-python-vllm"), context)
+        with patch("os.execvp") as execvp:
+            context.exec_worker(["default_worker.py"], Language.PYTHON)
+
+        command = execvp.call_args.kwargs["args"][-1]
+        assert command.endswith("exec mship-python-vllm default_worker.py")
 
 
 class TestCapabilitiesModuleIsRayFree:

@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable
+from typing import Any
+
+from modelship.utils.loader_envs import BASE_ENV, current_env, launcher_name
 
 # Set once by `mship start` and forwarded to every modelship actor.
 CLUSTER_ENV_DEFAULTS = {"MSHIP_LOG_FORMAT": "text", "MSHIP_METRICS": "true"}
@@ -40,6 +43,15 @@ def build_env_vars(names: Iterable[str]) -> dict[str, str]:
 def cluster_env_vars() -> dict[str, str]:
     """The creating process's cluster-wide settings, the defaults included."""
     return {name: env_setting(name) for name in CLUSTER_ENV_DEFAULTS}
+
+
+def shared_actor_runtime_env(env_vars: dict[str, str] | None = None) -> dict[str, Any]:
+    """The runtime_env of an actor the whole cluster shares. Ray hands a child actor its creator's py_executable,
+    so a creator in a loader's env names the base env's launcher, which every node has."""
+    runtime_env: dict[str, Any] = {"env_vars": env_vars} if env_vars else {}
+    if current_env() != BASE_ENV:
+        runtime_env["py_executable"] = launcher_name(BASE_ENV)
+    return runtime_env
 
 
 def env_setting(name: str) -> str:

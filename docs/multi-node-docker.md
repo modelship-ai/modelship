@@ -188,9 +188,10 @@ and of a replica's first startup lines.
 
 ## Capability-aware scheduling
 
-Every node labels itself with its variant (`modelship/variant`), OS and hostname,
-and every deploy selects the variants that run its loader on its device (`gpu`
-when `num_gpus > 0`). No loader runs on `thin`, so a thin head never schedules a
+Every node labels itself with its variant (`modelship/variant`), OS, hostname and
+installed `vllm`/`diffusers` loaders, and every deploy selects the variants that
+run its loader on its device (`gpu` when `num_gpus > 0`) and, for those two, the
+nodes that have it. No loader runs on `thin`, so a thin head never schedules a
 model onto itself. A deploy no node can run (e.g. a `loader: vllm` model with
 `num_gpus: 1` and only `-cpu` workers) just stays pending; nothing hard-fails at
 driver time.

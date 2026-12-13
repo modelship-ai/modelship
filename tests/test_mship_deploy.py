@@ -1293,7 +1293,9 @@ class TestBuildDeploymentOptionsLabelSelector:
         assert opts["ray_actor_options"]["label_selector"] == {
             "modelship/variant": "in(cpu,vulkan)",
             "modelship/os": "linux",
+            "modelship/loader-vllm": "true",
         }
+        assert opts["ray_actor_options"]["runtime_env"]["py_executable"] == "mship-python-vllm"
         assert "resources" not in opts["ray_actor_options"]
 
     def test_multi_slot_selects_on_every_bundle_not_actor(self):
@@ -1309,10 +1311,15 @@ class TestBuildDeploymentOptionsLabelSelector:
         opts = build_deployment_options(config)
         assert "label_selector" not in opts["ray_actor_options"]
         assert opts["placement_group_bundles"] == [{"GPU": 1, "CPU": 0.1}] * 2
-        assert (
-            opts["placement_group_bundle_label_selector"]
-            == [{"modelship/variant": "in(cuda)", "modelship/os": "linux", "gpu": "fast"}] * 2
-        )
+        selector = {
+            "modelship/variant": "in(cuda)",
+            "modelship/os": "linux",
+            "modelship/loader-vllm": "true",
+            "gpu": "fast",
+        }
+        assert opts["placement_group_bundle_label_selector"] == [selector] * 2
+        # vLLM's workers inherit it from the outer actor.
+        assert opts["ray_actor_options"]["runtime_env"]["py_executable"] == "mship-python-vllm"
 
     @pytest.mark.parametrize(("num_gpus", "variants"), [(0, "in(cuda,cpu,vulkan,metal)"), (1, "in(cuda,vulkan,metal)")])
     def test_llama_server_selects_the_variants_for_its_device(self, num_gpus, variants):

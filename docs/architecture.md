@@ -133,7 +133,7 @@ Ray schedules deployments across available GPUs based on the `num_gpus` fraction
 
 ### Capability-aware scheduling
 
-`num_gpus`/`num_cpus` describe *how much* hardware a deployment needs, not *whether the node can run the loader at all*. That comes from Ray labels. Every node labels itself `modelship/variant` (`cuda`, `cpu`, `vulkan`, `metal`, `thin`), `modelship/os` (`linux`, `darwin`) and `modelship/hostname`, plus any labels its operator gives it (`--node-labels`). Which loaders each variant runs, and on which device, is one table (`modelship/deploy/capabilities.py`):
+`num_gpus`/`num_cpus` describe *how much* hardware a deployment needs, not *whether the node can run the loader at all*. That comes from Ray labels. Every node labels itself `modelship/variant` (`cuda`, `cpu`, `vulkan`, `metal`, `thin`), `modelship/os` (`linux`, `darwin`), `modelship/hostname` and `modelship/loader-vllm` / `modelship/loader-diffusers` for the ones it has installed, plus any labels its operator gives it (`--node-labels`). Which loaders each variant runs, and on which device, is one table (`modelship/deploy/capabilities.py`):
 
 | Variant | GPU | CPU |
 |---------|-----|-----|
@@ -143,9 +143,11 @@ Ray schedules deployments across available GPUs based on the `num_gpus` fraction
 | `metal` | `llama_server`, `stable_diffusion_cpp`, `whispercpp` | `llama_server`, `stable_diffusion_cpp`, `whispercpp`, `sherpa_onnx` |
 | `thin` | — | — |
 
-Every deployment carries a Ray label selector built from that table: the variants that run its loader on its device (`gpu` when `num_gpus > 0`, `cpu` otherwise), e.g. `modelship/variant: in(cuda,vulkan,metal)` for a GPU `llama_server` model, plus `modelship/os: linux` for `vllm`. It schedules only onto a node that matches, alongside `num_gpus`/`GPU`. A multi-slot vLLM deploy puts the selector on its placement group's bundles, which pick the node. `sherpa_onnx` has no GPU row, so its `num_gpus` is forced to `0`.
+Every deployment carries a Ray label selector built from that table: the variants that run its loader on its device (`gpu` when `num_gpus > 0`, `cpu` otherwise), e.g. `modelship/variant: in(cuda,vulkan,metal)` for a GPU `llama_server` model, plus `modelship/os: linux` for `vllm` and `modelship/loader-<loader>: "true"` for `vllm` and `diffusers`. It schedules only onto a node that matches, alongside `num_gpus`/`GPU`. A multi-slot vLLM deploy puts the selector on its placement group's bundles, which pick the node. `sherpa_onnx` has no GPU row, so its `num_gpus` is forced to `0`.
 
 This is what lets a `thin` (no-torch) coordinator deploy models onto `cuda`/`cpu` worker nodes, what stops a `diffusers` model from landing on a `cpu` node, and what sends a `num_gpus: 0` `vllm` model to a `cpu` node rather than a `cuda` one.
+
+`vllm` and `diffusers` replicas start through a launcher, `mship-python-<loader>`, as Ray's `py_executable`; every other process runs the node's base Python. `mship bootstrap` writes the launchers, and a node has a loader when its launcher is on `PATH`.
 
 A model's `node_selector` is merged over the computed selector, and its keys replace the computed ones. `node_selector: {modelship/variant: vulkan}` sends a GPU `llama_server` model to the vulkan node when a cuda node could run it too, and `{gpu: fast}` sends it to a node started with `--node-labels gpu=fast`. Values take Ray's syntax: `value`, `!value`, `in(a,b)`, `!in(a,b)`.
 
