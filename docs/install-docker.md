@@ -33,7 +33,7 @@ CPU, no GPU required:
 ```bash
 docker run --rm --shm-size=8g \
   -v ./models.yaml:/models.yaml \
-  -v modelship-cache:/.cache \
+  -v modelship:/data \
   -p 8000:8000 \
   ghcr.io/modelship-ai/modelship:latest-cpu start --config /models.yaml
 ```
@@ -44,7 +44,7 @@ GPU, with the NVIDIA Container Toolkit installed:
 docker run --rm --shm-size=8g --gpus all \
   -e HF_TOKEN=your_token_here \
   -v ./models.yaml:/models.yaml \
-  -v modelship-cache:/.cache \
+  -v modelship:/data \
   -p 8000:8000 \
   ghcr.io/modelship-ai/modelship:latest-cuda start --config /models.yaml
 ```
@@ -54,7 +54,7 @@ AMD or Intel GPU, on a Linux host with the GPU's kernel driver loaded:
 ```bash
 docker run --rm --shm-size=8g --device /dev/dri \
   -v ./models.yaml:/models.yaml \
-  -v modelship-cache:/.cache \
+  -v modelship:/data \
   -p 8000:8000 \
   ghcr.io/modelship-ai/modelship:latest-vulkan start --config /models.yaml
 ```
@@ -66,13 +66,13 @@ exception: add `--group-add keep-groups` to keep your own access to them.
 Any other [CLI flag](model-configuration.md) goes after `start` too. A single
 model needs no config file at all — see [Quick start](index.md#quick-start).
 
-!!! note "Named volume vs. bind mount for the cache"
-    `-v modelship-cache:/.cache` lets Docker create the volume and inherit the
-    image's ownership of `/.cache`, so nothing has to be chowned first. To keep
-    the weights in a directory you can browse, bind-mount instead
-    (`-v ./models-cache:/.cache`) and create it up front — a bind-mounted host
-    directory keeps its own ownership, and Docker creates it as `root` if it
-    does not exist yet.
+!!! note "Named volume vs. bind mount for the data folder"
+    `-v modelship:/data` lets Docker create the volume and inherit the image's
+    ownership of `/data`, so nothing has to be chowned first. To keep the
+    weights in a directory you can browse, bind-mount instead
+    (`-v ./modelship-data:/data`, weights in `modelship-data/cache`) and create
+    it up front — a bind-mounted host directory keeps its own ownership, and
+    Docker creates it as `root` if it does not exist yet.
 
 !!! tip
     Always set `--shm-size=8g` (or higher) — Ray falls back to slower
@@ -116,16 +116,15 @@ directory, Ray version, and the `llama-server` binary in use.
 /opt/mship/builds/<variant>/stable-diffusion.cpp/<release>/  sd-server
 /opt/mship/env                                               the variant the image was built for
 /modelship/config/examples/                                  reference models.yaml files
-/opt/mship/node-cache/                                       compiled kernels (MSHIP_NODE_CACHE_DIR)
-/.cache                                                      model weights (MSHIP_CACHE_DIR)
+/data/cache/                                                 model weights (MSHIP_CACHE_DIR)
+/data/node-cache/                                            compiled kernels (MSHIP_NODE_CACHE_DIR)
 ```
 
 Mount your config anywhere and pass it with `--config`, and mount a volume at
-`/.cache` so weights survive container restarts. Compiled kernels live outside
-that volume, so a new container compiles them again once; add
-`-v modelship-node-cache:/opt/mship/node-cache` to keep them as well, but never
-share that volume with another node. The engine is installed as an
-ordinary wheel into that venv — there is no source tree in the image.
+`/data` so weights and compiled kernels survive a new container. Several nodes
+may share the weights, by mounting the shared directory at `/data/cache`, but
+never `/data` or `/data/node-cache`. The engine is installed as an ordinary
+wheel into that venv — there is no source tree in the image.
 
 ## Scaling beyond one node
 

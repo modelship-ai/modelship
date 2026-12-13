@@ -22,7 +22,7 @@ Example:
 
 ```bash
 docker run --rm --shm-size=8g \
-  -v ./models-cache:/.cache \
+  -v modelship:/data \
   -p 8000:8000 \
   ghcr.io/modelship-ai/modelship:latest-cpu start --config /modelship/config/examples/mini-pc.yaml
 ```

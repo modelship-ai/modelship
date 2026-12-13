@@ -12,13 +12,13 @@ docker run ... -e HF_TOKEN=hf_xxx ghcr.io/modelship-ai/modelship:latest-cpu star
 
 Ungated models (e.g. `lmstudio-community/Qwen2.5-7B-Instruct-GGUF`) don't need a token.
 
-## Permission denied on `/.cache`
+## Permission denied on `/data`
 
-The container starts as root and drops to the owner of the directory mounted at `/.cache`. A root-owned one — including a missing `-v` source Docker created for you — is chowned to UID/GID 1000 on first start instead. Rootless Podman or Docker (or `userns-remap`) runs as the container's root, which is your own user on the host.
+The container starts as root and drops to the owner of `/data/cache` (of `/data` while that doesn't exist yet). A root-owned one — including a missing `-v` source Docker created for you — is chowned to UID/GID 1000 on first start instead. Rootless Podman or Docker (or `userns-remap`) runs as the container's root, which is your own user on the host.
 
 Under `--user` or a Kubernetes `runAsUser` the container can't change ownership, so the mount must already be writable by that UID.
 
-If you previously used the old `/root/.cache/huggingface` mount path, switch to `/.cache` and move any cached weights across — the container no longer looks at the old location.
+Images up to 0.13.0 kept weights in `/.cache`. To keep them, mount the same volume or directory at `/data/cache`; the container no longer looks at the old location.
 
 ## `shm-size` too small / deployment is slow
 
@@ -40,7 +40,7 @@ docker run ... -p 8001:8000 ...   # exposed on host:8001
 
 ## Model download is slow / stalls
 
-Weights are cached to `/.cache/huggingface` inside the container. Mount a persistent host directory (`-v ./models-cache:/.cache`) so subsequent runs reuse them. For large models, set a longer `docker run` timeout or pre-pull with `huggingface-cli download`.
+Weights are cached to `/data/cache/huggingface` inside the container. Mount a volume at `/data` (`-v modelship:/data`) so subsequent runs reuse them. For large models, set a longer `docker run` timeout or pre-pull with `huggingface-cli download`.
 
 ## `Could not find nvcc` on a native CUDA install
 

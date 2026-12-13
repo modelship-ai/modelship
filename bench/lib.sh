@@ -260,8 +260,8 @@ run_sweep() {
 
     docker run --rm --network "$BENCH_NET" --user "$(id -u):$(id -g)" \
         "${extra_client_args[@]}" \
-        -e HF_HOME=/.cache/huggingface \
-        -v "$CACHE_DIR:/.cache:rw" \
+        -e HF_HOME=/data/cache/huggingface \
+        -v "$CACHE_DIR:/data/cache:rw" \
         -v "$out_dir:/out:rw" --entrypoint vllm "$IMAGE" \
         bench serve \
             --backend openai-chat \

@@ -287,7 +287,7 @@ jobs:
             ```bash
             docker run --rm --shm-size=8g \
               -v ./models.yaml:/models.yaml \
-              -v ./models-cache:/.cache \
+              -v modelship:/data \
               -p 8000:8000 \
               ghcr.io/${{ github.repository }}:${{ needs.version.outputs.version }}-cpu start --config /models.yaml
             ```

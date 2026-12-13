@@ -233,7 +233,7 @@ the image's MSHIP_NODE_CACHE_DIR.
 - name: dshm
   mountPath: /dev/shm
 - name: node-cache
-  mountPath: /opt/mship/node-cache
+  mountPath: /data/node-cache
 {{- if .Values.cache.enabled }}
 - name: cache
   mountPath: {{ .Values.cache.mountPath }}

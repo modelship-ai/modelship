@@ -9,9 +9,11 @@ if [ "$(id -u)" != "0" ] || [ "$(awk 'NR == 1 { print $1, $2, $3 }' /proc/self/u
     exec "$@"
 fi
 
-# The owner of /.cache, or the image's user when it is root-owned.
-TARGET_UID=$(stat -c '%u' /.cache)
-TARGET_GID=$(stat -c '%g' /.cache)
+# The owner of the cache folder (of /data before it exists), or the image's user when it is root-owned.
+OWNED=/data/cache
+[ -d "$OWNED" ] || OWNED=/data
+TARGET_UID=$(stat -c '%u' "$OWNED")
+TARGET_GID=$(stat -c '%g' "$OWNED")
 if [ "$TARGET_UID" = "0" ]; then
     TARGET_UID=$(id -u modelship)
     TARGET_GID=$(id -g modelship)
@@ -22,8 +24,10 @@ getent group "$TARGET_GID" >/dev/null || groupadd -g "$TARGET_GID" mship
 getent passwd "$TARGET_UID" >/dev/null || useradd -m -u "$TARGET_UID" -g "$TARGET_GID" mship
 
 # Fixed image paths only, never env-supplied ones. Skipped once owned: the walk is slow.
-for dir in /.cache /opt/mship/node-cache; do
-    if [ -d "$dir" ] && [ "$(stat -c '%u:%g' "$dir")" != "$TARGET_UID:$TARGET_GID" ]; then
+# /data itself keeps its owner.
+mkdir -p /data/cache /data/node-cache
+for dir in /data/cache /data/node-cache; do
+    if [ "$(stat -c '%u:%g' "$dir")" != "$TARGET_UID:$TARGET_GID" ]; then
         chown -R "$TARGET_UID:$TARGET_GID" "$dir"
     fi
 done

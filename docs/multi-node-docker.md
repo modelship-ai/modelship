@@ -56,7 +56,7 @@ echo "MSHIP_RAY_AUTH_TOKEN=$(openssl rand -hex 32)" > mship.env
 docker run -d --network=host --shm-size=8g \
   --env-file mship.env \
   -v ./models.yaml:/models.yaml \
-  -v ./models-cache:/.cache \
+  -v ./models-cache:/data/cache \
   -e MSHIP_STATE_STORE=redis://your-redis-host:6379/0 \
   -e HF_TOKEN=your_token_here \
   ghcr.io/modelship-ai/modelship:X.Y.Z start \
@@ -78,7 +78,7 @@ needs `MSHIP_RAY_AUTH_TOKEN` in its environment too, on whichever node it runs.
 ```bash
 docker run -d --network=host --shm-size=8g --gpus all \
   --env-file mship.env \
-  -v ./models-cache:/.cache \
+  -v ./models-cache:/data/cache \
   -e HF_TOKEN=your_token_here \
   ghcr.io/modelship-ai/modelship:X.Y.Z-cuda join \
   --gcs-address=<vm-a-private-ip>:6380
@@ -171,6 +171,8 @@ This means, per fleet:
 - A **shared NFS/EFS mount** for the cache directory (`MSHIP_CACHE_DIR`) is an
   optional optimization — every node dedupes onto one copy — not a requirement.
   If you don't have shared storage, per-node caches work correctly on their own.
+  Mount the share at `/data/cache`, never at `/data`: `/data/node-cache` must
+  stay on each node's own disk.
 - Local-path `model:` references (as opposed to a HuggingFace repo id) are
   resolved on whichever node actually hosts the replica — the file must exist at
   that path on every node that could host it, since there's no cross-node
@@ -259,13 +261,13 @@ another Ray node.
 ```bash
 docker run -d --network=host --shm-size=8g \
   -v ./cluster-a/models.yaml:/models.yaml \
-  -v ./cluster-a/cache:/.cache \
+  -v ./cluster-a/cache:/data/cache \
   ghcr.io/modelship-ai/modelship:X.Y.Z start --config=/models.yaml \
   --gcs-port=6380 --openai-api-port=8000 --ray-dashboard-port=8265 --metrics-port=8079
 
 docker run -d --network=host --shm-size=8g \
   -v ./cluster-b/models.yaml:/models.yaml \
-  -v ./cluster-b/cache:/.cache \
+  -v ./cluster-b/cache:/data/cache \
   ghcr.io/modelship-ai/modelship:X.Y.Z start --config=/models.yaml \
   --gcs-port=6381 --openai-api-port=8001 --ray-dashboard-port=8266 --metrics-port=8089
 ```

@@ -75,8 +75,9 @@ ENV UV_TOOL_BIN_DIR=/opt/uv/bin
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python
 ENV UV_CACHE_DIR=/opt/uv/cache
 
-ENV MSHIP_CACHE_DIR=/.cache
-ENV MSHIP_NODE_CACHE_DIR=/opt/mship/node-cache
+# One volume holds both: cache/ may be shared between nodes, node-cache/ never.
+ENV MSHIP_CACHE_DIR=/data/cache
+ENV MSHIP_NODE_CACHE_DIR=/data/node-cache
 ENV CUDA_DEVICE_ORDER=PCI_BUS_ID
 ENV MSHIP_METRICS=true
 ENV MSHIP_LOG_LEVEL=INFO
@@ -85,8 +86,8 @@ ENV MSHIP_LOG_FORMAT=text
 # On PATH, not just in the entrypoint: KubeRay runs `ray` itself (init container, job submitter).
 ENV PATH="${MSHIP_HOME}/envs/${MSHIP_VARIANT}/.venv/bin:${UV_TOOL_BIN_DIR}:$PATH"
 
-RUN mkdir -p /.cache /opt/mship/node-cache /opt/uv && \
-    chown -R $UID:$GID /modelship /.cache /opt/mship /opt/uv
+RUN mkdir -p /data/cache /data/node-cache /opt/mship /opt/uv && \
+    chown -R $UID:$GID /modelship /data /opt/mship /opt/uv
 
 # =============================================================================
 # builder — the native install, against local wheels instead of PyPI. Build

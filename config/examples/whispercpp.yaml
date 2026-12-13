@@ -14,7 +14,7 @@ models:
       n_threads: 2
 
   - name: "whisper-cpp-local"
-    model: "/.cache/huggingface/ggml-base.en.bin"
+    model: "/data/cache/huggingface/ggml-base.en.bin"
     usecase: "transcription"
     loader: "whispercpp"
     num_cpus: 2

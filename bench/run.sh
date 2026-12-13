@@ -212,7 +212,7 @@ start_modelship() {
         -e MSHIP_LOG_LEVEL="${MSHIP_LOG_LEVEL:-INFO}" \
         "${LLAMA_HTTP_ENV_ARGS[@]}" \
         -v "$CONFIG:/modelship/config/models.yaml:ro" \
-        -v "$CACHE_DIR:/.cache:rw" \
+        -v "$CACHE_DIR:/data/cache:rw" \
         "${SOURCE_MOUNT[@]}" \
         --name "$MODELSHIP_CONTAINER" "$IMAGE" \
         start --config /modelship/config/models.yaml >/dev/null
@@ -227,7 +227,7 @@ start_baseline() {
         "${LLAMA_HTTP_ENV_ARGS[@]}" \
         -v "$CONFIG:/modelship/config/models.yaml:ro" \
         -v "$BENCH_DIR/$BASELINE_ENTRYPOINT:/modelship/bench/$BASELINE_ENTRYPOINT:ro" \
-        -v "$CACHE_DIR:/.cache:rw" \
+        -v "$CACHE_DIR:/data/cache:rw" \
         "${SOURCE_MOUNT[@]}" \
         --entrypoint /modelship/scripts/entrypoint.sh \
         --name "$BASELINE_CONTAINER" "$IMAGE" \

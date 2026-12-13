@@ -23,7 +23,7 @@ One command, one model. Pick your hardware.
     Linux, Windows, or macOS via Docker. Images are multi-arch (amd64 + arm64).
 
     ```bash
-    docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+    docker run --rm --shm-size=8g -p 8000:8000 -v modelship:/data \
       ghcr.io/modelship-ai/modelship:latest-cpu start \
       --model "Qwen/Qwen3-8B-GGUF:*Q4_K_M.gguf" --model.loader llama_server \
       --model.usecase generate --model.num-cpus 4
@@ -34,7 +34,7 @@ One command, one model. Pick your hardware.
     Needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html).
 
     ```bash
-    docker run --rm --shm-size=8g --gpus all -p 8000:8000 -v modelship-cache:/.cache \
+    docker run --rm --shm-size=8g --gpus all -p 8000:8000 -v modelship:/data \
       ghcr.io/modelship-ai/modelship:latest-cuda start \
       --model "Qwen/Qwen3-8B-GGUF:*Q4_K_M.gguf" --model.loader llama_server \
       --model.usecase generate --model.num-gpus 1
@@ -45,7 +45,7 @@ One command, one model. Pick your hardware.
     Linux, through Vulkan. Images are multi-arch (amd64 + arm64).
 
     ```bash
-    docker run --rm --shm-size=8g --device /dev/dri -p 8000:8000 -v modelship-cache:/.cache \
+    docker run --rm --shm-size=8g --device /dev/dri -p 8000:8000 -v modelship:/data \
       ghcr.io/modelship-ai/modelship:latest-vulkan start \
       --model "Qwen/Qwen3-8B-GGUF:*Q4_K_M.gguf" --model.loader llama_server \
       --model.usecase generate --model.num-gpus 1
@@ -109,7 +109,7 @@ models (experimental). This starts a voice assistant on CPU, from
 
 ```bash
 curl -LO https://raw.githubusercontent.com/modelship-ai/modelship/main/config/examples/realtime.yaml
-docker run --rm --shm-size=8g -p 8000:8000 -v modelship-cache:/.cache \
+docker run --rm --shm-size=8g -p 8000:8000 -v modelship:/data \
   -v ./realtime.yaml:/realtime.yaml \
   ghcr.io/modelship-ai/modelship:latest-cpu start --config /realtime.yaml
 ```

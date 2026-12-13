@@ -56,8 +56,8 @@ The following environment variables are set in the dev image with sensible defau
 | `MSHIP_GCS_ADDRESS` | *(unset)* | The head's GCS address as `host[:port]` (port `6380` by default) that `mship join` joins (`--gcs-address` flag). See [Multi-node without Kubernetes](multi-node-docker.md). |
 | `MSHIP_RAY_AUTH_TOKEN` | *(unset)* | **Optional:** the Ray auth token (env only, no flag). `join`/`deploy` send it to a cluster started with `--enable-ray-auth`; `start --enable-ray-auth` uses it instead of generating one. |
 | `MSHIP_HOME` | `/opt/mship` | Node-local home: the bootstrapper's environments and builds, and the engine's default cache dirs and secrets file. `mship` passes it to the engine (default `~/.modelship` natively); `start`/`join` from source refuse without it. |
-| `MSHIP_CACHE_DIR` | `/.cache` | Model cache directory (`--cache-dir` flag); `$MSHIP_HOME/cache` when unset. May be shared storage. |
-| `MSHIP_NODE_CACHE_DIR` | `/opt/mship/node-cache` | Node-local vLLM/Triton/FlashInfer compile caches (`--node-cache-dir` flag). Must not be shared storage. |
+| `MSHIP_CACHE_DIR` | `/data/cache` | Model cache directory (`--cache-dir` flag); `$MSHIP_HOME/cache` when unset. May be shared storage. |
+| `MSHIP_NODE_CACHE_DIR` | `/data/node-cache` | Node-local vLLM/Triton/FlashInfer compile caches (`--node-cache-dir` flag). Must not be shared storage. |
 | `MSHIP_STATE_STORE` | `memory://` | State-store URI for the gateways' deploy versions + `/v1/responses` conversations: `memory://` or `redis://host:port/db`, with any password in `MSHIP_REDIS_PASSWORD` on every node. See [model-configuration.md](model-configuration.md#state-store-mship_state_store). The chart always sets `redis://` for k8s. |
 | `MSHIP_GATEWAY_MIN_REPLICAS` | `1` | Fewest replicas each API gateway autoscales down to (`--gateway-min-replicas`). 2 or more gives routing/ingress HA; each replica copies its routing table from the gateway coordinator. |
 | `MSHIP_GATEWAY_MAX_REPLICAS` | `4` | Most replicas each API gateway autoscales up to (`--gateway-max-replicas`). |
@@ -98,7 +98,7 @@ The dev image does not bake in source files. Mount the repo root so changes take
 docker run -it --rm --shm-size=8g --gpus all \
   -e HF_TOKEN=your_token_here \
   --mount type=bind,src=./,dst=/modelship \
-  -v ./models-cache:/.cache \
+  -v ./models-cache:/data/cache \
   -p 8000:8000 modelship_dev_cuda
 ```
 
@@ -107,7 +107,7 @@ docker run -it --rm --shm-size=8g --gpus all \
 docker run -it --rm --shm-size=8g \
   -e HF_TOKEN=your_token_here \
   --mount type=bind,src=./,dst=/modelship \
-  -v ./models-cache:/.cache \
+  -v ./models-cache:/data/cache \
   -p 8000:8000 modelship_dev_cpu
 ```
 
