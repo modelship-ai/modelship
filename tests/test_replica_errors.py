@@ -1,10 +1,10 @@
+import inspect
 import pickle
 from unittest.mock import MagicMock
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from modelship.infer.infer_config import CallContext
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.infer.replica_errors import ReplicaError, ReplicaRequestError, replica_error
 from modelship.openai.protocol import validation_error_from_cause
@@ -53,32 +53,47 @@ class TestReplicaError:
         assert (type(copy), str(copy), vars(copy)) == (type(error), str(error), vars(error))
 
 
+class _FailingInfer:
+    """A loader whose every method raises *exc*, an exception type only the replica's env has."""
+
+    def __init__(self, exc: BaseException):
+        self._exc = exc
+
+    def __getattr__(self, name):
+        async def fail(*_args, **_kwargs):
+            raise self._exc
+
+        return fail
+
+
+def _request_methods() -> list[str]:
+    """Every method a caller reaches a model replica through: the public async ones ModelDeployment defines."""
+    return sorted(
+        name
+        for name, member in vars(_ModelDeployment).items()
+        if not name.startswith("_") and (inspect.iscoroutinefunction(member) or inspect.isasyncgenfunction(member))
+    )
+
+
+def test_the_request_methods_are_found():
+    assert {"generate", "stt_capabilities", "transcribe_close", "vary_image"} <= set(_request_methods())
+
+
 @pytest.mark.asyncio
-class TestReplicaMethods:
-    def _deployment(self, infer):
-        inst = _ModelDeployment.__new__(_ModelDeployment)
-        inst.config = MagicMock()
-        inst.config.name = "m"
-        inst.infer = infer
-        return inst
+@pytest.mark.parametrize("name", _request_methods())
+@pytest.mark.parametrize(("base", "expected"), [(ValueError, ReplicaRequestError), (RuntimeError, ReplicaError)])
+async def test_every_request_method_raises_only_replica_errors(name, base, expected):
+    inst = _ModelDeployment.__new__(_ModelDeployment)
+    inst.config = MagicMock()
+    inst.config.name = "m"
+    inst.infer = _FailingInfer(_foreign(base))
+    method = getattr(inst, name)
+    params = inspect.signature(method).parameters.values()
+    args = [MagicMock() for p in params if p.default is inspect.Parameter.empty]
 
-    async def test_a_streamed_call_raises_a_replica_error(self):
-        async def fail(*_args):
-            raise _foreign(ValueError)
-
-        infer = MagicMock()
-        infer.create_chat_completion = fail
-
-        with pytest.raises(ReplicaRequestError):
-            async for _ in self._deployment(infer).generate(MagicMock(), CallContext({}, MagicMock(), "r", "a")):
+    with pytest.raises(expected):
+        if inspect.isasyncgenfunction(method):
+            async for _ in method(*args):
                 pass
-
-    async def test_a_direct_call_raises_a_replica_error(self):
-        async def fail():
-            raise _foreign(RuntimeError)
-
-        infer = MagicMock()
-        infer.stt_capabilities = fail
-
-        with pytest.raises(ReplicaError):
-            await self._deployment(infer).stt_capabilities()
+        else:
+            await method(*args)
