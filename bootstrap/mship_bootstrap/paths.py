@@ -9,6 +9,8 @@ from __future__ import annotations
 import glob
 import os
 
+from .launchers import BASE_ENV
+
 _DEFAULT_HOME = "~/.modelship"
 
 
@@ -24,12 +26,17 @@ def env_dir(variant: str) -> str:
     return os.path.join(home(), "envs", variant)
 
 
-def venv_dir(variant: str) -> str:
-    return os.path.join(env_dir(variant), ".venv")
+def _env_root(variant: str, env: str) -> str:
+    """The base environment's files sit in the variant's folder, each loader's in a folder of its own inside it."""
+    return env_dir(variant) if env == BASE_ENV else os.path.join(env_dir(variant), env)
 
 
-def venv_python(variant: str) -> str:
-    return os.path.join(venv_dir(variant), "bin", "python")
+def venv_dir(variant: str, env: str = BASE_ENV) -> str:
+    return os.path.join(_env_root(variant, env), ".venv")
+
+
+def venv_python(variant: str, env: str = BASE_ENV) -> str:
+    return os.path.join(venv_dir(variant, env), "bin", "python")
 
 
 def launcher_dir(variant: str, env: str) -> str:
@@ -46,14 +53,20 @@ def env_file() -> str:
     return os.path.join(home(), "env")
 
 
-def pins_copy(variant: str) -> str:
+def pins_copy(variant: str, env: str = BASE_ENV) -> str:
     """Copy of the pins that built this environment; written only after a
     successful sync."""
-    return os.path.join(env_dir(variant), "pins.txt")
+    return os.path.join(_env_root(variant, env), "pins.txt")
 
 
-def pins_staging(variant: str) -> str:
-    return os.path.join(env_dir(variant), "pins.txt.partial")
+def pins_staging(variant: str, env: str = BASE_ENV) -> str:
+    return os.path.join(_env_root(variant, env), "pins.txt.partial")
+
+
+def cuda_libs(variant: str) -> str:
+    """libcudart and libcublas from the base environment's nvidia-cuda-runtime and nvidia-cublas wheels, which the
+    llama.cpp and stable-diffusion.cpp CUDA builds load. Static: the engine environment is pinned to one CPython minor."""
+    return os.path.join(venv_dir(variant), "lib", "python3.12", "site-packages", "nvidia", "cu13", "lib")
 
 
 def builds_dir(variant: str) -> str:

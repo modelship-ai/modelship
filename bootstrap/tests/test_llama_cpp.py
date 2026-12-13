@@ -154,8 +154,8 @@ def test_cpu_fetches_no_backend(release_dir, monkeypatch):
 @pytest.mark.parametrize(("machine", "platform_name"), [("x86_64", "linux-x64"), ("aarch64", "linux-arm64")])
 def test_cuda_puts_torchs_cuda_libraries_on_the_loader_path(release_dir, monkeypatch, machine, platform_name):
     monkeypatch.setattr(llama_cpp.platform, "machine", lambda: machine)
-    torch_cuda_libs = os.path.join(paths.venv_dir("cuda"), llama_cpp._TORCH_CUDA_LIBS)
-    os.makedirs(torch_cuda_libs)
+    cuda_libs = paths.cuda_libs("cuda")
+    os.makedirs(cuda_libs)
     fetched: list[str] = []
     monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", _fake_fetch(fetched))
 
@@ -167,7 +167,7 @@ def test_cuda_puts_torchs_cuda_libraries_on_the_loader_path(release_dir, monkeyp
         f"libggml-cuda-{tag}-{platform_name}-cuda13.tar.gz",
     ]
     with open(wrapper) as f:
-        assert f":{torch_cuda_libs}${{LD_LIBRARY_PATH" in f.read()
+        assert f":{cuda_libs}${{LD_LIBRARY_PATH" in f.read()
 
 
 def test_cuda_without_torchs_cuda_libraries_fails_before_fetching(release_dir, monkeypatch):

@@ -147,7 +147,7 @@ Every deployment carries a Ray label selector built from that table: the variant
 
 This is what lets a `thin` (no-torch) coordinator deploy models onto `cuda`/`cpu` worker nodes, what stops a `diffusers` model from landing on a `cpu` node, and what sends a `num_gpus: 0` `vllm` model to a `cpu` node rather than a `cuda` one.
 
-`vllm` and `diffusers` replicas start through a launcher, `mship-python-<loader>`, as Ray's `py_executable`; every other process runs the node's base Python. `mship bootstrap` writes the launchers, and a node has a loader when its launcher is on `PATH`.
+`vllm` and `diffusers` replicas start through a launcher, `mship-python-<loader>`, as Ray's `py_executable`, which runs the loader's own environment; every other process runs the node's base environment, which has no torch. `mship bootstrap` installs the environments and writes the launchers, and a node has a loader when its launcher is on `PATH`. Every exception a model replica raises reaches its caller as `ReplicaRequestError` or `ReplicaError`, since the caller can't load a type only the replica's environment has.
 
 A model's `node_selector` is merged over the computed selector, and its keys replace the computed ones. `node_selector: {modelship/variant: vulkan}` sends a GPU `llama_server` model to the vulkan node when a cuda node could run it too, and `{gpu: fast}` sends it to a node started with `--node-labels gpu=fast`. Values take Ray's syntax: `value`, `!value`, `in(a,b)`, `!in(a,b)`.
 

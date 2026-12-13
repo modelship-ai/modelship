@@ -4,9 +4,12 @@ no default and no auto-detection."""
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import NamedTuple
 
 from . import paths
+from .launchers import BASE_ENV
 
 _PYPI_INDEX = "https://pypi.org/simple"
 _PYTORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
@@ -25,16 +28,30 @@ def _index_args(*accelerator_indexes: str) -> tuple[str, ...]:
     return (*(arg for index in indexes for arg in ("--index", index)), "--index-strategy", "unsafe-first-match")
 
 
+class Env(NamedTuple):
+    """One environment of a variant: `base`, or a loader's, named after it."""
+
+    name: str
+    extras: tuple[str, ...]
+
+
 class Variant(NamedTuple):
     name: str
+    # The base environment's extras.
     extras: tuple[str, ...]
     index_args: tuple[str, ...]
     # None means runs anywhere.
     requires_accelerator: str | None
     serves_models: bool
     summary: str
-    # Loaders that run in an environment of their own, each reached through a launcher.
-    optional_loaders: tuple[str, ...] = ()
+    # Loaders that run in an environment of their own, each reached through a launcher, mapped to the extra that
+    # environment adds to the base extras.
+    optional_loaders: Mapping[str, str] = MappingProxyType({})
+
+    def envs(self) -> tuple[Env, ...]:
+        """The base environment, then each optional loader's."""
+        loaders = (Env(loader, (*self.extras, extra)) for loader, extra in self.optional_loaders.items())
+        return (Env(BASE_ENV, self.extras), *loaders)
 
 
 VARIANTS: dict[str, Variant] = {
@@ -45,26 +62,26 @@ VARIANTS: dict[str, Variant] = {
         requires_accelerator="cuda",
         serves_models=True,
         summary="NVIDIA GPU node (vLLM, Diffusers, llama.cpp GPU offload)",
-        optional_loaders=("vllm", "diffusers"),
+        optional_loaders=MappingProxyType({"vllm": "vllm", "diffusers": "diffusers"}),
     ),
     "cpu": Variant(
         name="cpu",
-        extras=("cpu", "vllm-cpu"),
+        extras=("cpu",),
         index_args=_index_args(_PYTORCH_CPU_INDEX, _VLLM_CPU_INDEX),
         requires_accelerator=None,
         serves_models=True,
         summary="CPU node (vLLM CPU, llama.cpp, whisper.cpp, sherpa-onnx, SD)",
-        optional_loaders=("vllm",),
+        optional_loaders=MappingProxyType({"vllm": "vllm-cpu"}),
     ),
     # cpu's engine environment; only the llama.cpp build differs.
     "vulkan": Variant(
         name="vulkan",
-        extras=("cpu", "vllm-cpu"),
+        extras=("cpu",),
         index_args=_index_args(_PYTORCH_CPU_INDEX, _VLLM_CPU_INDEX),
         requires_accelerator="vulkan",
         serves_models=True,
         summary="Vulkan GPU node (everything --cpu runs, plus llama.cpp GPU offload)",
-        optional_loaders=("vllm",),
+        optional_loaders=MappingProxyType({"vllm": "vllm-cpu"}),
     ),
     "metal": Variant(
         name="metal",
@@ -171,5 +188,5 @@ def resolve(flag: str | None, env: dict[str, str] | None = None, recorded: str |
     return VARIANTS[chosen]
 
 
-def engine_requirement(variant: Variant, version: str) -> str:
-    return f"mship-engine[{','.join(variant.extras)}]=={version}"
+def engine_requirement(env: Env, version: str) -> str:
+    return f"mship-engine[{','.join(env.extras)}]=={version}"

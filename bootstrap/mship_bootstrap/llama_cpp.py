@@ -1,7 +1,7 @@
 """llama-server provisioning.
 
-Must run *after* the engine environment exists: the cuda wrapper puts torch's
-bundled `nvidia/cu13/lib` on the loader path, without which `libggml-cuda.so`
+Must run *after* the engine environment exists: the cuda wrapper puts the base
+environment's `nvidia/cu13/lib` on the loader path, without which `libggml-cuda.so`
 cannot resolve libcudart/libcublas and ggml skips the backend silently.
 """
 
@@ -31,9 +31,6 @@ _SHA256_CUDA_X64 = "cec786ba473d59a3905cc501cdebd1d44a0b8c8c5fa57c8d7287aa51441a
 _SHA256_CUDA_ARM64 = "d744d0f2566417eefb0888b71de6f69441115f3446ef835faa9a277aafd7b2a8"
 _SHA256_VULKAN_X64 = "14ad6b6c70c1814264a860ff4dcd402c19061600b759e14dbef80644747c6122"
 _SHA256_VULKAN_ARM64 = "3d58b2cd8274750a89e0aed0caf7c79502e85319e2fdf3b16ef5600bbd46e350"
-
-# Static because the engine environment is pinned to one CPython minor.
-_TORCH_CUDA_LIBS = os.path.join("lib", "python3.12", "site-packages", "nvidia", "cu13", "lib")
 
 
 class _ServerBuild(NamedTuple):
@@ -159,9 +156,9 @@ def _resolve(variant: Variant, server: _ServerBuild, *, fetch: bool) -> str | No
                 return None
         return wrapper_path
 
-    if cuda and not os.path.isdir(torch_cuda_libs := _torch_cuda_libs(variant)):
+    if cuda and not os.path.isdir(cuda_libs := paths.cuda_libs(variant.name)):
         raise LlamaCppError(
-            f"{torch_cuda_libs} is missing; llama.cpp's CUDA backend loads torch's libcudart and libcublas from there"
+            f"{cuda_libs} is missing; llama.cpp's CUDA backend loads libcudart and libcublas from there"
         )
 
     if not built:
@@ -196,12 +193,8 @@ def _install_ggml_backend(backend: _GgmlBackend, variant: Variant, release_dir: 
     shutil.rmtree(backend_dir, ignore_errors=True)
 
 
-def _torch_cuda_libs(variant: Variant) -> str:
-    return os.path.join(paths.venv_dir(variant.name), _TORCH_CUDA_LIBS)
-
-
 def _write_wrapper(wrapper_path: str, extract_dir: str, lib_env: str, variant: Variant, *, cuda: bool) -> None:
-    lib_dirs = [extract_dir, _torch_cuda_libs(variant)] if cuda else [extract_dir]
+    lib_dirs = [extract_dir, paths.cuda_libs(variant.name)] if cuda else [extract_dir]
     search_path = ":".join(lib_dirs)
     content = (
         f'#!/bin/sh\nexport {lib_env}="{search_path}${{{lib_env}:+:${lib_env}}}"\nexec "{extract_dir}/llama" "$@"\n'

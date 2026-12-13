@@ -146,8 +146,22 @@ class TestRecordedFile:
 
 
 class TestVariantDefinitions:
-    def test_cpu_always_includes_vllm_cpu(self):
-        assert VARIANTS["cpu"].extras == ("cpu", "vllm-cpu")
+    def test_vllm_has_an_env_of_its_own_on_cpu(self):
+        assert [(env.name, env.extras) for env in VARIANTS["cpu"].envs()] == [
+            ("base", ("cpu",)),
+            ("vllm", ("cpu", "vllm-cpu")),
+        ]
+
+    def test_vllm_and_diffusers_have_an_env_each_on_cuda(self):
+        assert [(env.name, env.extras) for env in VARIANTS["cuda"].envs()] == [
+            ("base", ("cuda",)),
+            ("vllm", ("cuda", "vllm")),
+            ("diffusers", ("cuda", "diffusers")),
+        ]
+
+    @pytest.mark.parametrize("name", ["metal", "thin"])
+    def test_a_variant_without_optional_loaders_has_only_the_base_env(self, name):
+        assert [env.name for env in VARIANTS[name].envs()] == ["base"]
 
     def test_only_the_torch_variants_pass_extra_indexes(self):
         for name in ("cpu", "cuda", "vulkan"):
@@ -156,7 +170,7 @@ class TestVariantDefinitions:
             assert VARIANTS[name].index_args == ()
 
     def test_vulkan_installs_the_cpu_engine_environment(self):
-        assert VARIANTS["vulkan"].extras == VARIANTS["cpu"].extras
+        assert VARIANTS["vulkan"].envs() == VARIANTS["cpu"].envs()
         assert VARIANTS["vulkan"].index_args == VARIANTS["cpu"].index_args
 
     @pytest.mark.parametrize("name", ["cpu", "cuda", "vulkan"])
@@ -174,5 +188,6 @@ class TestVariantDefinitions:
         assert VARIANTS["thin"].requires_accelerator is None
 
     def test_engine_requirement_string(self):
-        assert engine_requirement(VARIANTS["cpu"], "0.8.0") == "mship-engine[cpu,vllm-cpu]==0.8.0"
-        assert engine_requirement(VARIANTS["cuda"], "0.8.0") == "mship-engine[cuda]==0.8.0"
+        base, vllm = VARIANTS["cpu"].envs()
+        assert engine_requirement(base, "0.8.0") == "mship-engine[cpu]==0.8.0"
+        assert engine_requirement(vllm, "0.8.0") == "mship-engine[cpu,vllm-cpu]==0.8.0"
