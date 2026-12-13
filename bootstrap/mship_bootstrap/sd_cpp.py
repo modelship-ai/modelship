@@ -1,7 +1,7 @@
 """sd-server provisioning.
 
-Must run *after* the engine environment exists: the cuda wrapper puts torch's
-bundled `nvidia/cu13/lib` on the loader path, where the CUDA build finds
+Must run *after* the engine environment exists: the cuda wrapper puts the base
+environment's `nvidia/cu13/lib` on the loader path, where the CUDA build finds
 libcudart and libcublas.
 """
 
@@ -30,9 +30,6 @@ _SHA256_LINUX_ARM64_VULKAN = "88bf8386a029252a316bb43f8113d9e93491384f4e46d95afb
 _SHA256_LINUX_X64_CUDA13 = "1729a023a6a10677ce41885e7b7d09786f4cac988a55d15bd1ab2922529496d5"
 _SHA256_LINUX_ARM64_CUDA13 = "dcdef794faa70594751a913c012894bb4205bdb2da1c0f0407f203c371ce1bd7"
 _SHA256_MACOS_ARM64_METAL = "8b81606c839c5dc25de2fd500ed62a42195144586092bc3c94f54e6825c7066c"
-
-# Static because the engine environment is pinned to one CPython minor.
-_TORCH_CUDA_LIBS = os.path.join("lib", "python3.12", "site-packages", "nvidia", "cu13", "lib")
 
 
 class _Build(NamedTuple):
@@ -127,10 +124,9 @@ def _resolve(variant: Variant, build: _Build, *, fetch: bool) -> str | None:
                 return None
         return wrapper_path
 
-    if cuda and not os.path.isdir(torch_cuda_libs := _torch_cuda_libs(variant)):
+    if cuda and not os.path.isdir(cuda_libs := paths.cuda_libs(variant.name)):
         raise SdCppError(
-            f"{torch_cuda_libs} is missing; the stable-diffusion.cpp CUDA build loads torch's libcudart and "
-            "libcublas from there"
+            f"{cuda_libs} is missing; the stable-diffusion.cpp CUDA build loads libcudart and libcublas from there"
         )
 
     if not os.path.isfile(binary):
@@ -146,12 +142,8 @@ def _resolve(variant: Variant, build: _Build, *, fetch: bool) -> str | None:
     return wrapper_path
 
 
-def _torch_cuda_libs(variant: Variant) -> str:
-    return os.path.join(paths.venv_dir(variant.name), _TORCH_CUDA_LIBS)
-
-
 def _write_wrapper(wrapper_path: str, extract_dir: str, lib_env: str, variant: Variant, *, cuda: bool) -> None:
-    lib_dirs = [extract_dir, _torch_cuda_libs(variant)] if cuda else [extract_dir]
+    lib_dirs = [extract_dir, paths.cuda_libs(variant.name)] if cuda else [extract_dir]
     search_path = ":".join(lib_dirs)
     content = (
         f'#!/bin/sh\nexport {lib_env}="{search_path}${{{lib_env}:+:${lib_env}}}"\nexec "{extract_dir}/sd-server" "$@"\n'

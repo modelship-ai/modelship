@@ -93,8 +93,8 @@ def test_macos_gets_the_metal_build_and_the_dyld_path(release_dir, monkeypatch, 
 @pytest.mark.parametrize(("machine", "build"), [("x86_64", "linux-x64-cuda13"), ("aarch64", "linux-arm64-cuda13")])
 def test_cuda_puts_torchs_cuda_libraries_on_the_loader_path(release_dir, monkeypatch, machine, build):
     monkeypatch.setattr(sd_cpp.platform, "machine", lambda: machine)
-    torch_cuda_libs = os.path.join(paths.venv_dir("cuda"), sd_cpp._TORCH_CUDA_LIBS)
-    os.makedirs(torch_cuda_libs)
+    cuda_libs = paths.cuda_libs("cuda")
+    os.makedirs(cuda_libs)
     fetched: list[str] = []
     monkeypatch.setattr(sd_cpp, "fetch_and_extract_archive", _fake_fetch(fetched))
 
@@ -102,7 +102,7 @@ def test_cuda_puts_torchs_cuda_libraries_on_the_loader_path(release_dir, monkeyp
 
     assert fetched == [f"sd-server-{sd_cpp._SD_CPP_TAG}-{build}.tar.gz"]
     with open(wrapper) as f:
-        assert f":{torch_cuda_libs}${{LD_LIBRARY_PATH" in f.read()
+        assert f":{cuda_libs}${{LD_LIBRARY_PATH" in f.read()
 
 
 def test_cuda_without_torchs_cuda_libraries_fails_before_fetching(release_dir, monkeypatch):

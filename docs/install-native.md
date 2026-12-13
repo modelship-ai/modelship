@@ -128,7 +128,7 @@ same as in the image.
   env                       the variant bootstrap recorded (MSHIP_VARIANT=…)
   cache/                    models and other downloads (MSHIP_CACHE_DIR)
   node-cache/               compiled kernels (MSHIP_NODE_CACHE_DIR)
-  envs/<variant>/           one environment per variant
+  envs/<variant>/           the variant's environments: .venv, then vllm/ and diffusers/ where it has them
   builds/<variant>/         llama-server binaries
   bin/uv                    only if uv was not already installed
   secrets.yaml              tokens for configured MCP servers, if you write one (MSHIP_SECRETS_FILE)

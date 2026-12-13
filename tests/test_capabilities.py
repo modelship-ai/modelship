@@ -40,8 +40,10 @@ _LOADER_PACKAGES = {
 
 
 def _pins(variant: str) -> dict[str, str]:
+    """Every package pinned in any environment of *variant*, with its marker."""
     pinned = {}
-    for line in (_PINS / f"{variant}.txt").read_text().splitlines():
+    lines = (line for path in sorted((_PINS / variant).glob("*.txt")) for line in path.read_text().splitlines())
+    for line in lines:
         if match := re.match(r"([A-Za-z0-9_.-]+)==\S+(?:\s*;\s*([^\\]+?))?\s*\\?$", line):
             pinned[match.group(1).lower()] = match.group(2) or ""
     return pinned
@@ -58,7 +60,7 @@ def _labels(env: dict[str, str], hostname: str = "box", system: str = "Linux") -
 
 class TestVariantLoaders:
     def test_every_variant_has_pins_and_a_table(self):
-        assert set(VARIANT_LOADERS) == set(VARIANTS) == {p.stem for p in _PINS.glob("*.txt")}
+        assert set(VARIANT_LOADERS) == set(VARIANTS) == {p.name for p in _PINS.iterdir() if p.is_dir()}
 
     def test_every_loader_runs_somewhere(self):
         assert {loader for loaders in VARIANT_LOADERS.values() for loader in loaders} == set(ModelLoader)
@@ -92,6 +94,18 @@ class TestLoaderEnvs:
     def test_a_variant_gets_a_launcher_for_each_one_it_runs(self, variant):
         expected = set(VARIANT_LOADERS[variant]) & OPTIONAL_LOADERS
         assert set(BOOTSTRAP_VARIANTS[variant].optional_loaders) == expected
+
+    @pytest.mark.parametrize("variant", VARIANTS)
+    def test_an_optional_loader_is_pinned_in_its_own_env_only(self, variant):
+        base = (_PINS / variant / "base.txt").read_text()
+        for loader in BOOTSTRAP_VARIANTS[variant].optional_loaders:
+            package = _LOADER_PACKAGES[loader]
+            assert re.search(rf"^{package}==", (_PINS / variant / f"{loader}.txt").read_text(), re.M)
+            assert not re.search(rf"^{package}==", base, re.M)
+
+    @pytest.mark.parametrize("variant", VARIANTS)
+    def test_no_base_env_has_torch(self, variant):
+        assert not re.search(r"^torch==", (_PINS / variant / "base.txt").read_text(), re.M)
 
 
 class TestSdServerLoader:

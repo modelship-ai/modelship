@@ -41,12 +41,14 @@ bootstrap:
 	@if [ -n "$$MSHIP_LLAMA_SERVER_BIN" ]; then echo "Ignoring MSHIP_LLAMA_SERVER_BIN=$$MSHIP_LLAMA_SERVER_BIN: mship bootstrap provisions llama-server"; fi
 	cd $(BOOTSTRAP_DIR) && env -u MSHIP_LLAMA_SERVER_BIN MSHIP_HOME=$(BOOTSTRAP_DIR)/home UV_FIND_LINKS=$(CURDIR)/dist \
 		venv/bin/mship bootstrap --$(VARIANT)
-	uv pip install --python $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv/bin/python --no-deps --reinstall --no-cache \
-		dist/mship_engine-*.whl
-	@site=$$($(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv/bin/python -I -c \
-		"import modelship, os; print(os.path.dirname(os.path.dirname(modelship.__file__)))"); \
-	git ls-files modelship | while read -r f; do \
-		cmp -s "$$f" "$$site/$$f" || { echo "Error: $$f differs from the installed mship-engine" >&2; exit 1; }; \
+	@for venv in $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/*/.venv; do \
+		[ -x "$$venv/bin/python" ] || continue; \
+		uv pip install --python "$$venv/bin/python" --no-deps --reinstall --no-cache dist/mship_engine-*.whl || exit 1; \
+		site=$$("$$venv/bin/python" -I -c \
+			"import modelship, os; print(os.path.dirname(os.path.dirname(modelship.__file__)))") || exit 1; \
+		git ls-files modelship | while read -r f; do \
+			cmp -s "$$f" "$$site/$$f" || { echo "Error: $$f differs from the mship-engine in $$venv" >&2; exit 1; }; \
+		done || exit 1; \
 	done
 
 lint:
@@ -149,16 +151,20 @@ _release:
 	@git push origin main --follow-tags
 	@echo "Done. GitHub Actions will build and publish the release."
 
-# Per-variant hash-pinned dependency lists, shipped in the bootstrapper wheel.
+# Hash-pinned dependency lists, one per environment of each variant (pins/<variant>/<env>.txt), shipped in the
+# bootstrapper wheel. A loader's list is the whole environment: the base extras plus the loader's.
 # --locked, not --frozen: a stale lock silently exports the wrong package set.
+PINS_DIR := bootstrap/mship_bootstrap/pins
+EXPORT := uv export --quiet --locked --no-emit-project --format requirements-txt
+
 pins:
-	@uv export --quiet --locked --no-emit-project --format requirements-txt \
-		-o bootstrap/mship_bootstrap/pins/thin.txt
-	@uv export --quiet --locked --no-emit-project --extra cpu --extra vllm-cpu --format requirements-txt \
-		-o bootstrap/mship_bootstrap/pins/cpu.txt
-	@uv export --quiet --locked --no-emit-project --extra cpu --extra vllm-cpu --format requirements-txt \
-		-o bootstrap/mship_bootstrap/pins/vulkan.txt
-	@uv export --quiet --locked --no-emit-project --extra cuda --format requirements-txt \
-		-o bootstrap/mship_bootstrap/pins/cuda.txt
-	@uv export --quiet --locked --no-emit-project --extra metal --format requirements-txt \
-		-o bootstrap/mship_bootstrap/pins/metal.txt
+	@mkdir -p $(PINS_DIR)/thin $(PINS_DIR)/cpu $(PINS_DIR)/vulkan $(PINS_DIR)/cuda $(PINS_DIR)/metal
+	@$(EXPORT) --extra thin -o $(PINS_DIR)/thin/base.txt
+	@$(EXPORT) --extra cpu -o $(PINS_DIR)/cpu/base.txt
+	@$(EXPORT) --extra cpu --extra vllm-cpu -o $(PINS_DIR)/cpu/vllm.txt
+	@$(EXPORT) --extra cpu -o $(PINS_DIR)/vulkan/base.txt
+	@$(EXPORT) --extra cpu --extra vllm-cpu -o $(PINS_DIR)/vulkan/vllm.txt
+	@$(EXPORT) --extra cuda -o $(PINS_DIR)/cuda/base.txt
+	@$(EXPORT) --extra cuda --extra vllm -o $(PINS_DIR)/cuda/vllm.txt
+	@$(EXPORT) --extra cuda --extra diffusers -o $(PINS_DIR)/cuda/diffusers.txt
+	@$(EXPORT) --extra metal -o $(PINS_DIR)/metal/base.txt

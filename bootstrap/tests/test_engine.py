@@ -1,28 +1,43 @@
 import os
+import re
+import shutil
+from importlib import resources
 from unittest.mock import patch
 
 import pytest
 
 from mship_bootstrap import engine, paths
-from mship_bootstrap.variants import VARIANTS
+from mship_bootstrap.variants import VARIANTS, Env, Variant
+
+
+def _envs() -> list[tuple[Variant, Env]]:
+    return [(variant, env) for _, variant in sorted(VARIANTS.items()) for env in variant.envs()]
+
+
+def _pinned(variant: Variant, env: Env) -> dict[str, str]:
+    """Package name to version for every pin of *env*."""
+    pinned = {}
+    for line in engine.read_pins(variant, env).splitlines():
+        if "==" not in line or line.startswith((" ", "#")):
+            continue
+        pkg, _, rest = line.partition("==")
+        pinned[pkg.strip()] = rest.split()[0].rstrip("\\").strip().split(";")[0].strip()
+    return pinned
 
 
 def _pins_by_package() -> dict[str, dict[str, str]]:
     pinned: dict[str, dict[str, str]] = {}
-    for name in sorted(VARIANTS):
-        for line in engine.read_pins(VARIANTS[name]).splitlines():
-            if "==" not in line or line.startswith((" ", "#")):
-                continue
-            pkg, _, rest = line.partition("==")
-            version = rest.split()[0].rstrip("\\").strip().split(";")[0].strip()
-            pinned.setdefault(pkg.strip(), {})[name] = version
+    for variant, env in _envs():
+        for pkg, version in _pinned(variant, env).items():
+            pinned.setdefault(pkg, {})[f"{variant.name}/{env.name}"] = version
     return pinned
 
 
 def _local_version_pins(variant) -> list[str]:
     return [
         line
-        for line in engine.read_pins(variant).splitlines()
+        for env in variant.envs()
+        for line in engine.read_pins(variant, env).splitlines()
         if "==" in line and not line.startswith((" ", "#")) and "+" in line.split("==")[1]
     ]
 
@@ -34,14 +49,34 @@ def home(tmp_path, monkeypatch):
 
 
 class TestPins:
-    @pytest.mark.parametrize("name", sorted(VARIANTS))
-    def test_every_variant_ships_pins(self, name):
-        body = engine.read_pins(VARIANTS[name])
+    @pytest.mark.parametrize(("variant", "env"), _envs())
+    def test_every_env_ships_pins_exported_with_its_extras(self, variant, env):
+        body = engine.read_pins(variant, env)
         assert "--hash=sha256:" in body
+        command = body.splitlines()[1]
+        assert command.startswith("#    uv export ")
+        assert re.findall(r"--extra (\S+)", command) == list(env.extras)
+
+    def test_no_pins_file_belongs_to_no_env(self):
+        shipped = {
+            f"{folder.name}/{file.name.removesuffix('.txt')}"
+            for folder in resources.files("mship_bootstrap.pins").iterdir()
+            if folder.is_dir()
+            for file in folder.iterdir()
+            if file.name.endswith(".txt")
+        }
+        assert shipped == {f"{variant.name}/{env.name}" for variant, env in _envs()}
 
     def test_pins_do_not_contain_the_engine_itself(self):
         """`uv export --no-emit-project` omits it; _write_requirements appends it."""
-        assert "mship-engine==" not in engine.read_pins(VARIANTS["thin"])
+        assert "mship-engine==" not in engine.read_pins(VARIANTS["thin"], VARIANTS["thin"].envs()[0])
+
+    @pytest.mark.parametrize(("variant", "env"), [(v, e) for v, e in _envs() if e.name != "base"])
+    def test_a_loader_env_pins_every_base_package_at_the_base_version(self, variant, env):
+        """Ray, modelship and pydantic must be the same in every env of a node, or the calls between them break."""
+        base = _pinned(variant, variant.envs()[0])
+        loader = _pinned(variant, env)
+        assert {pkg: loader.get(pkg) for pkg in base} == base
 
     def test_cluster_critical_packages_match_across_variants(self):
         """Ray refuses to form a cluster across mismatched versions."""
@@ -62,12 +97,14 @@ class TestPins:
 class TestWriteRequirements:
     def test_appends_the_engine_requirement(self, home):
         os.makedirs(paths.env_dir("thin"), exist_ok=True)
-        target = engine._write_requirements(VARIANTS["thin"], "0.8.0")
+        target = engine._write_requirements(VARIANTS["thin"], VARIANTS["thin"].envs()[0], "0.8.0")
         assert open(target).read().splitlines()[-1] == "mship-engine[thin]==0.8.0"
 
     def test_stages_rather_than_overwriting_the_success_stamp(self, home):
         os.makedirs(paths.env_dir("cpu"), exist_ok=True)
-        assert engine._write_requirements(VARIANTS["cpu"], "0.8.0") == paths.pins_staging("cpu")
+        assert engine._write_requirements(VARIANTS["cpu"], VARIANTS["cpu"].envs()[0], "0.8.0") == paths.pins_staging(
+            "cpu"
+        )
         assert not os.path.exists(paths.pins_copy("cpu"))
 
 
@@ -93,7 +130,8 @@ class TestProvision:
             assert "unsafe-first-match" in sync_cmd
 
     def test_existing_venv_is_not_recreated(self, home):
-        _make_venv("cpu", engine.PYTHON_VERSION)
+        for env in VARIANTS["cpu"].envs():
+            _make_venv("cpu", engine.PYTHON_VERSION, env.name)
         with patch.object(engine, "_run") as run:
             engine.provision(VARIANTS["cpu"], "/usr/bin/uv", "0.8.0")
         assert all(call[0][0][1] != "venv" for call in run.call_args_list)
@@ -126,15 +164,27 @@ class TestProvision:
         assert open(paths.pins_copy("thin")).read().splitlines()[-1] == "mship-engine[thin]==0.8.0"
         assert not os.path.exists(paths.pins_staging("thin"))
 
+    def test_syncs_each_env_into_its_own_venv_with_its_own_pins(self, home):
+        with patch.object(engine, "_run") as run:
+            engine.provision(VARIANTS["cuda"], "/usr/bin/uv", "0.8.0")
+        syncs = [call[0][0] for call in run.call_args_list if call[0][0][1:3] == ["pip", "sync"]]
+        assert [cmd[cmd.index("--python") + 1] for cmd in syncs] == [
+            paths.venv_dir("cuda"),
+            paths.venv_dir("cuda", "vllm"),
+            paths.venv_dir("cuda", "diffusers"),
+        ]
+        assert open(paths.pins_copy("cuda", "vllm")).read().splitlines()[-1] == "mship-engine[cuda,vllm]==0.8.0"
+        assert "vllm==" not in open(paths.pins_copy("cuda")).read()
+
     @pytest.mark.parametrize("name", sorted(VARIANTS))
-    def test_writes_a_launcher_for_the_base_env_and_each_optional_loader(self, home, name):
+    def test_each_env_launcher_starts_that_envs_python(self, home, name):
         with patch.object(engine, "_run"):
             engine.provision(VARIANTS[name], "/usr/bin/uv", "0.8.0")
-        envs = ("base", *VARIANTS[name].optional_loaders)
+        envs = [env.name for env in VARIANTS[name].envs()]
         assert paths.launcher_dirs(name) == sorted(paths.launcher_dir(name, env) for env in envs)
         for env in envs:
             body = open(os.path.join(paths.launcher_dir(name, env), f"mship-python-{env}")).read()
-            assert f'exec {paths.venv_python(name)} "$@"' in body
+            assert f'exec {paths.venv_python(name, env)} "$@"' in body
 
     def test_a_failed_sync_leaves_no_success_stamp(self, home):
         with patch.object(engine, "_run", side_effect=[None, engine.EngineError("boom")]):
@@ -143,23 +193,25 @@ class TestProvision:
         assert not os.path.exists(paths.pins_copy("thin"))
 
 
-def _make_venv(name: str, python_version: str | None) -> None:
+def _make_venv(name: str, python_version: str | None, env: str = "base") -> None:
     """A venv's interpreter, plus the pyvenv.cfg `uv venv` writes when *python_version* is set."""
-    python = paths.venv_python(name)
+    python = paths.venv_python(name, env)
     os.makedirs(os.path.dirname(python), exist_ok=True)
     open(python, "w").close()
     if python_version is not None:
-        with open(os.path.join(paths.venv_dir(name), "pyvenv.cfg"), "w") as f:
+        with open(os.path.join(paths.venv_dir(name, env), "pyvenv.cfg"), "w") as f:
             f.write(f"home = /opt/python/bin\nimplementation = CPython\nversion_info = {python_version}\n")
 
 
 def _provision_env(name: str, version: str | None = "0.8.0") -> None:
-    python = paths.venv_python(name)
-    os.makedirs(os.path.dirname(python), exist_ok=True)
-    open(python, "w").close()
-    if version is not None:
-        with open(paths.pins_copy(name), "w") as f:
-            f.write(f"idna==3.10\n{engine.engine_requirement(VARIANTS[name], version)}\n")
+    """Every environment of variant *name*, each stamped as built by *version* when it is set."""
+    for env in VARIANTS[name].envs():
+        python = paths.venv_python(name, env.name)
+        os.makedirs(os.path.dirname(python), exist_ok=True)
+        open(python, "w").close()
+        if version is not None:
+            with open(paths.pins_copy(name, env.name), "w") as f:
+                f.write(f"idna==3.10\n{engine.engine_requirement(env, version)}\n")
 
 
 class TestIsCurrent:
@@ -183,6 +235,24 @@ class TestIsCurrent:
     def test_missing_venv(self, home):
         assert not engine.is_current(VARIANTS["cpu"], "0.8.0")
 
+    def test_a_missing_loader_env(self, home):
+        _provision_env("cpu")
+        shutil.rmtree(os.path.dirname(paths.venv_dir("cpu", "vllm")))
+        assert not engine.is_current(VARIANTS["cpu"], "0.8.0")
+
+    def test_a_loader_env_built_by_another_version(self, home):
+        _provision_env("cpu")
+        with open(paths.pins_copy("cpu", "vllm"), "w") as f:
+            f.write("mship-engine[cpu,vllm-cpu]==0.7.12\n")
+        assert not engine.is_current(VARIANTS["cpu"], "0.8.0")
+
+    def test_a_base_env_from_before_the_split(self, home):
+        """The cpu base env used to carry vllm-cpu: its stamp names both extras, so the next bootstrap re-syncs it."""
+        _provision_env("cpu")
+        with open(paths.pins_copy("cpu"), "w") as f:
+            f.write("mship-engine[cpu,vllm-cpu]==0.8.0\n")
+        assert not engine.is_current(VARIANTS["cpu"], "0.8.0")
+
 
 class TestDescribeStaleness:
     def test_not_bootstrapped_names_the_command(self, home):
@@ -193,6 +263,11 @@ class TestDescribeStaleness:
     def test_not_bootstrapped_points_at_what_is(self, home):
         _provision_env("cpu")
         assert "Provisioned: cpu" in engine.describe_staleness(VARIANTS["cuda"], "0.8.0")
+
+    def test_a_missing_loader_env_is_named(self, home):
+        _provision_env("cuda")
+        shutil.rmtree(os.path.dirname(paths.venv_dir("cuda", "diffusers")))
+        assert "the cuda diffusers environment is missing" in engine.describe_staleness(VARIANTS["cuda"], "0.8.0")
 
     def test_skew_names_both_versions(self, home):
         _provision_env("cpu", "0.7.12")
@@ -221,6 +296,14 @@ class TestProvisionedVariants:
 class TestDescribeEnvs:
     def test_empty_when_nothing_provisioned(self, home):
         assert engine.describe_envs() == []
+
+    def test_a_file_hardlinked_into_two_envs_counts_once(self, home):
+        _provision_env("cpu")
+        shared = os.path.join(paths.venv_dir("cpu"), "big.so")
+        with open(shared, "wb") as f:
+            f.write(b"x" * 10_000)
+        os.link(shared, os.path.join(paths.venv_dir("cpu", "vllm"), "big.so"))
+        assert 10_000 <= engine._tree_size(paths.env_dir("cpu")) < 20_000
 
     def test_lists_only_complete_envs(self, home):
         os.makedirs(paths.env_dir("cuda"), exist_ok=True)

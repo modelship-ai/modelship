@@ -41,7 +41,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --extra dev --extra cuda
+        run: uv sync --extra dev --extra cuda --extra vllm --extra diffusers
 
       - name: Ruff check
         run: uv run ruff check .
@@ -64,7 +64,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --extra dev --extra cuda
+        run: uv sync --extra dev --extra cuda --extra vllm --extra diffusers
 
       - name: Run tests
         run: uv run pytest tests/ -v -m "not integration"

@@ -59,18 +59,13 @@ metal = [
     "jaconv>=0.5.0",
     "mojimoji>=0.0.13",
 ]
+# The cuda variant's base env; vllm and diffusers each add their own env on top (see the extras below).
 cuda = [
     "pillow>=13.0.0",
-    "torch>=2.10.0",
-    "torchvision>=0.25.0",
-    "torchaudio>=2.10.0",
-    "transformers>=5.5.3",
-    "flashinfer-python>=0.6.1",
-    "vllm==0.33.0",
-    "vllm[audio]==0.33.0",
-    "bitsandbytes>=0.49.0",
-    "diffusers>=0.42.1",
     "nvidia-ml-py",
+    # libcudart and libcublas for the llama.cpp and stable-diffusion.cpp CUDA builds (nvidia/cu13/lib)
+    "nvidia-cuda-runtime>=13.0",
+    "nvidia-cublas>=13.0",
     "librosa>=0.11.0",
     "numba>=0.61.0",
     "soundfile>=0.13.0",
@@ -103,7 +98,25 @@ cpu = [
     "jaconv>=0.5.0",
     "mojimoji>=0.0.13",
 ]
-# Adds CPU-only vLLM on top of `cpu`.
+# Adds CUDA vLLM on top of `cuda`: the cuda variant's vllm env.
+vllm = [
+    "torch>=2.10.0",
+    "torchvision>=0.25.0",
+    "torchaudio>=2.10.0",
+    "transformers>=5.5.3",
+    "flashinfer-python>=0.6.1",
+    "vllm==0.33.0",
+    "vllm[audio]==0.33.0",
+    "bitsandbytes>=0.49.0",
+]
+# Adds Diffusers on top of `cuda`: the cuda variant's diffusers env.
+diffusers = [
+    "torch>=2.10.0",
+    "torchvision>=0.25.0",
+    "transformers>=5.5.3",
+    "diffusers>=0.42.1",
+]
+# Adds CPU-only vLLM on top of `cpu`: the cpu and vulkan variants' vllm env.
 vllm-cpu = [
     "torch==2.14.0+cpu ; sys_platform == 'linux'",
     "torchvision==0.29.0+cpu ; sys_platform == 'linux'",
@@ -164,18 +177,20 @@ explicit = true
 
 [tool.uv.sources]
 torch = [
-  { index = "pytorch-cu130", extra = "cuda" },
+  { index = "pytorch-cu130", extra = "vllm" },
+  { index = "pytorch-cu130", extra = "diffusers" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 torchvision = [
-  { index = "pytorch-cu130", extra = "cuda" },
+  { index = "pytorch-cu130", extra = "vllm" },
+  { index = "pytorch-cu130", extra = "diffusers" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 # vllm pulls torchaudio in transitively, but uv applies sources only to direct
 # dependencies — hence the entries in the extras above. Without this it comes
 # from PyPI, which ships one CUDA-linked build that cannot load on a cpu install.
 torchaudio = [
-  { index = "pytorch-cu130", extra = "cuda" },
+  { index = "pytorch-cu130", extra = "vllm" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 vllm = [
@@ -200,6 +215,31 @@ conflicts = [
   [
     { extra = "cuda" },
     { extra = "vllm-cpu" },
+  ],
+  # The CUDA torch of vllm and diffusers against the CPU torch of vllm-cpu and no torch on metal.
+  [
+    { extra = "vllm" },
+    { extra = "vllm-cpu" },
+  ],
+  [
+    { extra = "diffusers" },
+    { extra = "vllm-cpu" },
+  ],
+  [
+    { extra = "vllm" },
+    { extra = "metal" },
+  ],
+  [
+    { extra = "diffusers" },
+    { extra = "metal" },
+  ],
+  [
+    { extra = "vllm" },
+    { extra = "cpu" },
+  ],
+  [
+    { extra = "diffusers" },
+    { extra = "cpu" },
   ],
 ]
 

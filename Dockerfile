@@ -143,11 +143,13 @@ RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
     --mount=from=wheels,target=/wheels \
     UV_FIND_LINKS=/wheels uv tool install --python ${PYTHON_VERSION} "mship==${MSHIP_VERSION}"
 
-# Installs the engine env + llama.cpp and records the variant, so `mship deploy`
-# takes no variant flag at runtime.
+# Installs the engine envs + llama.cpp and records the variant, so `mship deploy`
+# takes no variant flag at runtime. uv copies out of the cache mount, so the files the
+# envs share (torch, the base packages) are hardlinked together afterwards.
 RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
     --mount=from=wheels,target=/wheels \
-    UV_FIND_LINKS=/wheels mship bootstrap --${MSHIP_VARIANT}
+    UV_FIND_LINKS=/wheels mship bootstrap --${MSHIP_VARIANT} && \
+    hardlink --quiet --content "${MSHIP_HOME}/envs"
 
 # =============================================================================
 # dev — deps from the lockfile into /.venv, project never installed. Branches
@@ -190,6 +192,7 @@ ADD --chown=$UID:$GID ./Makefile Makefile
 RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
     case "$MSHIP_VARIANT" in \
         cpu|vulkan) uv sync --locked --no-install-project --extra dev --extra cpu --extra vllm-cpu ;; \
+        cuda) uv sync --locked --no-install-project --extra dev --extra cuda --extra vllm --extra diffusers ;; \
         *) uv sync --locked --no-install-project --extra dev --extra $MSHIP_VARIANT ;; \
     esac
 
