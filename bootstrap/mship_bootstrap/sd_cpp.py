@@ -14,6 +14,7 @@ import sys
 from typing import NamedTuple
 
 from . import paths
+from .builds import remove_other_releases
 from .fetch import fetch_and_extract_archive
 from .launchers import ensure_executable, write_script
 from .variants import Variant
@@ -134,12 +135,13 @@ def _resolve(variant: Variant, build: _Build, *, fetch: bool) -> str | None:
         if os.path.isdir(extract_dir):
             shutil.rmtree(extract_dir, ignore_errors=True)
         print(f"mship: fetching stable-diffusion.cpp {_SD_CPP_TAG}", flush=True)
-        fetch_and_extract_archive(_url(build), build.sha256, archive_path, extract_dir, flatten=True, keep_archive=True)
+        fetch_and_extract_archive(_url(build), build.sha256, archive_path, extract_dir, flatten=True)
 
     # Also repairs an existing build.
     ensure_executable(binary)
     # Bakes in a venv-specific library path.
     _write_wrapper(wrapper_path, extract_dir, build.lib_env, variant, cuda=cuda)
+    remove_other_releases(release_dir)
     return wrapper_path
 
 

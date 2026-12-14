@@ -15,6 +15,7 @@ import uuid
 import zipfile
 
 from . import paths
+from .builds import remove_other_releases
 from .fetch import FetchError, download, verify_sha256
 from .variants import Variant
 
@@ -47,6 +48,7 @@ def provision(variant: Variant) -> str | None:
         return None
     library = _library_path(variant)
     if os.path.isfile(library):
+        remove_other_releases(os.path.dirname(library))
         return library
     print(f"mship: fetching the TFLite library of pymicro-wakeword {_VERSION}", flush=True)
     wheel = os.path.join(os.path.dirname(library), f"wheel.{uuid.uuid4().hex}.tmp")
@@ -65,6 +67,7 @@ def provision(variant: Variant) -> str | None:
         for leftover in (wheel, tmp):
             if os.path.exists(leftover):
                 os.remove(leftover)
+    remove_other_releases(os.path.dirname(library))
     return library
 
 

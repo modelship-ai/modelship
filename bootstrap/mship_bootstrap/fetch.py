@@ -5,13 +5,22 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import os
 import shutil
+import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 import uuid
 
 _SOCKET_TIMEOUT_SECONDS = 30
+_ATTEMPTS = 3
+_FIRST_RETRY_DELAY_SECONDS = 2.0
+# A download at least this large reports its progress, every tenth of it.
+_PROGRESS_MIN_BYTES = 64 * 1024 * 1024
+_CHUNK_BYTES = 1024 * 1024
 
 # Extraction filters: 3.12, backported to 3.10.12 / 3.11.4.
 _HAS_EXTRACTION_FILTER = hasattr(tarfile, "data_filter")
@@ -22,22 +31,58 @@ class FetchError(RuntimeError):
 
 
 def download(url: str, file_path: str, *, overwrite: bool = False) -> None:
+    """Downloads *url* to *file_path*, trying again after a dropped connection or a server error, never after a
+    client error such as a 404."""
     if not overwrite and os.path.isfile(file_path):
         return
     os.makedirs(os.path.dirname(file_path) or ".", exist_ok=True)
+    for attempt in range(1, _ATTEMPTS + 1):
+        try:
+            _download_once(url, file_path)
+            return
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == _ATTEMPTS or not _retryable(e):
+                tries = f" after {attempt} attempts" if attempt > 1 else ""
+                raise FetchError(f"failed to download {url}{tries}: {e}") from e
+            delay = _FIRST_RETRY_DELAY_SECONDS * 2 ** (attempt - 1)
+            print(f"mship: downloading {url} failed ({e}); trying again in {delay:.0f}s", file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
+def _retryable(error: Exception) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500 or error.code == 429
+    return True
+
+
+def _download_once(url: str, file_path: str) -> None:
     tmp_path = f"{file_path}.{uuid.uuid4().hex}.tmp"
     try:
         with (
             urllib.request.urlopen(url, timeout=_SOCKET_TIMEOUT_SECONDS) as response,  # noqa: S310
             open(tmp_path, "wb") as f,
         ):
-            shutil.copyfileobj(response, f, 1024 * 1024)
+            _copy(response, f, url, int(response.headers.get("Content-Length") or 0))
         os.replace(tmp_path, file_path)
-    except OSError as e:
-        raise FetchError(f"failed to download {url}: {e}") from e
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
+
+
+def _copy(response, out, url: str, size: int) -> None:
+    """Copies *response* to *out*, printing each tenth of a download of at least _PROGRESS_MIN_BYTES."""
+    report = size >= _PROGRESS_MIN_BYTES
+    if report:
+        print(f"mship: downloading {os.path.basename(url)} ({size // (1024 * 1024)} MiB)", flush=True)
+    done, reported = 0, 0
+    while chunk := response.read(_CHUNK_BYTES):
+        out.write(chunk)
+        done += len(chunk)
+        if report and (tenth := done * 10 // size) > reported:
+            reported = tenth
+            print(f"mship: {os.path.basename(url)} {min(tenth, 10) * 10}%", flush=True)
+    if done < size:
+        raise ConnectionError(f"the connection closed after {done} of {size} bytes")
 
 
 def verify_sha256(path: str, expected: str) -> None:
@@ -94,9 +139,8 @@ def fetch_and_extract_archive(
     extract_dir: str,
     *,
     flatten: bool = False,
-    keep_archive: bool = False,
 ) -> None:
-    """Extracts via a private tmp dir and an atomic replace."""
+    """Extracts via a private tmp dir and an atomic replace, then deletes the archive."""
     os.makedirs(os.path.dirname(archive_path) or ".", exist_ok=True)
     os.makedirs(os.path.dirname(extract_dir) or ".", exist_ok=True)
 
@@ -119,10 +163,15 @@ def fetch_and_extract_archive(
             if len(entries) == 1 and os.path.isdir(os.path.join(tmp_dir, entries[0])):
                 root = os.path.join(tmp_dir, entries[0])
 
-        with contextlib.suppress(OSError):  # a concurrent extractor already won
+        try:
             os.replace(root, extract_dir)
+        except OSError as e:
+            # A concurrent extractor that already won leaves its tree in place; anything else installed nothing.
+            if not os.path.isdir(extract_dir):
+                raise FetchError(f"failed to install {extract_dir}: {e}") from e
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    if not keep_archive:
+    # A concurrent extractor may have removed it already.
+    with contextlib.suppress(FileNotFoundError):
         os.remove(archive_path)

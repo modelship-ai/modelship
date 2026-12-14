@@ -47,6 +47,7 @@ def test_provision_fetches_a_rebuild_of_an_installed_tag(release_dir, monkeypatc
     monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", fetch)
     assert llama_cpp.provision(_CPU) == os.path.join(rebuild_dir, "llama-server.sh")
     assert fetched == [os.path.join(rebuild_dir, "extracted")]
+    assert os.listdir(os.path.dirname(release_dir)) == [os.path.basename(rebuild_dir)]
 
 
 def test_provision_leaves_a_built_tree_untouched(release_dir, monkeypatch):

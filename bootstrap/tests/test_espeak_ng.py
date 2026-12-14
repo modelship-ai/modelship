@@ -55,6 +55,13 @@ def test_provision_keeps_a_complete_build(release_dir, monkeypatch):
     assert espeak_ng.provision(_CPU) is not None
 
 
+def test_provision_removes_an_earlier_release(release_dir, monkeypatch):
+    _unpack(os.path.join(f"{release_dir}-old", "extracted"))
+    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", _fake_fetch([]))
+    espeak_ng.provision(_CPU)
+    assert os.listdir(os.path.dirname(release_dir)) == [os.path.basename(release_dir)]
+
+
 def test_provision_refuses_an_archive_without_data(release_dir, monkeypatch):
     def fetch(url, sha256, archive_path, extract_dir, **kwargs):
         os.makedirs(extract_dir)

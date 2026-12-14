@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from mship_bootstrap import tflite
+from mship_bootstrap import paths, tflite
 from mship_bootstrap.variants import VARIANTS
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +49,13 @@ def test_on_macos_the_library_is_taken_out_of_the_wheel(wheel):
     assert tflite.locate(VARIANTS["metal"]) == library
     # a cpu node on macOS needs it too
     assert tflite.provision(VARIANTS["cpu"]) is not None
+
+
+def test_an_earlier_version_is_removed(wheel):
+    earlier = os.path.join(paths.builds_dir("metal"), "pymicro-wakeword", "2.4.0")
+    os.makedirs(earlier)
+    library = tflite.provision(VARIANTS["metal"])
+    assert os.listdir(os.path.dirname(os.path.dirname(library))) == [tflite._VERSION]
 
 
 def test_a_wheel_that_isnt_the_pinned_one_is_refused(wheel, monkeypatch):
