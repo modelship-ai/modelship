@@ -4,7 +4,7 @@ no default and no auto-detection."""
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import NamedTuple
 
@@ -48,10 +48,30 @@ class Variant(NamedTuple):
     # environment adds to the base extras.
     optional_loaders: Mapping[str, str] = MappingProxyType({})
 
-    def envs(self) -> tuple[Env, ...]:
-        """The base environment, then each optional loader's."""
-        loaders = (Env(loader, (*self.extras, extra)) for loader, extra in self.optional_loaders.items())
-        return (Env(BASE_ENV, self.extras), *loaders)
+    def envs(self, loaders: Iterable[str] | None = None) -> tuple[Env, ...]:
+        """The base environment, then the environment of each of *loaders* (every optional loader when None), in
+        the variant's order."""
+        wanted = self.optional_loaders if loaders is None else set(loaders)
+        return (self.base_env(), *(self.loader_env(name) for name in self.optional_loaders if name in wanted))
+
+    def base_env(self) -> Env:
+        return Env(BASE_ENV, self.extras)
+
+    def loader_env(self, loader: str) -> Env:
+        return Env(loader, (*self.extras, self.optional_loaders[loader]))
+
+    def parse_extra_loaders(self, value: str, source: str) -> tuple[str, ...]:
+        """The loaders a comma-separated *value* names, `all` naming every one this variant offers. *source* is how
+        an error names where *value* came from."""
+        names = [name.strip() for name in value.split(",") if name.strip()]
+        if unknown := [name for name in names if name != "all" and name not in self.optional_loaders]:
+            offered = ", ".join(self.optional_loaders) or "none"
+            raise VariantError(
+                f"error: {source} names {', '.join(unknown)}, which --{self.name} doesn't offer; it offers: {offered}"
+            )
+        if "all" in names:
+            return tuple(self.optional_loaders)
+        return tuple(name for name in self.optional_loaders if name in names)
 
 
 VARIANTS: dict[str, Variant] = {
@@ -153,7 +173,9 @@ def read_recorded(path: str) -> str | None:
 
 
 def write_recorded(path: str, name: str) -> None:
-    """Last bootstrap wins. Read-only so an editor warns first."""
+    """Last bootstrap wins. Read-only so an editor warns first. Left alone when it already names *name*."""
+    if read_recorded(path) == name:
+        return
     tmp = f"{path}.partial"
     with open(tmp, "w") as f:
         f.write(f"{_RECORDED_HEADER}MSHIP_VARIANT={name}\n")

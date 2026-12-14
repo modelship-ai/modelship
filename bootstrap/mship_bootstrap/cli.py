@@ -14,7 +14,8 @@ _COMMANDS = ("bootstrap", "start", "join", "deploy", "stop", "info")
 
 _USAGE = """usage: mship {bootstrap,start,join,deploy,stop,info} [--cuda|--cpu|--vulkan|--metal|--thin] [args]
 
-  bootstrap   install the engine environment for a variant (run once)
+  bootstrap   install the engine environment for a variant (run once);
+              --extra-loaders vllm,diffusers (or all) adds those loaders' environments
   start       start a cluster on this machine and serve models; stays running
   join        add this machine to a running cluster as a worker; stays running
   deploy      change the models of the cluster running on this machine, or cancel a deploy (--cancel ID)
@@ -73,13 +74,14 @@ def main(argv: list[str] | None = None) -> None:
 
 def _bootstrap(variant, rest: list[str]) -> None:
     # Nothing here is forwarded to the engine.
-    if rest:
-        sys.exit(f"error: mship bootstrap takes no arguments besides the variant, got {' '.join(rest)}")
+    loaders = _extra_loaders(variant, rest)
 
-    gates.check_toolchain(variant.name)
+    # vLLM and Diffusers compile kernels at load; the base environment's loaders need no toolchain.
+    if loaders or engine.installed_loaders(variant):
+        gates.check_toolchain(variant.name)
 
     uv = uv_binary.ensure_uv()
-    engine.provision(variant, uv, __version__)
+    engine.provision(variant, uv, __version__, loaders)
     if variant.serves_models:
         llama_cpp.provision(variant)
         sd_cpp.provision(variant)
@@ -89,6 +91,23 @@ def _bootstrap(variant, rest: list[str]) -> None:
 
     print(f"\nmship {__version__} bootstrapped for --{variant.name} in {paths.env_dir(variant.name)}")
     print(f"Recorded in {paths.env_file()}; `mship start` now needs no variant flag.")
+
+
+def _extra_loaders(variant, rest: list[str]) -> tuple[str, ...]:
+    """The loaders `--extra-loaders` names, else MSHIP_EXTRA_LOADERS: comma-separated, or `all`."""
+    value, source = os.environ.get("MSHIP_EXTRA_LOADERS", ""), "MSHIP_EXTRA_LOADERS"
+    args = iter(rest)
+    for arg in args:
+        if arg == "--extra-loaders":
+            value = next(args, None)
+            if value is None:
+                sys.exit("error: --extra-loaders needs a value: a comma-separated list of loaders, or all")
+        elif arg.startswith("--extra-loaders="):
+            value = arg.partition("=")[2]
+        else:
+            sys.exit(f"error: mship bootstrap takes only the variant and --extra-loaders, got {arg}")
+        source = "--extra-loaders"
+    return variant.parse_extra_loaders(value, source)
 
 
 def _engine_env(variant) -> dict[str, str]:

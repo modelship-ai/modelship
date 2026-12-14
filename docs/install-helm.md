@@ -92,6 +92,23 @@ the cluster-wide `image.variant` (default `cuda`); the head and the chart's Jobs
 always run `thin`. The variants are the [Docker install](install-docker.md)'s images:
 `cuda` for NVIDIA GPUs, `vulkan` for AMD and Intel GPUs, `cpu` for CPU-only nodes.
 
+No image carries vLLM or Diffusers. A worker group that runs them names them in
+`extraLoaders` (`vllm`, `vllm,diffusers` or `all`), and each of its pods installs
+them before it joins:
+
+```yaml
+workerGroups:
+  - name: cuda
+    extraLoaders: vllm
+    # ...
+```
+
+The install lands in the pod's node-cache `emptyDir`, so every pod start downloads
+it again (vLLM on `cuda`: about 8 GB, minutes) and `nodeCache.sizeLimit` must leave
+room for it. A group that restarts often, or can't reach PyPI, runs an image built
+with its loaders instead ([Building your own
+image](install-docker.md#building-your-own-image)), set through the group's `image`.
+
 An AMD or Intel GPU group also needs the host's render group in its pods'
 `supplementalGroups`, since the pods run as UID 1000 and the GPU's device files are
 `root:render 0660`. See

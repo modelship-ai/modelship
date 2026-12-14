@@ -49,6 +49,19 @@ def test_provision_fetches_a_rebuild_of_an_installed_tag(release_dir, monkeypatc
     assert fetched == [os.path.join(rebuild_dir, "extracted")]
 
 
+def test_provision_leaves_a_built_tree_untouched(release_dir, monkeypatch):
+    """A container may run as another user than the image's, who can't chmod or write the image's builds."""
+    _install_build(release_dir)
+    llama_cpp.provision(_CPU)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    monkeypatch.setattr(os, "replace", refuse)
+    assert llama_cpp.provision(_CPU) == os.path.join(release_dir, "llama-server.sh")
+
+
 def test_provision_makes_an_existing_binary_executable(release_dir):
     binary = _install_build(release_dir, mode=0o644)
     assert llama_cpp.provision(_CPU) is not None

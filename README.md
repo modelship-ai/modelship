@@ -229,7 +229,7 @@ See [Model Configuration](docs/model-configuration.md) for the full reference, a
 uv tool install mship      # or: pipx install mship / pip install mship
 
 mship bootstrap --cuda     # NVIDIA GPU node
-mship bootstrap --cpu      # CPU node (includes vLLM CPU)
+mship bootstrap --cpu      # CPU node (--extra-loaders vllm adds vLLM's CPU backend)
 mship bootstrap --vulkan   # AMD/Intel GPU node (Linux; --cpu plus llama.cpp and stable-diffusion.cpp on the GPU)
 mship bootstrap --metal    # Apple Silicon
 mship bootstrap --thin     # coordinator/head only, no capacity
@@ -239,7 +239,7 @@ mship start --config models.yaml
 
 `mship bootstrap` installs a pinned Python 3.12.15 environment for that role and records it, so `deploy` afterwards needs no variant flag and installs nothing. A new node joins the cluster by running the same two commands. Platform prerequisites apply — see [Native install](docs/install-native.md).
 
-**High-throughput GPU serving** — use `--model.loader vllm` with safetensors or AWQ/GPTQ/FP8 weights instead of GGUF, and set `HF_TOKEN` for gated models. **Multi-node** — join hosts into one Ray cluster with plain `docker run`, or deploy on Kubernetes with the [Helm chart](helm/modelship/).
+**High-throughput GPU serving** — use `--model.loader vllm` with safetensors or AWQ/GPTQ/FP8 weights instead of GGUF, and set `HF_TOKEN` for gated models. vLLM is installed on request: `mship bootstrap --cuda --extra-loaders vllm`, or `-e MSHIP_EXTRA_LOADERS=vllm` on a container. **Multi-node** — join hosts into one Ray cluster with plain `docker run`, or deploy on Kubernetes with the [Helm chart](helm/modelship/).
 
 > [!TIP]
 > Always set `--shm-size=8g` (or higher) — Ray falls back to slower disk-backed storage without enough shared memory.

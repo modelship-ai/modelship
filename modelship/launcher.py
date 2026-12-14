@@ -308,7 +308,8 @@ def _check_capabilities(models: list[ModelshipModelConfig]) -> None:
         if model.loader.value in OPTIONAL_LOADERS and model.loader.value not in installed:
             sys.exit(
                 f"error: model '{model.name}' uses loader: {model.loader.value}, which isn't installed on this node. "
-                f"Run: mship bootstrap --{variant} (from source: make launchers)"
+                f"Run: mship bootstrap --{variant} --extra-loaders {model.loader.value}; in a container, set "
+                f"MSHIP_EXTRA_LOADERS={model.loader.value} (from source: make launchers)"
             )
 
 

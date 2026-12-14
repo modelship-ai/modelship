@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from . import paths
 from .fetch import fetch_and_extract_archive
+from .launchers import ensure_executable, write_script
 from .variants import Variant
 
 # Own-CI builds, one per platform and backend; see .github/workflows/sd-cpp-build.yml.
@@ -136,7 +137,7 @@ def _resolve(variant: Variant, build: _Build, *, fetch: bool) -> str | None:
         fetch_and_extract_archive(_url(build), build.sha256, archive_path, extract_dir, flatten=True, keep_archive=True)
 
     # Also repairs an existing build.
-    os.chmod(binary, 0o755)
+    ensure_executable(binary)
     # Bakes in a venv-specific library path.
     _write_wrapper(wrapper_path, extract_dir, build.lib_env, variant, cuda=cuda)
     return wrapper_path
@@ -148,6 +149,4 @@ def _write_wrapper(wrapper_path: str, extract_dir: str, lib_env: str, variant: V
     content = (
         f'#!/bin/sh\nexport {lib_env}="{search_path}${{{lib_env}:+:${lib_env}}}"\nexec "{extract_dir}/sd-server" "$@"\n'
     )
-    with open(wrapper_path, "w") as f:
-        f.write(content)
-    os.chmod(wrapper_path, 0o755)
+    write_script(wrapper_path, content)

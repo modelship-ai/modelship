@@ -191,3 +191,27 @@ class TestVariantDefinitions:
         base, vllm = VARIANTS["cpu"].envs()
         assert engine_requirement(base, "0.8.0") == "mship-engine[cpu]==0.8.0"
         assert engine_requirement(vllm, "0.8.0") == "mship-engine[cpu,vllm-cpu]==0.8.0"
+
+
+class TestEnvs:
+    def test_the_base_env_comes_first_then_the_named_loaders_in_the_variants_order(self):
+        envs = VARIANTS["cuda"].envs({"diffusers", "vllm"})
+        assert [env.name for env in envs] == ["base", "vllm", "diffusers"]
+
+    def test_no_loaders_is_the_base_env_alone(self):
+        assert [env.name for env in VARIANTS["cuda"].envs(())] == ["base"]
+
+    def test_a_loader_env_adds_its_extra_to_the_base_extras(self):
+        assert VARIANTS["cpu"].loader_env("vllm").extras == ("cpu", "vllm-cpu")
+
+
+class TestRecordedFileIsLeftAlone:
+    def test_an_unchanged_variant_writes_nothing(self, tmp_path):
+        path = str(tmp_path / "env")
+        write_recorded(path, "cuda")
+        os.chmod(tmp_path, 0o555)
+        try:
+            write_recorded(path, "cuda")
+        finally:
+            os.chmod(tmp_path, 0o755)
+        assert read_recorded(path) == "cuda"

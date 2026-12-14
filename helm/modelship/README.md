@@ -122,7 +122,9 @@ secrets:
   vulkan examples ship in `values.yaml`). This is a **list — Helm replaces it wholesale**
   (no per-item merge), so always declare the full set you want; omitting the key
   keeps the empty default. Each worker runs `mship join`, which detects the
-  loaders its image can run. Its CPU count and memory budget come from the group's
+  loaders its image can run, plus vLLM or Diffusers when its group's
+  `extraLoaders` names them: no image carries them, so each pod installs them
+  before it joins. Its CPU count and memory budget come from the group's
   limits, else its requests; set `MSHIP_NODE_*` in the group's `env` to override.
   With neither, the worker counts the host's free memory as its own.
   KubeRay never deletes the pods of a group removed from the list, renamed ones
@@ -134,8 +136,9 @@ secrets:
   shares one copy. Keep `cache.mountPath` below `/data`, never `/data` itself:
   `/data/node-cache` is per pod.
 - **Node cache** — an emptyDir per pod at `/data/node-cache` for vLLM, Triton
-  and FlashInfer compile caches, kept off the shared PVC. A rescheduled pod
-  compiles them again; cap the size with `nodeCache.sizeLimit`.
+  and FlashInfer compile caches and the group's `extraLoaders`, kept off the
+  shared PVC. A rescheduled pod compiles and installs them again; cap the size
+  with `nodeCache.sizeLimit`, leaving room for the loaders (vLLM on cuda: ~8 GB).
 - **/dev/shm** — an in-memory emptyDir (default 8Gi); vLLM/NCCL need it.
 
 ## AMD and Intel GPUs
@@ -326,6 +329,7 @@ restart. Workers need nothing.
 | `nodeCache.sizeLimit` | `""` (uncapped) | Per-pod compile-cache emptyDir; a pod over the cap is evicted |
 | `workerGroups` | `[]` | Worker pool layout (a list — set the full set; copy the example in `values.yaml`) |
 | `head.env` / `workerGroups[].env` | `[]` | Extra env for the head's `mship start` / a group's `mship join` (e.g. `MSHIP_NODE_NUM_GPUS`) |
+| `head.extraLoaders` / `workerGroups[].extraLoaders` | `""` | Optional loaders the head / a group's pods install before they start or join (`MSHIP_EXTRA_LOADERS`): `vllm`, `vllm,diffusers` or `all`. No image carries them, and each pod start installs them again into its node-cache `emptyDir` (vLLM on cuda: ~8 GB); a group that restarts often runs an image built with them instead |
 | `head.labels` / `workerGroups[].labels` | `{}` | Ray labels for the head / a group's nodes (`MSHIP_NODE_LABELS`), which a model's `node_selector` matches, e.g. `labels: {gpu: fast}` and `node_selector: {gpu: fast}`. The `modelship/` prefix is reserved. Every node also has `ray.io/node-group` set to its group's `name` (`headgroup` on the head), from KubeRay, so `node_selector: {ray.io/node-group: cuda}` picks a group without any `labels` |
 | `deploy.reconcile` | `false` | Remove dropped models on upgrade |
 | `deploy.replaceStrategy` | `blue_green` | How changed models are replaced |

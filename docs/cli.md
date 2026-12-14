@@ -47,10 +47,10 @@ Docker images run the same commands: `docker run ghcr.io/modelship-ai/modelship:
 ## `mship bootstrap`
 
 ```bash
-mship bootstrap --cuda|--cpu|--vulkan|--metal|--thin
+mship bootstrap --cuda|--cpu|--vulkan|--metal|--thin [--extra-loaders LOADER[,LOADER...]|all]
 ```
 
-Provisions a pinned Python 3.12.15 environment for the role, the matching `llama-server` binary where the role serves models, and records the role. It takes no other arguments. After `uv tool upgrade mship`, run it again: the other commands refuse to run against an environment built by a different `mship` version. Details and platform prerequisites: [Native install](install-native.md).
+Provisions a pinned Python 3.12.15 environment for the role, the matching `llama-server` binary where the role serves models, and records the role. `--extra-loaders` (or `MSHIP_EXTRA_LOADERS`) also installs an environment for each loader it names, `all` for every one the role runs: `vllm` and `diffusers` on `--cuda`, `vllm` on `--cpu` and `--vulkan`. A loader installed once stays, and every later bootstrap keeps it up to date. It takes no other arguments. After `uv tool upgrade mship`, run it again: the other commands refuse to run against an environment built by a different `mship` version. Details and platform prerequisites: [Native install](install-native.md#adding-vllm-or-diffusers).
 
 ## `mship start`
 

@@ -60,6 +60,8 @@ The following environment variables are set in the dev image with sensible defau
 | `MSHIP_HOME` | `/opt/mship` | Node-local home: the bootstrapper's environments and builds, and the engine's default cache dirs and secrets file. `mship` passes it to the engine (default `~/.modelship` natively); `start`/`join` from source refuse without it. |
 | `MSHIP_CACHE_DIR` | `/data/cache` | Model cache directory (`--cache-dir` flag); `$MSHIP_HOME/cache` when unset. May be shared storage. |
 | `MSHIP_NODE_CACHE_DIR` | `/data/node-cache` | Node-local vLLM/Triton/FlashInfer compile caches (`--node-cache-dir` flag). Must not be shared storage. |
+| `MSHIP_EXTRA_LOADERS` | *(unset)* | Optional loaders `mship bootstrap` installs (`--extra-loaders` flag): `vllm`, `vllm,diffusers` or `all`. In the images, `start`/`join` run that bootstrap first when it is set. |
+| `MSHIP_EXTRA_LOADERS_DIR` | `/data/node-cache/envs` | Where those loaders' environments go; `$MSHIP_HOME/envs` when unset. Must stay node-local, and `start`/`join` must see the value `bootstrap` used. |
 | `MSHIP_STATE_STORE` | `memory://` | State-store URI for the gateways' deploy versions + `/v1/responses` conversations: `memory://` or `redis://host:port/db`, with any password in `MSHIP_REDIS_PASSWORD` on every node. See [model-configuration.md](model-configuration.md#state-store-mship_state_store). The chart always sets `redis://` for k8s. |
 | `MSHIP_GATEWAY_MIN_REPLICAS` | `1` | Fewest replicas each API gateway autoscales down to (`--gateway-min-replicas`). 2 or more gives routing/ingress HA; each replica copies its routing table from the gateway coordinator. |
 | `MSHIP_GATEWAY_MAX_REPLICAS` | `4` | Most replicas each API gateway autoscales up to (`--gateway-max-replicas`). |
@@ -162,7 +164,9 @@ node images:
 | CPU (CPU node) | `-cpu` | amd64, arm64 |
 | Vulkan (AMD/Intel GPU node) | `-vulkan` | amd64, arm64 |
 
-All four share the `prod` target; `MSHIP_VARIANT` is what differs.
+All four share the `prod` target; `MSHIP_VARIANT` is what differs. None carries vLLM or Diffusers:
+a container installs them at start when `MSHIP_EXTRA_LOADERS` names them
+([Docker install](install-docker.md#adding-vllm-or-diffusers)).
 
 Floating tags (`:latest`, `:latest-cuda`, `:latest-cpu`, `:latest-vulkan`) are single-node only — Ray
 refuses to form a cluster across mismatched versions, so any multi-node deployment must pin every node

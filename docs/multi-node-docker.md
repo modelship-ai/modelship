@@ -79,13 +79,18 @@ needs `MSHIP_RAY_AUTH_TOKEN` in its environment too, on whichever node it runs.
 docker run -d --network=host --shm-size=8g --gpus all \
   --env-file mship.env \
   -v ./models-cache:/data/cache \
+  -v mship-node-cache:/data/node-cache \
   -e HF_TOKEN=your_token_here \
+  -e MSHIP_EXTRA_LOADERS=vllm \
   ghcr.io/modelship-ai/modelship:X.Y.Z-cuda join \
   --gcs-address=<vm-a-private-ip>:6380
 ```
 
 `HF_TOKEN` goes on every node: the head checks model sources with it, and each
 replica reads it from its own node's environment — the driver never forwards it.
+`MSHIP_EXTRA_LOADERS=vllm` installs vLLM before the node joins, into the
+node-local `mship-node-cache` volume, so a new container of the same version finds
+it there ([Adding vLLM or Diffusers](install-docker.md#adding-vllm-or-diffusers)).
 
 A joiner only adds capacity: replicas waiting for room schedule onto it on
 their own. To change the model set, run `mship deploy` in any node's container

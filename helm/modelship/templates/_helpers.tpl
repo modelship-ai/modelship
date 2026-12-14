@@ -181,6 +181,17 @@ Call with (dict "labels" <labels> "env" <group env>).
 {{- end -}}
 
 {{/*
+MSHIP_EXTRA_LOADERS from a node's extraLoaders: the image's entrypoint installs them
+before the node's `mship start` or `mship join`.
+*/}}
+{{- define "modelship.extraLoadersEnv" -}}
+{{- with . }}
+- name: MSHIP_EXTRA_LOADERS
+  value: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Explicit env for every Ray pod (head + workers): the state-store URI the head's
 `mship start` reads and forwards to every actor and replica.
 

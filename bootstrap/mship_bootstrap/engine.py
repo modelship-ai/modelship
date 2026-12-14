@@ -7,13 +7,16 @@ environment repairs itself. An environment on another Python is recreated first.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from importlib import resources
 
 from . import gates, launchers, paths
+from .requirements import BASE_PTH, base_pth, loader_requirements
 from .variants import VARIANTS, Env, Variant, engine_requirement, read_recorded
 
 PYTHON_VERSION = "3.12.15"
@@ -30,34 +33,98 @@ def read_pins(variant: Variant, env: Env) -> str:
         raise EngineError(f"error: no pins file shipped for the {variant.name} {env.name} environment") from e
 
 
-def provision(variant: Variant, uv: str, version: str) -> str:
-    """Returns the base interpreter to exec. Safe to call on every invocation."""
-    os.makedirs(paths.env_dir(variant.name), exist_ok=True)
-    for env in variant.envs():
+def provision(variant: Variant, uv: str, version: str, loaders: Iterable[str] = ()) -> str:
+    """Builds the base environment and the environment of each of *loaders* and of every loader already installed;
+    never removes one. Returns the base interpreter. An environment already built from the same pins is left
+    untouched, so a run that changes nothing writes nothing."""
+    for env in variant.envs({*loaders, *installed_loaders(variant)}):
         _provision_env(variant, env, uv, version)
     return paths.venv_python(variant.name)
+
+
+def installed_loaders(variant: Variant) -> tuple[str, ...]:
+    """The variant's optional loaders whose environment folder exists, built or left half-built by a failed run."""
+    return tuple(
+        loader for loader in variant.optional_loaders if os.path.isdir(paths.loader_root(variant.name, loader))
+    )
 
 
 def _provision_env(variant: Variant, env: Env, uv: str, version: str) -> None:
     venv = paths.venv_dir(variant.name, env.name)
     python = paths.venv_python(variant.name, env.name)
-    os.makedirs(os.path.dirname(venv), exist_ok=True)
+    pins = _requirements(variant, env)
+    # The stamp is_current reads: the pins plus the engine requirement, carrying the extras and the version.
+    stamp = f"{pins}{engine_requirement(env, version)}\n"
+    pth = None if env.name == launchers.BASE_ENV else base_pth(paths.site_packages(variant.name))
 
-    requirements = _write_requirements(variant, env, version)
-
-    if not os.path.isfile(python) or _venv_python_version(venv) != PYTHON_VERSION:
-        # --clear: an environment on another Python can't take the engine, whose wheel requires this one.
+    if not _built(variant, env, stamp, pth):
+        os.makedirs(os.path.dirname(venv), exist_ok=True)
+        if not os.path.isfile(python) or _venv_python_version(venv) != PYTHON_VERSION:
+            # --clear: an environment on another Python can't take the engine, whose wheel requires this one.
+            _run(
+                [uv, "venv", "--clear", "--python", PYTHON_VERSION, venv],
+                f"create the {_label(variant, env)} environment",
+            )
+        # The engine lives in the base environment only; a loader environment imports it from there.
+        requirements = _stage(paths.pins_staging(variant.name, env.name), stamp if pth is None else pins)
         _run(
-            [uv, "venv", "--clear", "--python", PYTHON_VERSION, venv], f"create the {_label(variant, env)} environment"
+            [uv, "pip", "sync", "--python", venv, *variant.index_args, requirements],
+            f"install the {_label(variant, env)} environment",
         )
+        if pth is not None:
+            target = _pth_path(variant, env)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.replace(_stage(f"{target}.partial", pth), target)
+        # Only now — a failed sync must not leave the stamp is_current reads.
+        os.replace(
+            _stage(f"{paths.pins_copy(variant.name, env.name)}.new", stamp), paths.pins_copy(variant.name, env.name)
+        )
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(requirements)
 
-    _run(
-        [uv, "pip", "sync", "--python", venv, *variant.index_args, requirements],
-        f"install the {_label(variant, env)} environment",
+    launchers.write(paths.launcher_dir(variant.name, env.name), env.name, python, _library_dirs(variant, env))
+
+
+def _requirements(variant: Variant, env: Env) -> str:
+    """What *env* installs besides the engine: the shipped pins, less the base environment's for a loader's."""
+    pins = read_pins(variant, env)
+    if env.name != launchers.BASE_ENV:
+        pins = loader_requirements(read_pins(variant, variant.base_env()), pins)
+    return pins if pins.endswith("\n") or not pins else f"{pins}\n"
+
+
+def _built(variant: Variant, env: Env, stamp: str, pth: str | None) -> bool:
+    """Whether *env* was built from exactly *stamp*, on this Python, and reads the base environment through *pth*."""
+    venv = paths.venv_dir(variant.name, env.name)
+    if not os.path.isfile(paths.venv_python(variant.name, env.name)) or _venv_python_version(venv) != PYTHON_VERSION:
+        return False
+    return _read(paths.pins_copy(variant.name, env.name)) == stamp and (
+        pth is None or _read(_pth_path(variant, env)) == pth
     )
-    launchers.write(paths.launcher_dir(variant.name, env.name), env.name, python)
-    # Only now — a failed sync must not leave the stamp is_current reads.
-    os.replace(requirements, paths.pins_copy(variant.name, env.name))
+
+
+def _pth_path(variant: Variant, env: Env) -> str:
+    return os.path.join(paths.site_packages(variant.name, env.name), BASE_PTH)
+
+
+def _library_dirs(variant: Variant, env: Env) -> tuple[str, ...]:
+    """On cuda, torch in a loader environment finds libcudart, libcublas and libnvrtc by an RPATH into its own
+    site-packages, but they sit in the base environment's; without this it would load whatever CUDA the host has."""
+    return (paths.cuda_libs(variant.name),) if variant.name == "cuda" and env.name != launchers.BASE_ENV else ()
+
+
+def _stage(path: str, content: str) -> str:
+    with open(path, "w") as f:
+        f.write(content)
+    return path
+
+
+def _read(path: str) -> str | None:
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def _label(variant: Variant, env: Env) -> str:
@@ -79,13 +146,13 @@ def _venv_python_version(venv: str) -> str | None:
 
 
 def is_current(variant: Variant, version: str) -> bool:
-    """Whether every environment of *variant* was built by this mship. A pins.txt's last line is the engine
-    requirement, carrying both the extras and the version."""
+    """Whether the base environment and every installed loader's were built by this mship. A pins.txt's last line
+    is the engine requirement, carrying both the extras and the version."""
     return _stale_env(variant, version) is None
 
 
 def _stale_env(variant: Variant, version: str) -> Env | None:
-    for env in variant.envs():
+    for env in variant.envs(installed_loaders(variant)):
         if not os.path.isfile(paths.venv_python(variant.name, env.name)):
             return env
         if _recorded_engine_requirement(variant, env) != engine_requirement(env, version):
@@ -117,19 +184,6 @@ def describe_staleness(variant: Variant, version: str) -> str:
     return f"error: the {_label(variant, env)} environment was built for mship {built_for}, but this is {version}.{fix}"
 
 
-def _write_requirements(variant: Variant, env: Env, version: str) -> str:
-    """The shipped pins plus the engine line, which `uv export --no-emit-project`
-    omits. Staged: promoted to pins.txt once the sync succeeds."""
-    body = read_pins(variant, env)
-    target = paths.pins_staging(variant.name, env.name)
-    with open(target, "w") as f:
-        f.write(body)
-        if not body.endswith("\n"):
-            f.write("\n")
-        f.write(f"{engine_requirement(env, version)}\n")
-    return target
-
-
 def _run(cmd: list[str], what: str) -> None:
     try:
         subprocess.run(cmd, check=True)
@@ -152,22 +206,30 @@ def provisioned_variants() -> list[str]:
 def describe_envs() -> list[tuple[str, str]]:
     """(variant, human-readable size) for every provisioned variant, all its environments together. Sizing
     walks the whole tree, so this stays confined to `mship info`."""
-    return [(name, _human_size(_tree_size(paths.env_dir(name)))) for name in provisioned_variants()]
+    return [(name, _human_size(_tree_size(*_env_trees(VARIANTS[name])))) for name in provisioned_variants()]
 
 
-def _tree_size(path: str) -> int:
-    """Bytes on disk under *path*; a file hardlinked into several environments counts once."""
+def _env_trees(variant: Variant) -> list[str]:
+    """The folders holding *variant*'s environments: its own, and each installed loader's outside it."""
+    own = paths.env_dir(variant.name)
+    loaders = (paths.loader_root(variant.name, loader) for loader in installed_loaders(variant))
+    return [own, *(root for root in loaders if os.path.commonpath([own, root]) != own)]
+
+
+def _tree_size(*trees: str) -> int:
+    """Bytes on disk under *trees*; a file hardlinked into several environments counts once."""
     total = 0
     seen: set[tuple[int, int]] = set()
-    for root, _dirs, files in os.walk(path):
-        for name in files:
-            try:
-                st = os.lstat(os.path.join(root, name))
-            except OSError:
-                continue
-            if (st.st_dev, st.st_ino) not in seen:
-                seen.add((st.st_dev, st.st_ino))
-                total += st.st_size
+    for tree in trees:
+        for root, _dirs, files in os.walk(tree):
+            for name in files:
+                try:
+                    st = os.lstat(os.path.join(root, name))
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) not in seen:
+                    seen.add((st.st_dev, st.st_ino))
+                    total += st.st_size
     return total
 
 
@@ -194,7 +256,8 @@ def print_info(version: str) -> None:
     for name, size in envs:
         variant = VARIANTS[name]
         stale = "" if is_current(variant, version) else "  (stale — re-run bootstrap)"
-        names = ", ".join(env.name for env in variant.envs())
-        print(f"  {name:<6} {size:>8}  {paths.env_dir(name)} ({names}){stale}")
+        loaders = installed_loaders(variant)
+        extra = f"; extra loaders: {', '.join(loaders)} in {paths.extra_loaders_dir()}" if loaders else ""
+        print(f"  {name:<6} {size:>8}  {paths.env_dir(name)}{extra}{stale}")
     if any(name == "cuda" for name, _ in envs):
         print(f"cuda toolkit:         {'ok' if gates.find_nvcc() else 'missing nvcc'}")

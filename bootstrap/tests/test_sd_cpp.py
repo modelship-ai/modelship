@@ -55,6 +55,19 @@ def test_provision_writes_a_wrapper_any_uid_can_run(release_dir):
     assert f'exec "{extract_dir}/sd-server" "$@"' in content
 
 
+def test_provision_leaves_a_built_tree_untouched(release_dir, monkeypatch):
+    """A container may run as another user than the image's, who can't chmod or write the image's builds."""
+    _install_build(release_dir)
+    sd_cpp.provision(_CPU)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    monkeypatch.setattr(os, "replace", refuse)
+    assert sd_cpp.provision(_CPU) == os.path.join(release_dir, "sd-server.sh")
+
+
 def test_provision_makes_an_existing_binary_executable(release_dir):
     binary = _install_build(release_dir, mode=0o644)
     assert sd_cpp.provision(_CPU) is not None
