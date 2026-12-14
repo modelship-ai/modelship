@@ -14,6 +14,7 @@ import sys
 from typing import NamedTuple
 
 from . import paths
+from .builds import remove_other_releases
 from .fetch import fetch_and_extract_archive
 from .launchers import ensure_executable, write_script
 from .variants import Variant
@@ -166,7 +167,7 @@ def _resolve(variant: Variant, server: _ServerBuild, *, fetch: bool) -> str | No
         if os.path.isdir(extract_dir):
             shutil.rmtree(extract_dir, ignore_errors=True)
         print(f"mship: fetching llama.cpp {_LLAMA_CPP_TAG}", flush=True)
-        fetch_and_extract_archive(server.url, server.sha256, archive_path, extract_dir, flatten=True, keep_archive=True)
+        fetch_and_extract_archive(server.url, server.sha256, archive_path, extract_dir, flatten=True)
         if backend is not None:
             _install_ggml_backend(backend, variant, release_dir, extract_dir)
 
@@ -174,6 +175,7 @@ def _resolve(variant: Variant, server: _ServerBuild, *, fetch: bool) -> str | No
     ensure_executable(binary)
     # Bakes in a venv-specific library path.
     _write_wrapper(wrapper_path, extract_dir, server.lib_env, variant, cuda=cuda)
+    remove_other_releases(release_dir)
     return wrapper_path
 
 
@@ -188,7 +190,6 @@ def _install_ggml_backend(backend: _GgmlBackend, variant: Variant, release_dir: 
         os.path.join(release_dir, f"{variant.name}.tar.gz"),
         backend_dir,
         flatten=True,
-        keep_archive=True,
     )
     os.replace(os.path.join(backend_dir, backend.so_name), os.path.join(extract_dir, backend.so_name))
     shutil.rmtree(backend_dir, ignore_errors=True)

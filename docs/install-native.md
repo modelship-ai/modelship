@@ -156,7 +156,7 @@ same as in the image.
   cache/                    models and other downloads (MSHIP_CACHE_DIR)
   node-cache/               compiled kernels (MSHIP_NODE_CACHE_DIR)
   envs/<variant>/           the variant's environments: .venv, then the loaders --extra-loaders added (vllm/, diffusers/)
-  builds/<variant>/         llama-server binaries
+  builds/<variant>/         llama.cpp, stable-diffusion.cpp and espeak-ng builds, one per pinned release; bootstrap removes earlier ones
   bin/uv                    only if the uv on PATH is missing or older than the one mship pins
   secrets.yaml              tokens for configured MCP servers, if you write one (MSHIP_SECRETS_FILE)
 ```
