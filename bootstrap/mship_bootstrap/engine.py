@@ -185,8 +185,11 @@ def describe_staleness(variant: Variant, version: str) -> str:
 
 
 def _run(cmd: list[str], what: str) -> None:
+    """Runs uv from MSHIP_HOME: from inside a project, uv would read its settings, a `required-version` among them,
+    which refuses any other uv."""
+    os.makedirs(paths.home(), exist_ok=True)
     try:
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, cwd=paths.home())
     except FileNotFoundError as e:
         raise EngineError(f"error: {cmd[0]} not found") from e
     except subprocess.CalledProcessError as e:

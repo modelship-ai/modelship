@@ -43,10 +43,8 @@ def ensure_uv() -> str:
         version = _uv_version(found)
         if version is not None and version >= pinned:
             return found
-        print(
-            f"mship: the uv on PATH ({found}, {_describe(version)}) is older than {_UV_VERSION}; using its own",
-            flush=True,
-        )
+        why = "reports no version" if version is None else f"is {_describe(version)}, older than {_UV_VERSION}"
+        print(f"mship: the uv on PATH ({found}) {why}; using its own", flush=True)
 
     managed = os.path.join(paths.bin_dir(), "uv")
     if os.path.isfile(managed) and _uv_version(managed) == pinned:
@@ -67,7 +65,7 @@ def ensure_uv() -> str:
         fetch_and_extract_archive(
             f"{_UV_RELEASE_URL}/uv-{slug}.tar.gz",
             sha256,
-            os.path.join(paths.bin_dir(), f"uv-{slug}.tar.gz"),
+            os.path.join(paths.bin_dir(), f"uv-{_UV_VERSION}-{slug}.tar.gz"),
             extract_dir,
             flatten=True,
         )
@@ -86,7 +84,9 @@ def ensure_uv() -> str:
 def _uv_version(uv: str) -> tuple[int, ...] | None:
     """The version `uv --version` reports, e.g. (0, 12, 23); None when it doesn't run or says something else."""
     try:
-        out = subprocess.run([uv, "--version"], capture_output=True, text=True, timeout=30, check=True).stdout
+        out = subprocess.run(
+            [uv, "--version"], capture_output=True, text=True, errors="replace", timeout=30, check=True
+        ).stdout
     except (OSError, subprocess.SubprocessError) as e:
         print(f"warning: {uv} --version failed: {e}", file=sys.stderr)
         return None
@@ -98,5 +98,5 @@ def _parse_version(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split("."))
 
 
-def _describe(version: tuple[int, ...] | None) -> str:
-    return ".".join(map(str, version)) if version is not None else "version unknown"
+def _describe(version: tuple[int, ...]) -> str:
+    return ".".join(map(str, version))
