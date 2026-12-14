@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.14.0] - 2026-12-14
+
+### Breaking
+- install vllm and diffusers only when asked for
+- give vllm and diffusers each an environment of their own
+- keep the images' model and compile caches in one /data volume
+
+### Added
+- run the pinned uv unless the host's is as new, and name the cuda runtime libraries on the variant
+- delete downloaded archives and earlier builds, and retry failed downloads
+
+### Fixed
+- run uv outside the checkout's project, and name the uv archive by version
+- retry a truncated download, and keep the archive when its build isn't installed
+- refuse an unknown loader named beside all
+- leave a built llama.cpp or sd.cpp binary's mode alone when it is already executable
+- remove the launcher of a loader that make launchers no longer finds
+- a model's refusal fails a streamed MCP response instead of cutting it off
+
+### Changed
+- provision llama.cpp, sd.cpp, espeak-ng and TFLite as components
+- every model replica request method raises only replica errors
+- raise two error types from a model replica
+- start vllm and diffusers replicas through per-loader launchers
+- a model's refusal through the WebSocket and background paths
+- show the realtime diagram in a Talk to it section
+- add a diagram of realtime sessions
+- add a page on connecting realtime clients
+- bring the README and docs index up to date with realtime and MCP
+
 ## [0.13.0] - 2026-12-11
 
 ### Breaking
