@@ -143,13 +143,11 @@ RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
     --mount=from=wheels,target=/wheels \
     UV_FIND_LINKS=/wheels uv tool install --python ${PYTHON_VERSION} "mship==${MSHIP_VERSION}"
 
-# Installs the engine envs + llama.cpp and records the variant, so `mship deploy`
-# takes no variant flag at runtime. uv copies out of the cache mount, so the files the
-# envs share (torch, the base packages) are hardlinked together afterwards.
+# Installs the base engine env + llama.cpp and records the variant, so `mship deploy`
+# takes no variant flag at runtime. No optional loader: a container adds those at start.
 RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
     --mount=from=wheels,target=/wheels \
-    UV_FIND_LINKS=/wheels mship bootstrap --${MSHIP_VARIANT} && \
-    hardlink --quiet --content "${MSHIP_HOME}/envs"
+    UV_FIND_LINKS=/wheels mship bootstrap --${MSHIP_VARIANT}
 
 # =============================================================================
 # dev — deps from the lockfile into /.venv, project never installed. Branches
@@ -224,6 +222,12 @@ USER root
 # scripts/bin/mship drops to the image's user, then runs the bootstrapper's mship:
 # `docker run` and `docker exec <container> mship …` both get that user.
 ENV PATH="/modelship/scripts/bin:$PATH"
+
+# The loaders MSHIP_EXTRA_LOADERS names are installed when a node starts, onto the node-cache volume so a
+# recreated container keeps them, with uv's cache on the same filesystem so uv hardlinks what they share.
+ENV MSHIP_EXTRA_LOADERS_DIR=/data/node-cache/envs
+ENV UV_CACHE_DIR=/data/node-cache/uv-cache
+ENV UV_LINK_MODE=hardlink
 
 # Prepends the command, so `docker run <image> start --config …` reaches the
 # same CLI as a native install. tini is PID 1: it reaps orphaned processes, and forwards signals.

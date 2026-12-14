@@ -110,7 +110,8 @@ cache:
   size: 100Gi
   mountPath: /data/cache
 
-# -- Node-local compile/JIT caches, one emptyDir per pod. Empty sizeLimit =
+# -- Node-local compile/JIT caches, one emptyDir per pod, which also holds the
+# environments of a group's extraLoaders (~8Gi for vllm on cuda). Empty sizeLimit =
 # uncapped; a pod over its cap is evicted.
 nodeCache:
   sizeLimit: ""
@@ -143,6 +144,8 @@ head:
     variant: ""
   # Extra env for the head's `mship start` (e.g. MSHIP_LOG_LEVEL, which covers the head's actors only).
   env: []
+  # Optional loaders the head installs before it starts (MSHIP_EXTRA_LOADERS), as on a worker group.
+  extraLoaders: ""
   # Ray labels for the head node (MSHIP_NODE_LABELS), which a model's node_selector matches. Every node
   # also labels itself modelship/variant, modelship/os and modelship/hostname; the modelship/ prefix is reserved.
   labels: {}
@@ -179,6 +182,11 @@ workerGroups: []
   #   # Extra env for this group's `mship join` (e.g. MSHIP_LOG_LEVEL for this group's actors). Its node
   #   # sizing comes from the `resources` limits, else requests (MSHIP_NODE_NUM_CPUS), unless set here.
   #   env: []
+  #   # Optional loaders each pod installs before it joins (MSHIP_EXTRA_LOADERS): "vllm", "vllm,diffusers"
+  #   # or "all". The images carry none. Every pod start installs them again into its node-cache emptyDir
+  #   # (vllm on cuda: ~8Gi, minutes), so a group that restarts often runs an image built with them instead
+  #   # (FROM the release image, RUN mship bootstrap --extra-loaders vllm; see docs/install-docker.md).
+  #   extraLoaders: vllm
   #   # Ray labels for this group's nodes (MSHIP_NODE_LABELS), which a model's node_selector matches, e.g.
   #   # node_selector: {gpu: fast}. Every node also labels itself modelship/variant, modelship/os and
   #   # modelship/hostname; the modelship/ prefix is reserved.

@@ -21,18 +21,31 @@ def launcher_name(env: str) -> str:
     return f"mship-python-{env}"
 
 
-def write(bin_dir: str, env: str, python: str) -> str:
-    """Writes *env*'s launcher into *bin_dir*, starting *python* with its own directory first on PATH."""
-    os.makedirs(bin_dir, exist_ok=True)
+def write(bin_dir: str, env: str, python: str, library_dirs: tuple[str, ...] = ()) -> str:
+    """Writes *env*'s launcher into *bin_dir*, starting *python* with its own directory first on PATH and
+    *library_dirs* first on LD_LIBRARY_PATH, ahead of the caller's. Leaves an identical launcher alone, so a run that
+    changes nothing writes nothing."""
     path = os.path.join(bin_dir, launcher_name(env))
+    content = (
+        f'#!/bin/sh\nexport MSHIP_ENV={shlex.quote(env)}\nexport PATH={shlex.quote(os.path.dirname(python))}:"$PATH"\n'
+    )
+    if library_dirs:
+        dirs = shlex.quote(":".join(library_dirs))
+        content += f'export LD_LIBRARY_PATH={dirs}"${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"\n'
+    content += f'exec {shlex.quote(python)} "$@"\n'
+    return write_script(path, content)
+
+
+def write_script(path: str, content: str) -> str:
+    """Writes an executable script atomically, leaving an identical one alone: a bootstrap that finds everything
+    built writes nothing, so a container running as another user than the image's can run it."""
+    with contextlib.suppress(OSError), open(path) as f:
+        if f.read() == content and os.access(path, os.X_OK):
+            return path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     staged = f"{path}.partial"
     with open(staged, "w") as f:
-        f.write(
-            "#!/bin/sh\n"
-            f"export MSHIP_ENV={shlex.quote(env)}\n"
-            f'export PATH={shlex.quote(os.path.dirname(python))}:"$PATH"\n'
-            f'exec {shlex.quote(python)} "$@"\n'
-        )
+        f.write(content)
     os.chmod(staged, 0o755)
     os.replace(staged, path)
     return path

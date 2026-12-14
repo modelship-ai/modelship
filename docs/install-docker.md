@@ -2,7 +2,9 @@
 
 The images are built by running the [native install](install-native.md) against the
 release wheel — `mship bootstrap` provisions the environment at image-build time, so
-a container starts straight into `mship start` and installs nothing at runtime.
+a container starts straight into `mship start`. vLLM and Diffusers aren't in any
+image: a container adds them when it starts, if you ask for them
+([Adding vLLM or Diffusers](#adding-vllm-or-diffusers)).
 
 ## Image variants
 
@@ -12,8 +14,8 @@ Four images are published from a single `Dockerfile`, all under
 | Variant | Tag suffix | Platforms | Purpose |
 |---|---|---|---|
 | Thin | *(none)* — bare tag | amd64, arm64 | Control/coordinator image, no torch/vllm. Runs the driver/head role only — cannot serve models by itself |
-| CUDA | `-cuda` | amd64, arm64 | GPU node image (vLLM, Diffusers, llama.cpp and stable-diffusion.cpp on the GPU) |
-| CPU | `-cpu` | amd64, arm64 | CPU node image (vLLM CPU backend, llama.cpp, stable-diffusion.cpp, whisper.cpp, sherpa-onnx) |
+| CUDA | `-cuda` | amd64, arm64 | GPU node image (llama.cpp and stable-diffusion.cpp on the GPU; adds vLLM and Diffusers on request) |
+| CPU | `-cpu` | amd64, arm64 | CPU node image (llama.cpp, stable-diffusion.cpp, whisper.cpp, sherpa-onnx; adds vLLM's CPU backend on request) |
 | Vulkan | `-vulkan` | amd64, arm64 | AMD or Intel GPU node image: everything `-cpu` runs, plus llama.cpp and stable-diffusion.cpp on the GPU through Mesa's Vulkan drivers. NVIDIA GPUs use `-cuda` |
 
 Which loaders each variant runs, and on which device: [Architecture](index.md#architecture).
@@ -86,6 +88,58 @@ model needs no config file at all — see [Quick start](index.md#quick-start).
     <container>`, or start it with `--stop-timeout 60`. A container killed
     mid-shutdown exits `137`.
 
+## Adding vLLM or Diffusers
+
+The `vllm` and `diffusers` loaders each run in a Python environment of their own,
+which no image carries. Set `MSHIP_EXTRA_LOADERS` and the container installs them
+before the node starts:
+
+```bash
+docker run --rm --shm-size=8g --gpus all \
+  -e MSHIP_EXTRA_LOADERS=vllm \
+  -v ./models.yaml:/models.yaml \
+  -v modelship:/data \
+  -p 8000:8000 \
+  ghcr.io/modelship-ai/modelship:latest-cuda start --config /models.yaml
+```
+
+- The value is a comma-separated list (`vllm,diffusers`), or `all` for every loader
+  the image's variant runs: `-cuda` offers `vllm` and `diffusers`, `-cpu` and
+  `-vulkan` offer `vllm` (its CPU backend), the thin image none. A loader the
+  variant doesn't offer stops the container with an error naming the ones it does.
+- The first start downloads them into `/data/node-cache/envs` (vLLM on `-cuda` is
+  about 8 GB), so it takes minutes. Later starts of the same version find them
+  there and install nothing; after an upgrade, the first start updates them.
+  Without a volume at `/data`, every new container downloads them again.
+- A loader stays installed once it is: removing it from `MSHIP_EXTRA_LOADERS`
+  doesn't remove it. Delete its folder under `/data/node-cache/envs/<variant>/`
+  to remove it.
+- A failed install stops the container with the error; a node never starts without
+  the loaders it was asked for.
+- Without them, `mship start` refuses a `vllm` or `diffusers` model in its
+  `--config`, naming what to set, and a deploy sends such a model only to nodes
+  that have its loader.
+
+Two containers of the same variant on different modelship versions must not share
+`/data/node-cache`: each would update the other's loaders to its own version.
+
+### Building your own image
+
+A node that restarts often, or has no internet access when it starts, runs an
+image with its loaders built in instead:
+
+```dockerfile
+FROM ghcr.io/modelship-ai/modelship:X.Y.Z-cuda
+# Inside the image, not on the /data volume a container mounts over it.
+ENV MSHIP_EXTRA_LOADERS_DIR=/opt/mship/envs
+USER modelship
+RUN UV_NO_CACHE=1 mship bootstrap --extra-loaders vllm
+USER root
+```
+
+`USER root` restores the image's own: its entrypoint starts as root and drops to
+the image's user.
+
 ## Changing models without a restart
 
 `mship deploy` in the running container changes its model set:
@@ -112,13 +166,14 @@ directory, Ray version, and the `llama-server` binary in use.
 
 ```
 /opt/mship/envs/<variant>/.venv                              the engine environment (CPython 3.12.15)
-/opt/mship/envs/<variant>/<loader>/.venv                     vllm's and diffusers' own environments, where the variant has them
 /opt/mship/builds/<variant>/llama.cpp/<release>/             llama-server
 /opt/mship/builds/<variant>/stable-diffusion.cpp/<release>/  sd-server
 /opt/mship/env                                               the variant the image was built for
 /modelship/config/examples/                                  reference models.yaml files
 /data/cache/                                                 model weights (MSHIP_CACHE_DIR)
 /data/node-cache/                                            compiled kernels (MSHIP_NODE_CACHE_DIR)
+/data/node-cache/envs/<variant>/<loader>/.venv               the loaders MSHIP_EXTRA_LOADERS adds (MSHIP_EXTRA_LOADERS_DIR)
+/data/node-cache/uv-cache/                                   their downloads, hardlinked into them (UV_CACHE_DIR)
 ```
 
 Mount your config anywhere and pass it with `--config`, and mount a volume at

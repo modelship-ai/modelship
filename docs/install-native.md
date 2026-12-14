@@ -8,13 +8,16 @@ uv tool install mship       # or: pipx install mship / pip install mship
 
 | Bootstrap command | Node role |
 |---|---|
-| `mship bootstrap --cuda` | NVIDIA GPU node (vLLM, Diffusers, llama.cpp and stable-diffusion.cpp on the GPU) |
-| `mship bootstrap --cpu` | CPU node (vLLM CPU, llama.cpp, whisper.cpp, sherpa-onnx, stable-diffusion.cpp) |
+| `mship bootstrap --cuda` | NVIDIA GPU node (llama.cpp and stable-diffusion.cpp on the GPU; vLLM and Diffusers with `--extra-loaders`) |
+| `mship bootstrap --cpu` | CPU node (llama.cpp, whisper.cpp, sherpa-onnx, stable-diffusion.cpp; vLLM's CPU backend with `--extra-loaders`) |
 | `mship bootstrap --vulkan` | AMD or Intel GPU node, Linux only (everything `--cpu` runs, plus llama.cpp and stable-diffusion.cpp on the GPU) |
 | `mship bootstrap --metal` | Apple Silicon on macOS 14 or later (llama.cpp, stable-diffusion.cpp and whisper.cpp on the GPU) |
 | `mship bootstrap --thin` | Coordinator/head only — serves nothing itself |
 
 Which loaders each variant runs, and on which device: [Architecture](index.md#architecture).
+
+vLLM and Diffusers are installed only when asked for: see
+[Adding vLLM or Diffusers](#adding-vllm-or-diffusers).
 
 Then, with no variant flag:
 
@@ -35,9 +38,10 @@ The `mship` package is a small installer that runs on any Python 3.10+. Bootstra
 
 1. Refuses unsupported platforms (Windows, musl/Alpine, glibc older than 2.39 for
    every variant but `--thin`, and `--vulkan` off Linux) before downloading anything.
-2. Checks the variant's build prerequisites — `--cuda` needs `nvcc`.
+2. Checks the variant's build prerequisites — `--cuda` with vLLM or Diffusers needs `nvcc`.
 3. Provisions `~/.modelship/envs/<variant>/` on **CPython 3.12.15**, installing from a
-   hash-pinned dependency list shipped inside the package.
+   hash-pinned dependency list shipped inside the package, plus an environment for
+   each loader `--extra-loaders` names or an earlier bootstrap installed.
 4. Fetches the pinned `llama-server` build for the platform, plus its CUDA backend
    for `--cuda` or its Vulkan backend for `--vulkan`.
 5. Records the variant in `~/.modelship/env`.
@@ -59,7 +63,8 @@ error: the cuda environment was built for mship 0.7.12, but this is 0.7.13.
 Run: mship bootstrap --cuda
 ```
 
-So upgrading is `uv tool upgrade mship` followed by `mship bootstrap`.
+So upgrading is `uv tool upgrade mship` followed by `mship bootstrap`, which also
+updates the loaders installed before.
 
 To bootstrap more than one variant on a host, run `bootstrap` for each — the last
 one is the recorded default, and `mship start --thin` selects another explicitly.
@@ -72,6 +77,28 @@ a `--vulkan` node a GPU Vulkan lists that llama.cpp can use, and a `--metal` nod
 Metal lists. `mship info` with the node's variant flag shows what the node sees, and
 `MSHIP_NODE_NUM_GPUS=0` runs a node CPU-only, without looking for a GPU. `bootstrap` fails if the
 llama.cpp download fails.
+
+## Adding vLLM or Diffusers
+
+The `vllm` and `diffusers` loaders each run in a Python environment of their own,
+which a bare bootstrap doesn't install. Name them:
+
+```bash
+mship bootstrap --cuda --extra-loaders vllm,diffusers   # or: --extra-loaders all
+```
+
+- `all` is every loader the variant runs: `--cuda` offers `vllm` and `diffusers`,
+  `--cpu` and `--vulkan` offer `vllm` (its CPU backend), `--metal` and `--thin` none.
+  A loader the variant doesn't offer is an error naming the ones it does.
+  `MSHIP_EXTRA_LOADERS` is the environment-variable equivalent.
+- Each goes into `~/.modelship/envs/<variant>/<loader>/` and holds only the packages
+  the base environment lacks (vLLM on `--cuda`: about 8 GB); it reads the rest, the
+  engine included, from the base environment. `MSHIP_EXTRA_LOADERS_DIR` puts them
+  elsewhere, as long as it stays node-local and `mship start` sees the same value.
+- A loader stays installed once it is: a later `mship bootstrap` keeps it up to date
+  whether or not it names it. Delete its folder to remove it.
+- Without one, `mship start` refuses a model that uses it, naming the command to run,
+  and a deploy sends such a model only to nodes that have it.
 
 ## Platform prerequisites
 
@@ -106,14 +133,14 @@ sudo apt-get update && sudo apt-get install -y \
 symlink flashinfer looks for. The first vLLM deploy is slow while kernels compile;
 they are cached per GPU architecture under `~/.modelship/cache/flashinfer`.
 
-`mship bootstrap --cuda` refuses to run without `nvcc`, rather than
-letting the first vLLM deploy fail with `Could not find nvcc` after several GB have
-downloaded. The `--cuda` variant ships vLLM and Diffusers, so it is required even
-though `llama_server` GGUF offload doesn't need it. Being software, it is checkable
-wherever you provision — unlike the GPU, which bootstrap does not look for at all.
-`mship info` reports the same check afterwards.
+`mship bootstrap --cuda` with vLLM or Diffusers refuses to run without `nvcc`, rather
+than letting the first vLLM deploy fail with `Could not find nvcc` after several GB have
+downloaded. `llama_server` and `stable_diffusion_cpp` don't need it, so a bootstrap
+without those loaders doesn't check. Being software, it is checkable wherever you
+provision — unlike the GPU, which bootstrap does not look for at all. `mship info`
+reports the same check afterwards.
 
-**Loader coverage on `--cuda`.** `vllm`, `diffusers`, and `llama_server` all get full
+**Loader coverage on `--cuda`.** `vllm`, `diffusers` (once added), and `llama_server` all get full
 GPU. `llama_server` gets a CUDA ggml backend beside the same binary every other
 platform runs. A GPU deploy names its devices (`--device CUDA0`…), so a backend that
 didn't load fails the deploy with `invalid device: CUDA0` instead of running on CPU;
@@ -128,7 +155,7 @@ same as in the image.
   env                       the variant bootstrap recorded (MSHIP_VARIANT=…)
   cache/                    models and other downloads (MSHIP_CACHE_DIR)
   node-cache/               compiled kernels (MSHIP_NODE_CACHE_DIR)
-  envs/<variant>/           the variant's environments: .venv, then vllm/ and diffusers/ where it has them
+  envs/<variant>/           the variant's environments: .venv, then the loaders --extra-loaders added (vllm/, diffusers/)
   builds/<variant>/         llama-server binaries
   bin/uv                    only if uv was not already installed
   secrets.yaml              tokens for configured MCP servers, if you write one (MSHIP_SECRETS_FILE)

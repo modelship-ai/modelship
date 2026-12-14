@@ -21,6 +21,7 @@ import yaml
 
 import modelship.infer.infer_config as infer_config
 from modelship.deploy.serve_utils import local_ray_clusters
+from modelship.utils.loader_envs import OPTIONAL_LOADERS
 from modelship.utils.model_flags import GENERATED_MODEL_ARGS
 from openai import OpenAI
 
@@ -681,6 +682,24 @@ class _Deployer:
         self._tmp = tmp_dir
         # None when the deployed set is unknown
         self._current: frozenset[str] | None = frozenset()
+        # The optional loaders some node of the session cluster serves, read once.
+        self._loaders: frozenset[str] | None = None
+
+    def require_loaders(self, models: list[dict]) -> None:
+        """Fails the test at once when a model's loader runs in an environment no node has: its deploy would wait
+        for such a node to join, until the deploy timeout."""
+        if self._loaders is None:
+            labels = run_on_cluster(
+                "import json\n"
+                "print(json.dumps([key for node in ray.nodes() if node['Alive'] for key in node.get('Labels', {})]))"
+            )
+            prefix = "modelship/loader-"
+            self._loaders = frozenset(k.removeprefix(prefix) for k in json.loads(labels) if k.startswith(prefix))
+        if missing := sorted({m["loader"] for m in models if m.get("loader") in OPTIONAL_LOADERS} - self._loaders):
+            pytest.fail(
+                f"no node of the test cluster has the {', '.join(missing)} environment: "
+                f"run make bootstrap VARIANT=<variant> EXTRA_LOADERS=all"
+            )
 
     def forget(self) -> None:
         """Marks the deployed set unknown, so the next deploy() runs."""
@@ -736,6 +755,7 @@ class _Deployer:
 
         slug = "+".join(sorted(wanted)) or "empty"
         configs = [MODEL_CONFIGS[n] for n in sorted(wanted)]
+        self.require_loaders(configs)
         if configs and all(cli_routed(config) for config in configs):
             input_args = [flag for config in configs for flag in _model_flags(config)]
         else:
@@ -747,12 +767,14 @@ class _Deployer:
     def deploy_raw(self, models: list[dict], *, replace_strategy: str = "stop_start") -> None:
         """Like deploy(), but takes raw model dicts directly and lets the caller pick
         --replace-strategy."""
+        self.require_loaders(models)
         slug = "raw-" + ("+".join(sorted(m["name"] for m in models)) or "empty")
         config_path = self._write_config(f"models-{slug}-{replace_strategy}.yaml", models)
         self._run(["--config", str(config_path)], slug, replace_strategy)
 
     def deploy_document(self, models: list[dict], mcp: dict, *, slug: str, expect_code: int = 0) -> str:
         """Reconciles to *models* and the `mcp:` block *mcp*; returns the deploy's log."""
+        self.require_loaders(models)
         config_path = self._tmp / f"document-{slug}.yaml"
         with open(config_path, "w") as f:
             yaml.dump({"models": models, "mcp": mcp}, f)

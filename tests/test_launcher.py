@@ -55,7 +55,10 @@ class TestCheckCapabilities:
         with (
             patch.dict(os.environ, {"MSHIP_VARIANT": "cuda"}, clear=True),
             patch.object(launcher, "installed_loaders", return_value=()),
-            pytest.raises(SystemExit, match="loader: vllm, which isn't installed on this node"),
+            pytest.raises(
+                SystemExit,
+                match="Run: mship bootstrap --cuda --extra-loaders vllm; in a container, set MSHIP_EXTRA_LOADERS=vllm ",
+            ),
         ):
             launcher._check_capabilities([SimpleNamespace(name="m", loader=ModelLoader.vllm, num_gpus=1)])
 

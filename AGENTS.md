@@ -22,7 +22,7 @@ make lint        # ruff check + ruff format --check + pyright  (all three MUST p
 make lint-fix    # ruff check --fix + ruff format
 make unit-test   # uv run pytest tests/ -v -m "not integration"
 make wheel       # engine + bootstrapper wheels and sdists into dist/
-make bootstrap VARIANT=cuda   # make wheel, then `mship bootstrap --cuda` from dist/ into ~/.cache/mship-bootstrap (cuda|cpu|vulkan|metal)
+make bootstrap VARIANT=cuda   # make wheel, then `mship bootstrap --cuda --extra-loaders all` from dist/ into ~/.cache/mship-bootstrap (cuda|cpu|vulkan|metal; EXTRA_LOADERS= narrows the loaders)
 make integration VARIANT=cuda MARK=vllm ARGS=tests/test_vllm_integration.py   # integration suite against that mship; VARIANT, MARK, ARGS optional
 
 # Run a single test
@@ -138,8 +138,8 @@ Commit messages matter: use Conventional Commits prefixes so the changelog gener
   | Variant | Tag | Platforms | Contains |
   |---|---|---|---|
   | thin (control/coordinator) | `:X.Y.Z`, `:latest` | amd64, arm64 | base only — no torch/vllm |
-  | cuda (GPU node) | `:X.Y.Z-cuda`, `:latest-cuda` | amd64, arm64 | torch cu130 + vllm + CUDA runtime |
-  | cpu (CPU node) | `:X.Y.Z-cpu`, `:latest-cpu` | amd64, arm64 | torch CPU + vllm CPU wheel |
+  | cuda (GPU node) | `:X.Y.Z-cuda`, `:latest-cuda` | amd64, arm64 | base env + CUDA runtime and toolkit (no torch) |
+  | cpu (CPU node) | `:X.Y.Z-cpu`, `:latest-cpu` | amd64, arm64 | base env (no torch) |
   | vulkan (AMD/Intel GPU node) | `:X.Y.Z-vulkan`, `:latest-vulkan` | amd64, arm64 | cpu's environment + llama.cpp's Vulkan backend + Vulkan loader and Mesa drivers |
 
   Floating tags (`:latest*`) are single-node only — Ray refuses to form a cluster across mismatched
@@ -147,6 +147,10 @@ Commit messages matter: use Conventional Commits prefixes so the changelog gener
   For the thin variant the bootstrapper sets `MSHIP_NODE_NUM_CPUS=0`/`MSHIP_NODE_NUM_GPUS=0` when it
   launches the engine (they are not image `ENV`), so a thin container never advertises
   capacity it can't serve — it's a driver/coordinator role, not a compute node.
+  No image carries `vllm` or `diffusers`: `MSHIP_EXTRA_LOADERS` (`vllm`, `vllm,diffusers`, `all`) makes the
+  image's `mship` (`scripts/mship.sh`) run `mship bootstrap` before `start`/`join`, installing them onto
+  the node-cache volume (`MSHIP_EXTRA_LOADERS_DIR=/data/node-cache/envs`, uv's cache in
+  `/data/node-cache/uv-cache`).
 
 ## Further reading
 

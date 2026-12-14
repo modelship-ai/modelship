@@ -26,9 +26,20 @@ def env_dir(variant: str) -> str:
     return os.path.join(home(), "envs", variant)
 
 
+def extra_loaders_dir() -> str:
+    """Where the optional loaders' environments go: MSHIP_EXTRA_LOADERS_DIR, else beside the base environments. The
+    images point it at their node-cache volume, so a recreated container keeps the loaders it installed."""
+    configured = os.environ.get("MSHIP_EXTRA_LOADERS_DIR")
+    return os.path.abspath(os.path.expanduser(configured)) if configured else os.path.join(home(), "envs")
+
+
+def loader_root(variant: str, loader: str) -> str:
+    """A loader environment's folder: its .venv, its launcher's bin/ and its pins."""
+    return os.path.join(extra_loaders_dir(), variant, loader)
+
+
 def _env_root(variant: str, env: str) -> str:
-    """The base environment's files sit in the variant's folder, each loader's in a folder of its own inside it."""
-    return env_dir(variant) if env == BASE_ENV else os.path.join(env_dir(variant), env)
+    return env_dir(variant) if env == BASE_ENV else loader_root(variant, env)
 
 
 def venv_dir(variant: str, env: str = BASE_ENV) -> str:
@@ -40,12 +51,15 @@ def venv_python(variant: str, env: str = BASE_ENV) -> str:
 
 
 def launcher_dir(variant: str, env: str) -> str:
-    return os.path.join(env_dir(variant), env, "bin")
+    """The base launcher sits in the variant's folder, under base/, and a loader's in the loader's folder."""
+    root = os.path.join(env_dir(variant), BASE_ENV) if env == BASE_ENV else loader_root(variant, env)
+    return os.path.join(root, "bin")
 
 
 def launcher_dirs(variant: str) -> list[str]:
     """Every environment's launcher directory on disk, for the engine's PATH."""
-    return sorted(glob.glob(os.path.join(glob.escape(env_dir(variant)), "*", "bin")))
+    loaders = glob.glob(os.path.join(glob.escape(os.path.join(extra_loaders_dir(), variant)), "*", "bin"))
+    return sorted({d for d in (launcher_dir(variant, BASE_ENV), *loaders) if os.path.isdir(d)})
 
 
 def env_file() -> str:
@@ -63,10 +77,15 @@ def pins_staging(variant: str, env: str = BASE_ENV) -> str:
     return os.path.join(_env_root(variant, env), "pins.txt.partial")
 
 
+def site_packages(variant: str, env: str = BASE_ENV) -> str:
+    """Static: the engine environments are pinned to one CPython minor."""
+    return os.path.join(venv_dir(variant, env), "lib", "python3.12", "site-packages")
+
+
 def cuda_libs(variant: str) -> str:
-    """libcudart and libcublas from the base environment's nvidia-cuda-runtime and nvidia-cublas wheels, which the
-    llama.cpp and stable-diffusion.cpp CUDA builds load. Static: the engine environment is pinned to one CPython minor."""
-    return os.path.join(venv_dir(variant), "lib", "python3.12", "site-packages", "nvidia", "cu13", "lib")
+    """libcudart, libcublas and libnvrtc from the base environment's nvidia wheels, which the llama.cpp and
+    stable-diffusion.cpp CUDA builds load, and torch in a loader environment, whose RPATH looks for them in its own."""
+    return os.path.join(site_packages(variant), "nvidia", "cu13", "lib")
 
 
 def builds_dir(variant: str) -> str:

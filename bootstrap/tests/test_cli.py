@@ -16,6 +16,8 @@ def provisioned(tmp_path, monkeypatch):
     monkeypatch.delenv("MSHIP_VARIANT", raising=False)
     monkeypatch.delenv("MSHIP_LLAMA_SERVER_BIN", raising=False)
     monkeypatch.delenv("MSHIP_SD_SERVER_BIN", raising=False)
+    monkeypatch.delenv("MSHIP_EXTRA_LOADERS", raising=False)
+    monkeypatch.delenv("MSHIP_EXTRA_LOADERS_DIR", raising=False)
     with (
         patch.object(cli.gates, "check_platform"),
         patch.object(cli.gates, "check_hardware"),
@@ -288,7 +290,7 @@ class TestBootstrap:
     def test_rejects_trailing_arguments(self, provisioned):
         with pytest.raises(SystemExit) as exc:
             cli.main(["bootstrap", "--cpu", "--config", "models.yaml"])
-        assert "--config models.yaml" in str(exc.value)
+        assert "got --config" in str(exc.value)
         cli.engine.provision.assert_not_called()
 
     def test_a_failed_bootstrap_records_nothing(self, provisioned, tmp_path):
@@ -320,21 +322,81 @@ class TestBootstrap:
         cli.gates.check_hardware.assert_not_called()
         cli.engine.provision.assert_called_once()
 
-    def test_checks_the_toolchain(self, provisioned):
+    def test_checks_the_toolchain_for_a_loader(self, provisioned):
+        cli.main(["bootstrap", "--cuda", "--extra-loaders", "vllm"])
+        cli.gates.check_toolchain.assert_called_once_with("cuda")
+
+    def test_checks_the_toolchain_for_a_loader_already_installed(self, provisioned):
+        os.makedirs(paths.loader_root("cuda", "diffusers"))
         cli.main(["bootstrap", "--cuda"])
         cli.gates.check_toolchain.assert_called_once_with("cuda")
+
+    def test_the_base_env_alone_needs_no_toolchain(self, provisioned):
+        cli.main(["bootstrap", "--cuda"])
+        cli.gates.check_toolchain.assert_not_called()
 
     def test_a_missing_toolchain_provisions_nothing(self, provisioned):
         cli.gates.check_toolchain.side_effect = cli.gates.GateError("error: --cuda is missing nvcc (CUDA toolkit).")
         with pytest.raises(SystemExit) as exc:
-            cli.main(["bootstrap", "--cuda"])
+            cli.main(["bootstrap", "--cuda", "--extra-loaders", "all"])
         assert "nvcc" in str(exc.value)
         cli.engine.provision.assert_not_called()
 
     def test_an_unknown_flag_is_refused(self, provisioned):
         with pytest.raises(SystemExit) as exc:
             cli.main(["bootstrap", "--cpu", "--no-hardware-check"])
-        assert "takes no arguments" in str(exc.value)
+        assert "takes only the variant and --extra-loaders" in str(exc.value)
+
+
+def _loaders() -> tuple[str, ...]:
+    return cli.engine.provision.call_args[0][3]
+
+
+class TestExtraLoaders:
+    def test_none_by_default(self, provisioned):
+        cli.main(["bootstrap", "--cuda"])
+        assert _loaders() == ()
+
+    @pytest.mark.parametrize(
+        "argv", [["--extra-loaders", "diffusers,vllm"], ["--extra-loaders=vllm, diffusers"], ["--extra-loaders", "all"]]
+    )
+    def test_the_flag_names_them_in_the_variants_order(self, provisioned, argv):
+        cli.main(["bootstrap", "--cuda", *argv])
+        assert _loaders() == ("vllm", "diffusers")
+
+    def test_all_names_only_what_the_variant_offers(self, provisioned):
+        cli.main(["bootstrap", "--cpu", "--extra-loaders", "all"])
+        assert _loaders() == ("vllm",)
+
+    def test_all_on_a_variant_without_loaders_names_none(self, provisioned):
+        cli.main(["bootstrap", "--metal", "--extra-loaders", "all"])
+        assert _loaders() == ()
+
+    def test_the_env_var_when_no_flag(self, provisioned, monkeypatch):
+        monkeypatch.setenv("MSHIP_EXTRA_LOADERS", "vllm")
+        cli.main(["bootstrap", "--cuda"])
+        assert _loaders() == ("vllm",)
+
+    def test_the_flag_wins_over_the_env_var(self, provisioned, monkeypatch):
+        monkeypatch.setenv("MSHIP_EXTRA_LOADERS", "vllm")
+        cli.main(["bootstrap", "--cuda", "--extra-loaders", "diffusers"])
+        assert _loaders() == ("diffusers",)
+
+    @pytest.mark.parametrize(("variant", "offered"), [("cpu", "it offers: vllm"), ("metal", "it offers: none")])
+    def test_a_loader_the_variant_lacks_is_refused_naming_what_it_offers(self, provisioned, variant, offered):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["bootstrap", f"--{variant}", "--extra-loaders", "diffusers"])
+        assert f"--extra-loaders names diffusers, which --{variant} doesn't offer; {offered}" in str(exc.value)
+        cli.engine.provision.assert_not_called()
+
+    def test_an_unknown_loader_in_the_env_var_names_the_var(self, provisioned, monkeypatch):
+        monkeypatch.setenv("MSHIP_EXTRA_LOADERS", "sglang")
+        with pytest.raises(SystemExit, match="MSHIP_EXTRA_LOADERS names sglang"):
+            cli.main(["bootstrap", "--cuda"])
+
+    def test_the_flag_needs_a_value(self, provisioned):
+        with pytest.raises(SystemExit, match="--extra-loaders needs a value"):
+            cli.main(["bootstrap", "--cuda", "--extra-loaders"])
 
 
 class TestHardwareCheck:

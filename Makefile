@@ -4,6 +4,8 @@ MINOR   := $(shell echo $(VERSION) | cut -d. -f2)
 PATCH   := $(shell echo $(VERSION) | cut -d. -f3)
 
 BOOTSTRAP_DIR ?= $(HOME)/.cache/mship-bootstrap
+# The loaders `make bootstrap` adds: every one the variant offers, so the whole integration suite runs.
+EXTRA_LOADERS ?= all
 
 # A variant runs the integration tests with no variant mark, plus those marked with it.
 VARIANT_TESTS = $(if $(filter-out cpu,$(VARIANT)),$(VARIANT) or )not (cuda or vulkan or metal)
@@ -40,14 +42,16 @@ bootstrap:
 	uv pip install --python $(BOOTSTRAP_DIR)/venv/bin/python --reinstall --no-cache dist/mship-*.whl
 	@if [ -n "$$MSHIP_LLAMA_SERVER_BIN" ]; then echo "Ignoring MSHIP_LLAMA_SERVER_BIN=$$MSHIP_LLAMA_SERVER_BIN: mship bootstrap provisions llama-server"; fi
 	cd $(BOOTSTRAP_DIR) && env -u MSHIP_LLAMA_SERVER_BIN MSHIP_HOME=$(BOOTSTRAP_DIR)/home UV_FIND_LINKS=$(CURDIR)/dist \
-		venv/bin/mship bootstrap --$(VARIANT)
+		venv/bin/mship bootstrap --$(VARIANT) --extra-loaders "$(EXTRA_LOADERS)"
+	uv pip install --python $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv/bin/python --no-deps --reinstall --no-cache \
+		dist/mship_engine-*.whl
+	@# A loader environment imports the engine from the base environment's site-packages, through its .pth.
 	@for venv in $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/*/.venv; do \
 		[ -x "$$venv/bin/python" ] || continue; \
-		uv pip install --python "$$venv/bin/python" --no-deps --reinstall --no-cache dist/mship_engine-*.whl || exit 1; \
 		site=$$("$$venv/bin/python" -I -c \
 			"import modelship, os; print(os.path.dirname(os.path.dirname(modelship.__file__)))") || exit 1; \
 		git ls-files modelship | while read -r f; do \
-			cmp -s "$$f" "$$site/$$f" || { echo "Error: $$f differs from the mship-engine in $$venv" >&2; exit 1; }; \
+			cmp -s "$$f" "$$site/$$f" || { echo "Error: $$f differs from the mship-engine $$venv imports" >&2; exit 1; }; \
 		done || exit 1; \
 	done
 
