@@ -105,7 +105,7 @@ def _resolve(variant: Variant, build: _Build, *, fetch: bool) -> str | None:
     extract_dir = os.path.join(release_dir, "extracted")
     wrapper_path = os.path.join(release_dir, "sd-server.sh")
     binary = os.path.join(extract_dir, "sd-server")
-    cuda = variant.name == "cuda"
+    cuda = variant.cuda_runtime
 
     if not fetch:
         # Read-only: deploy may run as a UID that doesn't own the build.

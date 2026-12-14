@@ -173,16 +173,16 @@ class TestCheckToolchain:
             patch.object(gates, "find_nvcc", return_value=None),
             pytest.raises(gates.GateError, match="nvcc"),
         ):
-            gates.check_toolchain("cuda")
+            gates.check_toolchain(VARIANTS["cuda"])
 
     def test_cuda_with_the_toolkit_passes(self):
         with patch.object(gates, "find_nvcc", return_value="/usr/local/cuda/bin/nvcc"):
-            gates.check_toolchain("cuda")
+            gates.check_toolchain(VARIANTS["cuda"])
 
     def test_other_variants_are_unchecked(self):
         with patch.object(gates, "find_nvcc", return_value=None):
             for name in ("cpu", "metal", "thin"):
-                gates.check_toolchain(name)
+                gates.check_toolchain(VARIANTS[name])
 
 
 class TestFindNvcc:

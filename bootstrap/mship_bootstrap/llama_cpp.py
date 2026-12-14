@@ -136,7 +136,7 @@ def _resolve(variant: Variant, server: _ServerBuild, *, fetch: bool) -> str | No
 
     binary = os.path.join(extract_dir, "llama")
     backend = _GGML_BACKENDS.get((variant.name, platform.system(), platform.machine()))
-    cuda = variant.name == "cuda" and backend is not None
+    cuda = variant.cuda_runtime and backend is not None
     built = os.path.isfile(binary) and (backend is None or os.path.isfile(os.path.join(extract_dir, backend.so_name)))
 
     if not fetch:

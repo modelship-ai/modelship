@@ -47,6 +47,9 @@ class Variant(NamedTuple):
     # Loaders that run in an environment of their own, each reached through a launcher, mapped to the extra that
     # environment adds to the base extras.
     optional_loaders: Mapping[str, str] = MappingProxyType({})
+    # The base environment carries CUDA's runtime libraries (paths.cuda_libs): the native builds and the loader
+    # environments load them from there, never from the host's CUDA.
+    cuda_runtime: bool = False
 
     def envs(self, loaders: Iterable[str] | None = None) -> tuple[Env, ...]:
         """The base environment, then the environment of each of *loaders* (every optional loader when None), in
@@ -83,6 +86,7 @@ VARIANTS: dict[str, Variant] = {
         serves_models=True,
         summary="NVIDIA GPU node (vLLM, Diffusers, llama.cpp GPU offload)",
         optional_loaders=MappingProxyType({"vllm": "vllm", "diffusers": "diffusers"}),
+        cuda_runtime=True,
     ),
     "cpu": Variant(
         name="cpu",

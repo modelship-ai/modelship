@@ -110,7 +110,7 @@ def _pth_path(variant: Variant, env: Env) -> str:
 def _library_dirs(variant: Variant, env: Env) -> tuple[str, ...]:
     """On cuda, torch in a loader environment finds libcudart, libcublas and libnvrtc by an RPATH into its own
     site-packages, but they sit in the base environment's; without this it would load whatever CUDA the host has."""
-    return (paths.cuda_libs(variant.name),) if variant.name == "cuda" and env.name != launchers.BASE_ENV else ()
+    return (paths.cuda_libs(variant.name),) if variant.cuda_runtime and env.name != launchers.BASE_ENV else ()
 
 
 def _stage(path: str, content: str) -> str:
@@ -259,5 +259,5 @@ def print_info(version: str) -> None:
         loaders = installed_loaders(variant)
         extra = f"; extra loaders: {', '.join(loaders)} in {paths.extra_loaders_dir()}" if loaders else ""
         print(f"  {name:<6} {size:>8}  {paths.env_dir(name)}{extra}{stale}")
-    if any(name == "cuda" for name, _ in envs):
+    if any(VARIANTS[name].requires_accelerator == "cuda" for name, _ in envs):
         print(f"cuda toolkit:         {'ok' if gates.find_nvcc() else 'missing nvcc'}")
