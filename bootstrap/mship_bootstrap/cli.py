@@ -78,7 +78,7 @@ def _bootstrap(variant, rest: list[str]) -> None:
 
     # vLLM and Diffusers compile kernels at load; the base environment's loaders need no toolchain.
     if loaders or engine.installed_loaders(variant):
-        gates.check_toolchain(variant.name)
+        gates.check_toolchain(variant)
 
     uv = uv_binary.ensure_uv()
     engine.provision(variant, uv, __version__, loaders)
@@ -118,7 +118,7 @@ def _engine_env(variant) -> dict[str, str]:
     env["PATH"] = os.pathsep.join(p for p in path if p)
     # The engine has no default of its own: its cache dirs and secrets file default under it.
     env["MSHIP_HOME"] = paths.home()
-    if variant.name == "cuda":
+    if variant.requires_accelerator == "cuda":
         env.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
     if variant.serves_models and (wrapper := llama_cpp.locate(variant)):

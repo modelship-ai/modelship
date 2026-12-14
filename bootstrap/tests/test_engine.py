@@ -107,6 +107,15 @@ class TestProvision:
         assert venv_cmd[:5] == ["/usr/bin/uv", "venv", "--clear", "--python", engine.PYTHON_VERSION]
         assert sync_cmd[:3] == ["/usr/bin/uv", "pip", "sync"]
 
+    def test_uv_runs_from_mship_home_outside_any_project(self, home, tmp_path, monkeypatch):
+        """A checkout's pyproject pins `required-version`, which would refuse a newer uv run from inside it."""
+        project = tmp_path / "checkout"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        with patch.object(engine.subprocess, "run") as run:
+            engine._run(["/usr/bin/uv", "venv"], "create it")
+        assert run.call_args.kwargs["cwd"] == paths.home()
+
     @pytest.mark.parametrize("name", sorted(VARIANTS))
     def test_local_version_pins_have_an_index_to_come_from(self, name, home):
         """A `+cu130`/`+cpu` pin is absent from PyPI, so its index must be passed."""

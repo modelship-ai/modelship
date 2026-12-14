@@ -324,12 +324,12 @@ class TestBootstrap:
 
     def test_checks_the_toolchain_for_a_loader(self, provisioned):
         cli.main(["bootstrap", "--cuda", "--extra-loaders", "vllm"])
-        cli.gates.check_toolchain.assert_called_once_with("cuda")
+        cli.gates.check_toolchain.assert_called_once_with(VARIANTS["cuda"])
 
     def test_checks_the_toolchain_for_a_loader_already_installed(self, provisioned):
         os.makedirs(paths.loader_root("cuda", "diffusers"))
         cli.main(["bootstrap", "--cuda"])
-        cli.gates.check_toolchain.assert_called_once_with("cuda")
+        cli.gates.check_toolchain.assert_called_once_with(VARIANTS["cuda"])
 
     def test_the_base_env_alone_needs_no_toolchain(self, provisioned):
         cli.main(["bootstrap", "--cuda"])

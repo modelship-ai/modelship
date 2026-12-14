@@ -123,8 +123,8 @@ def find_nvcc() -> str | None:
     return "/usr/local/cuda/bin/nvcc" if os.path.exists("/usr/local/cuda/bin/nvcc") else None
 
 
-def check_toolchain(variant_name: str) -> None:
-    if variant_name != "cuda" or find_nvcc() is not None:
+def check_toolchain(variant: Variant) -> None:
+    if variant.requires_accelerator != "cuda" or find_nvcc() is not None:
         return
     raise GateError(
         "error: --cuda is missing nvcc (CUDA toolkit).\n"

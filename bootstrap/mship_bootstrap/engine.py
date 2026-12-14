@@ -110,7 +110,7 @@ def _pth_path(variant: Variant, env: Env) -> str:
 def _library_dirs(variant: Variant, env: Env) -> tuple[str, ...]:
     """On cuda, torch in a loader environment finds libcudart, libcublas and libnvrtc by an RPATH into its own
     site-packages, but they sit in the base environment's; without this it would load whatever CUDA the host has."""
-    return (paths.cuda_libs(variant.name),) if variant.name == "cuda" and env.name != launchers.BASE_ENV else ()
+    return (paths.cuda_libs(variant.name),) if variant.cuda_runtime and env.name != launchers.BASE_ENV else ()
 
 
 def _stage(path: str, content: str) -> str:
@@ -185,8 +185,11 @@ def describe_staleness(variant: Variant, version: str) -> str:
 
 
 def _run(cmd: list[str], what: str) -> None:
+    """Runs uv from MSHIP_HOME: from inside a project, uv would read its settings, a `required-version` among them,
+    which refuses any other uv."""
+    os.makedirs(paths.home(), exist_ok=True)
     try:
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, cwd=paths.home())
     except FileNotFoundError as e:
         raise EngineError(f"error: {cmd[0]} not found") from e
     except subprocess.CalledProcessError as e:
@@ -259,5 +262,5 @@ def print_info(version: str) -> None:
         loaders = installed_loaders(variant)
         extra = f"; extra loaders: {', '.join(loaders)} in {paths.extra_loaders_dir()}" if loaders else ""
         print(f"  {name:<6} {size:>8}  {paths.env_dir(name)}{extra}{stale}")
-    if any(name == "cuda" for name, _ in envs):
+    if any(VARIANTS[name].requires_accelerator == "cuda" for name, _ in envs):
         print(f"cuda toolkit:         {'ok' if gates.find_nvcc() else 'missing nvcc'}")
