@@ -13,6 +13,7 @@ import sys
 from typing import NamedTuple
 
 from . import paths
+from .builds import remove_other_releases
 from .fetch import fetch_and_extract_archive
 from .variants import Variant
 
@@ -87,9 +88,10 @@ def provision(variant: Variant) -> EspeakNg | None:
             f"--{variant.name} needs one for text-to-speech."
         )
     found = _installed(variant, build)
-    if _complete(found):
-        return found
     release_dir = _release_dir(variant)
+    if _complete(found):
+        remove_other_releases(release_dir)
+        return found
     print(f"mship: fetching espeak-ng {_ESPEAK_NG_COMMIT[:10]}", flush=True)
     try:
         fetch_and_extract_archive(
@@ -102,6 +104,7 @@ def provision(variant: Variant) -> EspeakNg | None:
         raise EspeakNgError(f"error: espeak-ng {_ESPEAK_NG_COMMIT[:10]} provisioning failed: {e}") from e
     if not _complete(found):
         raise EspeakNgError(f"error: the espeak-ng archive for {build.name} has no {build.library} and espeak-ng-data")
+    remove_other_releases(release_dir)
     return found
 
 

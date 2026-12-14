@@ -2,6 +2,7 @@ import hashlib
 import io
 import os
 import tarfile
+import urllib.error
 from unittest.mock import patch
 
 import pytest
@@ -57,12 +58,27 @@ def served(tmp_path):
     def _serve(source: str):
         def _urlopen(url, timeout=None):
             _serve.timeout = timeout
-            return open(source, "rb")
+            return _Response(source)
 
         return patch("urllib.request.urlopen", side_effect=_urlopen)
 
     _serve.timeout = "not called"
     return _serve
+
+
+class _Response(io.BytesIO):
+    """What urlopen returns: the body and its headers."""
+
+    def __init__(self, source: str = "", *, data: bytes | None = None, length: int | None = None):
+        if data is None:
+            with open(source, "rb") as f:
+                data = f.read()
+        super().__init__(data)
+        self.headers = {"Content-Length": str(len(data) if length is None else length)}
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://example.invalid/a.tar.gz", code, "error", {}, None)  # type: ignore[arg-type]
 
 
 class TestDownload:
@@ -72,11 +88,51 @@ class TestDownload:
             fetch.download("https://example.invalid/a.tar.gz", os.path.join(tmp_path, "out.tar.gz"))
         assert served.timeout == fetch._SOCKET_TIMEOUT_SECONDS
 
-    def test_a_stalled_connection_raises_fetcherror(self, tmp_path):
+    def test_a_stalled_connection_raises_fetcherror(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fetch.time, "sleep", lambda _s: None)
         with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
             with pytest.raises(fetch.FetchError):
                 fetch.download("https://example.invalid/a.tar.gz", os.path.join(tmp_path, "out.tar.gz"))
         assert not os.listdir(tmp_path)
+
+    @pytest.mark.parametrize("failure", [TimeoutError("timed out"), _http_error(503), _http_error(429)])
+    def test_a_dropped_connection_or_a_server_error_is_tried_again(self, tmp_path, monkeypatch, failure):
+        monkeypatch.setattr(fetch.time, "sleep", lambda _s: None)
+        target = os.path.join(tmp_path, "out.tar.gz")
+        with patch("urllib.request.urlopen", side_effect=[failure, _Response(data=b"body")]):
+            fetch.download("https://example.invalid/a.tar.gz", target)
+        with open(target, "rb") as f:
+            assert f.read() == b"body"
+
+    def test_a_client_error_is_not_tried_again(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fetch.time, "sleep", lambda _s: None)
+        with patch("urllib.request.urlopen", side_effect=[_http_error(404)]) as urlopen:
+            with pytest.raises(fetch.FetchError, match="404"):
+                fetch.download("https://example.invalid/a.tar.gz", os.path.join(tmp_path, "out.tar.gz"))
+        assert urlopen.call_count == 1
+
+    def test_the_last_failure_names_the_attempts(self, tmp_path, monkeypatch):
+        delays = []
+        monkeypatch.setattr(fetch.time, "sleep", delays.append)
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")) as urlopen:
+            with pytest.raises(fetch.FetchError, match="after 3 attempts: timed out"):
+                fetch.download("https://example.invalid/a.tar.gz", os.path.join(tmp_path, "out.tar.gz"))
+        assert urlopen.call_count == fetch._ATTEMPTS
+        assert delays == [2.0, 4.0]
+        assert not os.listdir(tmp_path)
+
+    def test_a_large_download_reports_each_tenth(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(fetch, "_PROGRESS_MIN_BYTES", 10)
+        monkeypatch.setattr(fetch, "_CHUNK_BYTES", 5)
+        with patch("urllib.request.urlopen", return_value=_Response(data=b"x" * 20)):
+            fetch.download("https://example.invalid/a.tar.gz", os.path.join(tmp_path, "out.tar.gz"))
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[1:] == [f"mship: a.tar.gz {p}%" for p in (20, 50, 70, 100)]
+
+    def test_a_small_download_reports_nothing(self, tmp_path, capsys):
+        with patch("urllib.request.urlopen", return_value=_Response(data=b"x" * 20)):
+            fetch.download("https://example.invalid/a.tar.gz", os.path.join(tmp_path, "out.tar.gz"))
+        assert capsys.readouterr().out == ""
 
     def test_an_existing_file_is_not_refetched(self, tmp_path):
         target = os.path.join(tmp_path, "out.tar.gz")
@@ -205,7 +261,7 @@ class TestFetchAndExtract:
             )
         assert not os.path.exists(archive)
 
-    def test_the_archive_is_removed_unless_kept(self, tmp_path, served):
+    def test_the_archive_is_removed(self, tmp_path, served):
         source, digest = _tarball(str(tmp_path), {"f": b"x"})
         archive = os.path.join(tmp_path, "a.tar.gz")
         with served(source):

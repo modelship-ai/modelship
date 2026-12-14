@@ -91,6 +91,13 @@ def test_provision_fetches_the_variants_build(release_dir, monkeypatch, variant,
     assert fetched == [f"sd-server-{sd_cpp._SD_CPP_TAG}-{build}.tar.gz"]
 
 
+def test_provision_removes_an_earlier_release(release_dir, monkeypatch):
+    _install_build(f"{release_dir}-old")
+    monkeypatch.setattr(sd_cpp, "fetch_and_extract_archive", _fake_fetch([]))
+    sd_cpp.provision(_CPU)
+    assert os.listdir(os.path.dirname(release_dir)) == [os.path.basename(release_dir)]
+
+
 @pytest.mark.parametrize("variant", ["metal", "cpu"])
 def test_macos_gets_the_metal_build_and_the_dyld_path(release_dir, monkeypatch, variant):
     monkeypatch.setattr(sd_cpp.platform, "system", lambda: "Darwin")
