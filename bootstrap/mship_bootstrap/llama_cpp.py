@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from . import paths
 from .fetch import fetch_and_extract_archive
-from .launchers import write_script
+from .launchers import ensure_executable, write_script
 from .variants import Variant
 
 # Own-CI builds for every platform; see .github/workflows/llama-cpp-build.yml.
@@ -171,7 +171,7 @@ def _resolve(variant: Variant, server: _ServerBuild, *, fetch: bool) -> str | No
             _install_ggml_backend(backend, variant, release_dir, extract_dir)
 
     # Also repairs an existing build.
-    os.chmod(binary, 0o755)
+    ensure_executable(binary)
     # Bakes in a venv-specific library path.
     _write_wrapper(wrapper_path, extract_dir, server.lib_env, variant, cuda=cuda)
     return wrapper_path

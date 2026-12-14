@@ -36,6 +36,12 @@ def write(bin_dir: str, env: str, python: str, library_dirs: tuple[str, ...] = (
     return write_script(path, content)
 
 
+def ensure_executable(path: str) -> None:
+    """Sets *path* to 0755 unless it already is: a user other than the owner can't chmod it even to its own mode."""
+    if os.stat(path).st_mode & 0o7777 != 0o755:
+        os.chmod(path, 0o755)
+
+
 def write_script(path: str, content: str) -> str:
     """Writes an executable script atomically, leaving an identical one alone: a bootstrap that finds everything
     built writes nothing, so a container running as another user than the image's can run it."""
