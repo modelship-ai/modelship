@@ -389,6 +389,11 @@ class TestExtraLoaders:
         assert f"--extra-loaders names diffusers, which --{variant} doesn't offer; {offered}" in str(exc.value)
         cli.engine.provision.assert_not_called()
 
+    def test_all_does_not_hide_an_unknown_loader_beside_it(self, provisioned):
+        with pytest.raises(SystemExit, match="--extra-loaders names sglang, which --cuda doesn't offer"):
+            cli.main(["bootstrap", "--cuda", "--extra-loaders", "all,sglang"])
+        cli.engine.provision.assert_not_called()
+
     def test_an_unknown_loader_in_the_env_var_names_the_var(self, provisioned, monkeypatch):
         monkeypatch.setenv("MSHIP_EXTRA_LOADERS", "sglang")
         with pytest.raises(SystemExit, match="MSHIP_EXTRA_LOADERS names sglang"):

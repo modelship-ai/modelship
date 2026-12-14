@@ -64,13 +64,13 @@ class Variant(NamedTuple):
         """The loaders a comma-separated *value* names, `all` naming every one this variant offers. *source* is how
         an error names where *value* came from."""
         names = [name.strip() for name in value.split(",") if name.strip()]
-        if "all" in names:
-            return tuple(self.optional_loaders)
-        if unknown := [name for name in names if name not in self.optional_loaders]:
+        if unknown := [name for name in names if name != "all" and name not in self.optional_loaders]:
             offered = ", ".join(self.optional_loaders) or "none"
             raise VariantError(
                 f"error: {source} names {', '.join(unknown)}, which --{self.name} doesn't offer; it offers: {offered}"
             )
+        if "all" in names:
+            return tuple(self.optional_loaders)
         return tuple(name for name in self.optional_loaders if name in names)
 
 
