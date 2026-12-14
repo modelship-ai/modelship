@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import io
 import os
 import tarfile
@@ -103,6 +104,24 @@ class TestDownload:
             fetch.download("https://example.invalid/a.tar.gz", target)
         with open(target, "rb") as f:
             assert f.read() == b"body"
+
+    def test_a_connection_closed_early_is_tried_again(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fetch.time, "sleep", lambda _s: None)
+        target = os.path.join(tmp_path, "out.tar.gz")
+        short = _Response(data=b"bo", length=4)
+        with patch("urllib.request.urlopen", side_effect=[short, _Response(data=b"body")]) as urlopen:
+            fetch.download("https://example.invalid/a.tar.gz", target)
+        assert urlopen.call_count == 2
+        with open(target, "rb") as f:
+            assert f.read() == b"body"
+
+    def test_an_http_protocol_error_is_tried_again(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fetch.time, "sleep", lambda _s: None)
+        target = os.path.join(tmp_path, "out.tar.gz")
+        failure = http.client.IncompleteRead(b"bo", 2)
+        with patch("urllib.request.urlopen", side_effect=[failure, _Response(data=b"body")]):
+            fetch.download("https://example.invalid/a.tar.gz", target)
+        assert os.path.isfile(target)
 
     def test_a_client_error_is_not_tried_again(self, tmp_path, monkeypatch):
         monkeypatch.setattr(fetch.time, "sleep", lambda _s: None)
@@ -260,6 +279,41 @@ class TestFetchAndExtract:
                 "https://example.invalid/a.tar.gz", "0" * 64, archive, os.path.join(tmp_path, "extracted")
             )
         assert not os.path.exists(archive)
+
+    def test_a_failed_install_keeps_the_archive(self, tmp_path, served, monkeypatch):
+        source, digest = _tarball(str(tmp_path), {"f": b"x"})
+        archive = os.path.join(tmp_path, "a.tar.gz")
+        extract_dir = os.path.join(tmp_path, "extracted")
+        replace = os.replace
+
+        def refuse(src, dst):
+            if dst != extract_dir:
+                return replace(src, dst)
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(fetch.os, "replace", refuse)
+        with served(source), pytest.raises(fetch.FetchError, match="failed to install"):
+            fetch.fetch_and_extract_archive("https://example.invalid/a.tar.gz", digest, archive, extract_dir)
+        assert os.path.isfile(archive)
+
+    def test_losing_to_a_concurrent_extractor_succeeds(self, tmp_path, served, monkeypatch):
+        """The winner installed its tree and removed the shared archive while this one was extracting."""
+        source, digest = _tarball(str(tmp_path), {"f": b"x"})
+        archive = os.path.join(tmp_path, "a.tar.gz")
+        extract_dir = os.path.join(tmp_path, "extracted")
+        replace = os.replace
+
+        def winner_got_there_first(src, dst):
+            if dst != extract_dir:
+                return replace(src, dst)
+            os.makedirs(extract_dir)
+            os.remove(archive)
+            raise OSError(39, "Directory not empty")
+
+        monkeypatch.setattr(fetch.os, "replace", winner_got_there_first)
+        with served(source):
+            fetch.fetch_and_extract_archive("https://example.invalid/a.tar.gz", digest, archive, extract_dir)
+        assert os.path.isdir(extract_dir)
 
     def test_the_archive_is_removed(self, tmp_path, served):
         source, digest = _tarball(str(tmp_path), {"f": b"x"})

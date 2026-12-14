@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import os
 import shutil
 import sys
@@ -39,7 +40,7 @@ def download(url: str, file_path: str, *, overwrite: bool = False) -> None:
         try:
             _download_once(url, file_path)
             return
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             if attempt == _ATTEMPTS or not _retryable(e):
                 tries = f" after {attempt} attempts" if attempt > 1 else ""
                 raise FetchError(f"failed to download {url}{tries}: {e}") from e
@@ -48,7 +49,7 @@ def download(url: str, file_path: str, *, overwrite: bool = False) -> None:
             time.sleep(delay)
 
 
-def _retryable(error: OSError) -> bool:
+def _retryable(error: Exception) -> bool:
     if isinstance(error, urllib.error.HTTPError):
         return error.code >= 500 or error.code == 429
     return True
@@ -80,6 +81,8 @@ def _copy(response, out, url: str, size: int) -> None:
         if report and (tenth := done * 10 // size) > reported:
             reported = tenth
             print(f"mship: {os.path.basename(url)} {min(tenth, 10) * 10}%", flush=True)
+    if done < size:
+        raise ConnectionError(f"the connection closed after {done} of {size} bytes")
 
 
 def verify_sha256(path: str, expected: str) -> None:
@@ -160,9 +163,15 @@ def fetch_and_extract_archive(
             if len(entries) == 1 and os.path.isdir(os.path.join(tmp_dir, entries[0])):
                 root = os.path.join(tmp_dir, entries[0])
 
-        with contextlib.suppress(OSError):  # a concurrent extractor already won
+        try:
             os.replace(root, extract_dir)
+        except OSError as e:
+            # A concurrent extractor that already won leaves its tree in place; anything else installed nothing.
+            if not os.path.isdir(extract_dir):
+                raise FetchError(f"failed to install {extract_dir}: {e}") from e
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    os.remove(archive_path)
+    # A concurrent extractor may have removed it already.
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(archive_path)
