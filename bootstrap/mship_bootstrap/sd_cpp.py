@@ -1,22 +1,12 @@
-"""sd-server provisioning.
-
-Must run *after* the engine environment exists: the cuda wrapper puts the base
-environment's `nvidia/cu13/lib` on the loader path, where the CUDA build finds
-libcudart and libcublas.
-"""
+"""stable-diffusion.cpp's pinned build: the `sd-server` the stable_diffusion_cpp loader runs, one full build per
+platform and backend. `server_build` provisions it."""
 
 from __future__ import annotations
 
-import os
 import platform
-import shutil
-import sys
 from typing import NamedTuple
 
-from . import paths
-from .builds import remove_other_releases
-from .fetch import fetch_and_extract_archive
-from .launchers import ensure_executable, write_script
+from .server_build import Archive, ArchiveServer, Build
 from .variants import Variant
 
 # Own-CI builds, one per platform and backend; see .github/workflows/sd-cpp-build.yml.
@@ -62,93 +52,19 @@ def _url(build: _Build) -> str:
     )
 
 
-class SdCppError(Exception):
-    pass
-
-
-def provision(variant: Variant) -> str | None:
-    """Downloads the build if needed. Returns the wrapper path."""
-    if explicit := os.environ.get("MSHIP_SD_SERVER_BIN"):
-        return explicit
-
+def _build(variant: Variant) -> Build | None:
     build = _BUILDS.get((variant.name, platform.system(), platform.machine()))
-    if build is None:
-        raise SdCppError(
-            f"error: there is no stable-diffusion.cpp build for --{variant.name} on "
-            f"{platform.system()}/{platform.machine()}."
-        )
-
-    try:
-        return _resolve(variant, build, fetch=True)
-    except Exception as e:
-        raise SdCppError(f"error: stable-diffusion.cpp {_SD_CPP_TAG} provisioning failed: {e}") from e
+    return None if build is None else Build(Archive(_url(build), build.sha256), build.lib_env)
 
 
-def locate(variant: Variant) -> str | None:
-    """Same, but never downloads: for `deploy`, which installs nothing."""
-    if explicit := os.environ.get("MSHIP_SD_SERVER_BIN"):
-        return explicit
-
-    build = _BUILDS.get((variant.name, platform.system(), platform.machine()))
-    if build is None:
-        return None
-
-    try:
-        return _resolve(variant, build, fetch=False)
-    except Exception as e:
-        print(f"warning: sd-server lookup failed: {e}", file=sys.stderr)
-        return None
-
-
-def _resolve(variant: Variant, build: _Build, *, fetch: bool) -> str | None:
-    release_dir = os.path.join(paths.builds_dir(variant.name), "stable-diffusion.cpp", _SD_CPP_RELEASE)
-    archive_path = os.path.join(release_dir, "archive.tar.gz")
-    extract_dir = os.path.join(release_dir, "extracted")
-    wrapper_path = os.path.join(release_dir, "sd-server.sh")
-    binary = os.path.join(extract_dir, "sd-server")
-    cuda = variant.cuda_runtime
-
-    if not fetch:
-        # Read-only: deploy may run as a UID that doesn't own the build.
-        if not (os.path.isfile(binary) and os.path.isfile(wrapper_path)):
-            print(
-                f"warning: no stable-diffusion.cpp {_SD_CPP_TAG} build under {release_dir}; "
-                f"the stable_diffusion_cpp loader will not work. Run: mship bootstrap --{variant.name}",
-                file=sys.stderr,
-            )
-            return None
-        for path in (wrapper_path, binary):
-            if not os.access(path, os.X_OK):
-                print(
-                    f"warning: {path} is not executable by this user; the stable_diffusion_cpp loader will not work.",
-                    file=sys.stderr,
-                )
-                return None
-        return wrapper_path
-
-    if cuda and not os.path.isdir(cuda_libs := paths.cuda_libs(variant.name)):
-        raise SdCppError(
-            f"{cuda_libs} is missing; the stable-diffusion.cpp CUDA build loads libcudart and libcublas from there"
-        )
-
-    if not os.path.isfile(binary):
-        if os.path.isdir(extract_dir):
-            shutil.rmtree(extract_dir, ignore_errors=True)
-        print(f"mship: fetching stable-diffusion.cpp {_SD_CPP_TAG}", flush=True)
-        fetch_and_extract_archive(_url(build), build.sha256, archive_path, extract_dir, flatten=True)
-
-    # Also repairs an existing build.
-    ensure_executable(binary)
-    # Bakes in a venv-specific library path.
-    _write_wrapper(wrapper_path, extract_dir, build.lib_env, variant, cuda=cuda)
-    remove_other_releases(release_dir)
-    return wrapper_path
-
-
-def _write_wrapper(wrapper_path: str, extract_dir: str, lib_env: str, variant: Variant, *, cuda: bool) -> None:
-    lib_dirs = [extract_dir, paths.cuda_libs(variant.name)] if cuda else [extract_dir]
-    search_path = ":".join(lib_dirs)
-    content = (
-        f'#!/bin/sh\nexport {lib_env}="{search_path}${{{lib_env}:+:${lib_env}}}"\nexec "{extract_dir}/sd-server" "$@"\n'
-    )
-    write_script(wrapper_path, content)
+SERVER = ArchiveServer(
+    title=f"stable-diffusion.cpp {_SD_CPP_TAG}",
+    loader="stable_diffusion_cpp",
+    folder="stable-diffusion.cpp",
+    release=_SD_CPP_RELEASE,
+    binary="sd-server",
+    wrapper="sd-server.sh",
+    env_var="MSHIP_SD_SERVER_BIN",
+    build=_build,
+)
+COMPONENT = SERVER.component("stable-diffusion.cpp")

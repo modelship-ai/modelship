@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from . import paths
+from .errors import BootstrapError
 from .launchers import BASE_ENV
 
 _PYPI_INDEX = "https://pypi.org/simple"
@@ -139,7 +140,7 @@ NO_VARIANT_ERROR = (
 _RECORDED_HEADER = "# Written by mship bootstrap — do not edit; run 'mship bootstrap --<variant>' instead.\n"
 
 
-class VariantError(Exception):
+class VariantError(BootstrapError):
     pass
 
 

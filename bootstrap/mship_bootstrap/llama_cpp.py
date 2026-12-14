@@ -1,22 +1,12 @@
-"""llama-server provisioning.
-
-Must run *after* the engine environment exists: the cuda wrapper puts the base
-environment's `nvidia/cu13/lib` on the loader path, without which `libggml-cuda.so`
-cannot resolve libcudart/libcublas and ggml skips the backend silently.
-"""
+"""llama.cpp's pinned build: the unified `llama` binary the llama_server loader runs, plus the ggml backend a GPU
+variant adds beside it. `server_build` provisions it."""
 
 from __future__ import annotations
 
-import os
 import platform
-import shutil
-import sys
 from typing import NamedTuple
 
-from . import paths
-from .builds import remove_other_releases
-from .fetch import fetch_and_extract_archive
-from .launchers import ensure_executable, write_script
+from .server_build import Archive, ArchiveServer, Backend, Build
 from .variants import Variant
 
 # Own-CI builds for every platform; see .github/workflows/llama-cpp-build.yml.
@@ -94,111 +84,26 @@ _GGML_BACKENDS: dict[tuple[str, str, str], _GgmlBackend] = {
 }
 
 
-class LlamaCppError(Exception):
-    pass
-
-
-def provision(variant: Variant) -> str | None:
-    """Downloads the build if needed. Returns the wrapper path."""
-    if explicit := os.environ.get("MSHIP_LLAMA_SERVER_BIN"):
-        return explicit
-
-    server = _SERVER_BUILDS.get((platform.system(), platform.machine()))
-    if server is None:
-        raise LlamaCppError(f"error: there is no llama.cpp build for {platform.system()}/{platform.machine()}.")
-
-    try:
-        return _resolve(variant, server, fetch=True)
-    except Exception as e:
-        raise LlamaCppError(f"error: llama.cpp {_LLAMA_CPP_TAG} provisioning failed: {e}") from e
-
-
-def locate(variant: Variant) -> str | None:
-    """Same, but never downloads: for `deploy`, which installs nothing."""
-    if explicit := os.environ.get("MSHIP_LLAMA_SERVER_BIN"):
-        return explicit
-
-    server = _SERVER_BUILDS.get((platform.system(), platform.machine()))
-    if server is None:
+def _build(variant: Variant) -> Build | None:
+    key = (platform.system(), platform.machine())
+    if (server := _SERVER_BUILDS.get(key)) is None:
         return None
-
-    try:
-        return _resolve(variant, server, fetch=False)
-    except Exception as e:
-        print(f"warning: llama-server lookup failed: {e}", file=sys.stderr)
-        return None
-
-
-def _resolve(variant: Variant, server: _ServerBuild, *, fetch: bool) -> str | None:
-    release_dir = os.path.join(paths.builds_dir(variant.name), "llama.cpp", _LLAMA_CPP_RELEASE)
-    archive_path = os.path.join(release_dir, "archive.tar.gz")
-    extract_dir = os.path.join(release_dir, "extracted")
-    wrapper_path = os.path.join(release_dir, "llama-server.sh")
-
-    binary = os.path.join(extract_dir, "llama")
-    backend = _GGML_BACKENDS.get((variant.name, platform.system(), platform.machine()))
-    cuda = variant.cuda_runtime and backend is not None
-    built = os.path.isfile(binary) and (backend is None or os.path.isfile(os.path.join(extract_dir, backend.so_name)))
-
-    if not fetch:
-        # Read-only: deploy may run as a UID that doesn't own the build.
-        if not (built and os.path.isfile(wrapper_path)):
-            print(
-                f"warning: no llama.cpp {_LLAMA_CPP_TAG} build under {release_dir}; "
-                f"the llama_server loader will not work. Run: mship bootstrap --{variant.name}",
-                file=sys.stderr,
-            )
-            return None
-        for path in (wrapper_path, binary):
-            if not os.access(path, os.X_OK):
-                print(
-                    f"warning: {path} is not executable by this user; the llama_server loader will not work.",
-                    file=sys.stderr,
-                )
-                return None
-        return wrapper_path
-
-    if cuda and not os.path.isdir(cuda_libs := paths.cuda_libs(variant.name)):
-        raise LlamaCppError(
-            f"{cuda_libs} is missing; llama.cpp's CUDA backend loads libcudart and libcublas from there"
-        )
-
-    if not built:
-        if os.path.isdir(extract_dir):
-            shutil.rmtree(extract_dir, ignore_errors=True)
-        print(f"mship: fetching llama.cpp {_LLAMA_CPP_TAG}", flush=True)
-        fetch_and_extract_archive(server.url, server.sha256, archive_path, extract_dir, flatten=True)
-        if backend is not None:
-            _install_ggml_backend(backend, variant, release_dir, extract_dir)
-
-    # Also repairs an existing build.
-    ensure_executable(binary)
-    # Bakes in a venv-specific library path.
-    _write_wrapper(wrapper_path, extract_dir, server.lib_env, variant, cuda=cuda)
-    remove_other_releases(release_dir)
-    return wrapper_path
-
-
-def _install_ggml_backend(backend: _GgmlBackend, variant: Variant, release_dir: str, extract_dir: str) -> None:
-    """fetch_and_extract_archive swaps whole directories, so it can't merge into
-    extract_dir."""
-    backend_dir = os.path.join(release_dir, variant.name)
-    shutil.rmtree(backend_dir, ignore_errors=True)
-    fetch_and_extract_archive(
-        backend.url,
-        backend.sha256,
-        os.path.join(release_dir, f"{variant.name}.tar.gz"),
-        backend_dir,
-        flatten=True,
+    backend = _GGML_BACKENDS.get((variant.name, *key))
+    return Build(
+        Archive(server.url, server.sha256),
+        server.lib_env,
+        None if backend is None else Backend(Archive(backend.url, backend.sha256), backend.so_name),
     )
-    os.replace(os.path.join(backend_dir, backend.so_name), os.path.join(extract_dir, backend.so_name))
-    shutil.rmtree(backend_dir, ignore_errors=True)
 
 
-def _write_wrapper(wrapper_path: str, extract_dir: str, lib_env: str, variant: Variant, *, cuda: bool) -> None:
-    lib_dirs = [extract_dir, paths.cuda_libs(variant.name)] if cuda else [extract_dir]
-    search_path = ":".join(lib_dirs)
-    content = (
-        f'#!/bin/sh\nexport {lib_env}="{search_path}${{{lib_env}:+:${lib_env}}}"\nexec "{extract_dir}/llama" "$@"\n'
-    )
-    write_script(wrapper_path, content)
+SERVER = ArchiveServer(
+    title=f"llama.cpp {_LLAMA_CPP_TAG}",
+    loader="llama_server",
+    folder="llama.cpp",
+    release=_LLAMA_CPP_RELEASE,
+    binary="llama",
+    wrapper="llama-server.sh",
+    env_var="MSHIP_LLAMA_SERVER_BIN",
+    build=_build,
+)
+COMPONENT = SERVER.component("llama.cpp")

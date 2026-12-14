@@ -1,9 +1,11 @@
+import dataclasses
 import os
 import stat
 
 import pytest
 
-from mship_bootstrap import llama_cpp, paths
+from mship_bootstrap import llama_cpp, paths, server_build
+from mship_bootstrap.errors import ProvisionError
 from mship_bootstrap.variants import VARIANTS
 
 _CPU = VARIANTS["cpu"]
@@ -29,7 +31,7 @@ def _install_build(release_dir: str, mode: int = 0o755) -> str:
 
 def test_provision_writes_a_wrapper_any_uid_can_run(release_dir):
     _install_build(release_dir)
-    wrapper = llama_cpp.provision(_CPU)
+    wrapper = llama_cpp.SERVER.provision(_CPU)
     assert wrapper == os.path.join(release_dir, "llama-server.sh")
     assert stat.S_IMODE(os.stat(wrapper).st_mode) == 0o755
 
@@ -43,9 +45,11 @@ def test_provision_fetches_a_rebuild_of_an_installed_tag(release_dir, monkeypatc
         fetched.append(extract_dir)
         _install_build(rebuild_dir)
 
-    monkeypatch.setattr(llama_cpp, "_LLAMA_CPP_RELEASE", f"{llama_cpp._LLAMA_CPP_RELEASE}-r2")
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", fetch)
-    assert llama_cpp.provision(_CPU) == os.path.join(rebuild_dir, "llama-server.sh")
+    monkeypatch.setattr(
+        llama_cpp, "SERVER", dataclasses.replace(llama_cpp.SERVER, release=f"{llama_cpp._LLAMA_CPP_RELEASE}-r2")
+    )
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", fetch)
+    assert llama_cpp.SERVER.provision(_CPU) == os.path.join(rebuild_dir, "llama-server.sh")
     assert fetched == [os.path.join(rebuild_dir, "extracted")]
     assert os.listdir(os.path.dirname(release_dir)) == [os.path.basename(rebuild_dir)]
 
@@ -53,20 +57,33 @@ def test_provision_fetches_a_rebuild_of_an_installed_tag(release_dir, monkeypatc
 def test_provision_leaves_a_built_tree_untouched(release_dir, monkeypatch):
     """A container may run as another user than the image's, who can't chmod or write the image's builds."""
     _install_build(release_dir)
-    llama_cpp.provision(_CPU)
+    llama_cpp.SERVER.provision(_CPU)
 
     def refuse(*_args, **_kwargs):
         raise PermissionError("not the owner")
 
     monkeypatch.setattr(os, "chmod", refuse)
     monkeypatch.setattr(os, "replace", refuse)
-    assert llama_cpp.provision(_CPU) == os.path.join(release_dir, "llama-server.sh")
+    assert llama_cpp.SERVER.provision(_CPU) == os.path.join(release_dir, "llama-server.sh")
 
 
 def test_provision_makes_an_existing_binary_executable(release_dir):
     binary = _install_build(release_dir, mode=0o644)
-    assert llama_cpp.provision(_CPU) is not None
+    assert llama_cpp.SERVER.provision(_CPU) is not None
     assert stat.S_IMODE(os.stat(binary).st_mode) == 0o755
+
+
+def test_engine_env_names_the_wrapper(release_dir, capsys):
+    assert llama_cpp.SERVER.engine_env(_CPU) == {}
+    assert "the llama_server loader will not work" in capsys.readouterr().err
+    _install_build(release_dir)
+    wrapper = llama_cpp.SERVER.provision(_CPU)
+    assert llama_cpp.SERVER.engine_env(_CPU) == {"MSHIP_LLAMA_SERVER_BIN": wrapper}
+
+
+def test_an_explicit_binary_is_passed_through(release_dir, monkeypatch):
+    monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", "/opt/llama")
+    assert llama_cpp.SERVER.engine_env(_CPU) == {"MSHIP_LLAMA_SERVER_BIN": "/opt/llama"}
 
 
 def test_locate_leaves_the_wrapper_untouched(release_dir):
@@ -75,7 +92,7 @@ def test_locate_leaves_the_wrapper_untouched(release_dir):
     with open(wrapper, "w") as f:
         f.write("bootstrap-written\n")
     os.chmod(wrapper, 0o755)
-    assert llama_cpp.locate(_CPU) == wrapper
+    assert llama_cpp.SERVER.locate(_CPU) == wrapper
     with open(wrapper) as f:
         assert f.read() == "bootstrap-written\n"
 
@@ -85,7 +102,7 @@ def test_locate_rejects_a_wrapper_this_user_cannot_execute(release_dir, capsys):
     wrapper = os.path.join(release_dir, "llama-server.sh")
     open(wrapper, "w").close()
     os.chmod(wrapper, 0o644)
-    assert llama_cpp.locate(_CPU) is None
+    assert llama_cpp.SERVER.locate(_CPU) is None
     assert "not executable" in capsys.readouterr().err
 
 
@@ -94,28 +111,28 @@ def test_locate_rejects_a_binary_this_user_cannot_execute(release_dir, capsys):
     wrapper = os.path.join(release_dir, "llama-server.sh")
     open(wrapper, "w").close()
     os.chmod(wrapper, 0o755)
-    assert llama_cpp.locate(_CPU) is None
+    assert llama_cpp.SERVER.locate(_CPU) is None
     assert f"{binary} is not executable" in capsys.readouterr().err
 
 
 def test_locate_without_wrapper_returns_none(release_dir, capsys):
     _install_build(release_dir)
-    assert llama_cpp.locate(_CPU) is None
+    assert llama_cpp.SERVER.locate(_CPU) is None
     assert "mship bootstrap --cpu" in capsys.readouterr().err
 
 
 def test_locate_never_fetches(release_dir, monkeypatch):
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
-    assert llama_cpp.locate(_CPU) is None
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
+    assert llama_cpp.SERVER.locate(_CPU) is None
 
 
 def test_provision_fails_when_the_download_fails(release_dir, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError("HTTP 404")
 
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", fail)
-    with pytest.raises(llama_cpp.LlamaCppError, match="HTTP 404"):
-        llama_cpp.provision(_CPU)
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", fail)
+    with pytest.raises(ProvisionError, match="HTTP 404"):
+        llama_cpp.SERVER.provision(_CPU)
 
 
 def _fake_fetch(fetched: list[str]):
@@ -135,9 +152,9 @@ def _fake_fetch(fetched: list[str]):
 def test_vulkan_layers_its_backend_over_the_server_build(release_dir, monkeypatch, machine, platform_name):
     monkeypatch.setattr(llama_cpp.platform, "machine", lambda: machine)
     fetched: list[str] = []
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", _fake_fetch(fetched))
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", _fake_fetch(fetched))
 
-    wrapper = llama_cpp.provision(VARIANTS["vulkan"])
+    wrapper = llama_cpp.SERVER.provision(VARIANTS["vulkan"])
 
     tag = llama_cpp._LLAMA_CPP_TAG
     assert fetched == [f"llama-server-{tag}-{platform_name}.tar.gz", f"libggml-vulkan-{tag}-{platform_name}.tar.gz"]
@@ -150,18 +167,18 @@ def test_vulkan_build_without_its_backend_is_fetched_again(tmp_path, monkeypatch
     monkeypatch.setattr(llama_cpp.platform, "system", lambda: "Linux")
     monkeypatch.setattr(llama_cpp.platform, "machine", lambda: "x86_64")
     _install_build(os.path.join(paths.builds_dir("vulkan"), "llama.cpp", llama_cpp._LLAMA_CPP_RELEASE))
-    assert llama_cpp.locate(VARIANTS["vulkan"]) is None
+    assert llama_cpp.SERVER.locate(VARIANTS["vulkan"]) is None
 
     fetched: list[str] = []
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", _fake_fetch(fetched))
-    llama_cpp.provision(VARIANTS["vulkan"])
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", _fake_fetch(fetched))
+    llama_cpp.SERVER.provision(VARIANTS["vulkan"])
     assert len(fetched) == 2
 
 
 def test_cpu_fetches_no_backend(release_dir, monkeypatch):
     fetched: list[str] = []
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", _fake_fetch(fetched))
-    llama_cpp.provision(_CPU)
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", _fake_fetch(fetched))
+    llama_cpp.SERVER.provision(_CPU)
     assert fetched == [f"llama-server-{llama_cpp._LLAMA_CPP_TAG}-linux-x64.tar.gz"]
 
 
@@ -171,9 +188,9 @@ def test_cuda_puts_torchs_cuda_libraries_on_the_loader_path(release_dir, monkeyp
     cuda_libs = paths.cuda_libs("cuda")
     os.makedirs(cuda_libs)
     fetched: list[str] = []
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", _fake_fetch(fetched))
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", _fake_fetch(fetched))
 
-    wrapper = llama_cpp.provision(VARIANTS["cuda"])
+    wrapper = llama_cpp.SERVER.provision(VARIANTS["cuda"])
 
     tag = llama_cpp._LLAMA_CPP_TAG
     assert fetched == [
@@ -185,12 +202,12 @@ def test_cuda_puts_torchs_cuda_libraries_on_the_loader_path(release_dir, monkeyp
 
 
 def test_cuda_without_torchs_cuda_libraries_fails_before_fetching(release_dir, monkeypatch):
-    monkeypatch.setattr(llama_cpp, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
-    with pytest.raises(llama_cpp.LlamaCppError, match=r"nvidia/cu13/lib is missing; llama.cpp's CUDA backend"):
-        llama_cpp.provision(VARIANTS["cuda"])
+    monkeypatch.setattr(server_build, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
+    with pytest.raises(ProvisionError, match=r"nvidia/cu13/lib is missing; the llama.cpp b\d+ CUDA build"):
+        llama_cpp.SERVER.provision(VARIANTS["cuda"])
 
 
 def test_provision_fails_without_a_build_for_the_platform(release_dir, monkeypatch):
     monkeypatch.setattr(llama_cpp.platform, "machine", lambda: "riscv64")
-    with pytest.raises(llama_cpp.LlamaCppError, match="no llama.cpp build for Linux/riscv64"):
-        llama_cpp.provision(_CPU)
+    with pytest.raises(ProvisionError, match="no llama.cpp b\\d+ build for --cpu on Linux/riscv64"):
+        llama_cpp.SERVER.provision(_CPU)

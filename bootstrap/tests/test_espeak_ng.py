@@ -3,6 +3,7 @@ import os
 import pytest
 
 from mship_bootstrap import espeak_ng, paths
+from mship_bootstrap.errors import ProvisionError
 from mship_bootstrap.variants import VARIANTS
 
 _CPU = VARIANTS["cpu"]
@@ -68,7 +69,7 @@ def test_provision_refuses_an_archive_without_data(release_dir, monkeypatch):
         open(os.path.join(extract_dir, "libespeak-ng.so"), "w").close()
 
     monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", fetch)
-    with pytest.raises(espeak_ng.EspeakNgError, match="espeak-ng-data"):
+    with pytest.raises(ProvisionError, match="espeak-ng-data"):
         espeak_ng.provision(_CPU)
 
 
@@ -77,20 +78,24 @@ def test_a_failed_download_is_an_espeak_ng_error(release_dir, monkeypatch):
         raise OSError("404")
 
     monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", fetch)
-    with pytest.raises(espeak_ng.EspeakNgError, match="404"):
+    with pytest.raises(ProvisionError, match="404"):
         espeak_ng.provision(_CPU)
 
 
 def test_an_unknown_platform_is_refused(release_dir, monkeypatch):
     monkeypatch.setattr(espeak_ng.platform, "machine", lambda: "riscv64")
-    with pytest.raises(espeak_ng.EspeakNgError, match="no espeak-ng build for Linux/riscv64"):
+    with pytest.raises(ProvisionError, match="no espeak-ng build for Linux/riscv64"):
         espeak_ng.provision(_CPU)
 
 
-def test_thin_needs_none(release_dir, monkeypatch):
-    monkeypatch.setattr(espeak_ng, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
-    assert espeak_ng.provision(VARIANTS["thin"]) is None
-    assert espeak_ng.locate(VARIANTS["thin"]) is None
+def test_engine_env_points_at_the_library_and_its_data(release_dir):
+    assert espeak_ng.engine_env(_CPU) == {}
+    _unpack(os.path.join(release_dir, "extracted"))
+    extract_dir = os.path.join(release_dir, "extracted")
+    assert espeak_ng.engine_env(_CPU) == {
+        "MSHIP_ESPEAK_NG_LIB": os.path.join(extract_dir, "libespeak-ng.so"),
+        "MSHIP_ESPEAK_NG_DATA": os.path.join(extract_dir, "espeak-ng-data"),
+    }
 
 
 def test_locate_never_downloads(release_dir, monkeypatch, capsys):

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from mship_bootstrap import paths, tflite
+from mship_bootstrap.errors import ProvisionError
 from mship_bootstrap.variants import VARIANTS
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -60,7 +61,7 @@ def test_an_earlier_version_is_removed(wheel):
 
 def test_a_wheel_that_isnt_the_pinned_one_is_refused(wheel, monkeypatch):
     monkeypatch.setattr(tflite, "_WHEEL_SHA256", "0" * 64)
-    with pytest.raises(tflite.TfliteError, match="sha256"):
+    with pytest.raises(ProvisionError, match="sha256"):
         tflite.provision(VARIANTS["metal"])
     assert tflite.locate(VARIANTS["metal"]) is None
 
@@ -71,5 +72,7 @@ def test_off_macos_nothing_is_provisioned(wheel, monkeypatch):
     assert tflite.locate(VARIANTS["cpu"]) is None
 
 
-def test_thin_needs_no_library(wheel):
-    assert tflite.provision(VARIANTS["thin"]) is None
+def test_engine_env_points_at_the_library(wheel):
+    assert tflite.engine_env(VARIANTS["metal"]) == {}
+    library = tflite.provision(VARIANTS["metal"])
+    assert tflite.engine_env(VARIANTS["metal"]) == {"MSHIP_TFLITE_C_LIB": library}
