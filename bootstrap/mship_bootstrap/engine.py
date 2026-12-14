@@ -16,13 +16,14 @@ from collections.abc import Iterable
 from importlib import resources
 
 from . import gates, launchers, paths
+from .errors import BootstrapError
 from .requirements import BASE_PTH, base_pth, loader_requirements
 from .variants import VARIANTS, Env, Variant, engine_requirement, read_recorded
 
 PYTHON_VERSION = "3.12.15"
 
 
-class EngineError(RuntimeError):
+class EngineError(BootstrapError):
     pass
 
 

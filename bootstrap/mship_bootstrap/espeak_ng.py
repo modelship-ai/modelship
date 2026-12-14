@@ -14,6 +14,8 @@ from typing import NamedTuple
 
 from . import paths
 from .builds import remove_other_releases
+from .component import Component
+from .errors import ProvisionError
 from .fetch import fetch_and_extract_archive
 from .variants import Variant
 
@@ -48,10 +50,6 @@ class EspeakNg(NamedTuple):
     data: str
 
 
-class EspeakNgError(Exception):
-    pass
-
-
 def _url(build: _Build) -> str:
     build_id = _ESPEAK_NG_COMMIT[:10]
     return (
@@ -77,13 +75,11 @@ def _complete(found: EspeakNg) -> bool:
     return os.path.isfile(found.library) and os.path.isfile(os.path.join(found.data, "phondata"))
 
 
-def provision(variant: Variant) -> EspeakNg | None:
-    """Downloads the build if it isn't there yet. Returns its paths; None for a variant that serves no models."""
-    if not variant.serves_models:
-        return None
+def provision(variant: Variant) -> EspeakNg:
+    """Downloads the build if it isn't there yet. Returns its paths."""
     build = _build()
     if build is None:
-        raise EspeakNgError(
+        raise ProvisionError(
             f"error: there is no espeak-ng build for {platform.system()}/{platform.machine()}; "
             f"--{variant.name} needs one for text-to-speech."
         )
@@ -101,17 +97,15 @@ def provision(variant: Variant) -> EspeakNg | None:
             os.path.join(release_dir, "extracted"),
         )
     except Exception as e:
-        raise EspeakNgError(f"error: espeak-ng {_ESPEAK_NG_COMMIT[:10]} provisioning failed: {e}") from e
+        raise ProvisionError(f"error: espeak-ng {_ESPEAK_NG_COMMIT[:10]} provisioning failed: {e}") from e
     if not _complete(found):
-        raise EspeakNgError(f"error: the espeak-ng archive for {build.name} has no {build.library} and espeak-ng-data")
+        raise ProvisionError(f"error: the espeak-ng archive for {build.name} has no {build.library} and espeak-ng-data")
     remove_other_releases(release_dir)
     return found
 
 
 def locate(variant: Variant) -> EspeakNg | None:
     """Same, but never downloads: for the commands that install nothing."""
-    if not variant.serves_models:
-        return None
     build = _build()
     if build is None:
         return None
@@ -124,3 +118,11 @@ def locate(variant: Variant) -> EspeakNg | None:
         file=sys.stderr,
     )
     return None
+
+
+def engine_env(variant: Variant) -> dict[str, str]:
+    found = locate(variant)
+    return {"MSHIP_ESPEAK_NG_LIB": found.library, "MSHIP_ESPEAK_NG_DATA": found.data} if found else {}
+
+
+COMPONENT = Component("espeak-ng", provision, engine_env)

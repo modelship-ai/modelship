@@ -1,12 +1,27 @@
 import os
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from mship_bootstrap import cli, paths, variants
+from mship_bootstrap.component import Component
+from mship_bootstrap.errors import ProvisionError
 from mship_bootstrap.variants import VARIANTS
 
-_ESPEAK_NG = cli.espeak_ng.EspeakNg("/builds/espeak-ng/libespeak-ng.so", "/builds/espeak-ng/espeak-ng-data")
+_ENGINE_ENVS = {
+    "llama.cpp": {"MSHIP_LLAMA_SERVER_BIN": "/builds/llama-server.sh"},
+    "stable-diffusion.cpp": {"MSHIP_SD_SERVER_BIN": "/builds/sd-server.sh"},
+    "espeak-ng": {
+        "MSHIP_ESPEAK_NG_LIB": "/builds/espeak-ng/libespeak-ng.so",
+        "MSHIP_ESPEAK_NG_DATA": "/builds/espeak-ng/espeak-ng-data",
+    },
+    "TFLite": {},
+}
+
+
+def _component(name: str) -> Component:
+    """The stand-in the `provisioned` fixture put in place of the component called *name*."""
+    return next(c for c in cli._COMPONENTS if c.name == name)
 
 
 @pytest.fixture
@@ -25,14 +40,14 @@ def provisioned(tmp_path, monkeypatch):
         patch.object(cli.uv_binary, "ensure_uv", return_value="/usr/bin/uv"),
         patch.object(cli.engine, "provision", return_value="/env/bin/python"),
         patch.object(cli.engine, "is_current", return_value=True),
-        patch.object(cli.llama_cpp, "provision", return_value="/builds/llama-server.sh"),
-        patch.object(cli.llama_cpp, "locate", return_value="/builds/llama-server.sh"),
-        patch.object(cli.sd_cpp, "provision", return_value="/builds/sd-server.sh"),
-        patch.object(cli.sd_cpp, "locate", return_value="/builds/sd-server.sh"),
-        patch.object(cli.espeak_ng, "provision", return_value=_ESPEAK_NG),
-        patch.object(cli.espeak_ng, "locate", return_value=_ESPEAK_NG),
-        patch.object(cli.tflite, "provision", return_value=None),
-        patch.object(cli.tflite, "locate", return_value=None),
+        patch.object(
+            cli,
+            "_COMPONENTS",
+            tuple(
+                Component(c.name, MagicMock(), MagicMock(return_value=dict(_ENGINE_ENVS[c.name])))
+                for c in cli._COMPONENTS
+            ),
+        ),
         patch("os.execve") as execve,
     ):
         yield execve
@@ -125,15 +140,15 @@ class TestEngineEnvironment:
         assert env["MSHIP_ESPEAK_NG_LIB"] == "/builds/espeak-ng/libespeak-ng.so"
         assert env["MSHIP_ESPEAK_NG_DATA"] == "/builds/espeak-ng/espeak-ng-data"
 
-    def test_no_espeak_ng_leaves_its_variables_unset(self, provisioned):
-        cli.espeak_ng.locate.return_value = None
-        cli.main(["deploy", "--thin"])
+    def test_a_component_that_isnt_there_sets_nothing(self, provisioned):
+        _component("espeak-ng").engine_env.return_value = {}
+        cli.main(["deploy", "--cpu"])
         assert "MSHIP_ESPEAK_NG_LIB" not in provisioned.call_args[0][2]
 
     def test_the_tflite_library_is_set_before_exec_where_there_is_one(self, provisioned):
         cli.main(["deploy", "--cpu"])
         assert "MSHIP_TFLITE_C_LIB" not in provisioned.call_args[0][2]
-        cli.tflite.locate.return_value = "/builds/libtensorflowlite_c.dylib"
+        _component("TFLite").engine_env.return_value = {"MSHIP_TFLITE_C_LIB": "/builds/libtensorflowlite_c.dylib"}
         cli.main(["deploy", "--metal"])
         assert provisioned.call_args[0][2]["MSHIP_TFLITE_C_LIB"] == "/builds/libtensorflowlite_c.dylib"
 
@@ -251,23 +266,23 @@ class TestPaths:
             assert not paths.builds_dir(name).startswith("/mnt/shared")
 
 
-class TestThinSkipsLlamaServer:
-    def test_thin_does_not_provision_a_binary_it_cannot_use(self, provisioned):
+class TestThinSkipsTheComponents:
+    def test_thin_provisions_none_of_them(self, provisioned):
         cli.main(["bootstrap", "--thin"])
-        cli.llama_cpp.provision.assert_not_called()
-        cli.sd_cpp.provision.assert_not_called()
-        cli.espeak_ng.provision.assert_not_called()
+        for component in cli._COMPONENTS:
+            component.provision.assert_not_called()
 
-    def test_serving_variants_still_provision(self, provisioned):
+    def test_a_serving_variant_provisions_each_in_order(self, provisioned):
+        calls = []
+        for component in cli._COMPONENTS:
+            component.provision.side_effect = lambda _variant, name=component.name: calls.append(name)
         cli.main(["bootstrap", "--cpu"])
-        cli.llama_cpp.provision.assert_called_once()
-        cli.sd_cpp.provision.assert_called_once()
-        cli.espeak_ng.provision.assert_called_once()
+        assert calls == ["llama.cpp", "stable-diffusion.cpp", "espeak-ng", "TFLite"]
 
-    def test_thin_deploys_without_looking_for_one(self, provisioned):
+    def test_thin_deploys_without_looking_for_them(self, provisioned):
         cli.main(["deploy", "--thin"])
-        cli.llama_cpp.locate.assert_not_called()
-        cli.sd_cpp.locate.assert_not_called()
+        for component in cli._COMPONENTS:
+            component.engine_env.assert_not_called()
         assert "MSHIP_LLAMA_SERVER_BIN" not in provisioned.call_args[0][2]
         assert "MSHIP_SD_SERVER_BIN" not in provisioned.call_args[0][2]
 
@@ -299,21 +314,10 @@ class TestBootstrap:
             cli.main(["bootstrap", "--cpu"])
         assert not os.path.exists(paths.env_file())
 
-    def test_a_failed_llama_server_download_fails_the_bootstrap(self, provisioned):
-        cli.llama_cpp.provision.side_effect = cli.llama_cpp.LlamaCppError("error: llama.cpp provisioning failed: 404")
-        with pytest.raises(SystemExit, match="404"):
-            cli.main(["bootstrap", "--cpu"])
-        assert not os.path.exists(paths.env_file())
-
-    def test_a_failed_sd_server_download_fails_the_bootstrap(self, provisioned):
-        cli.sd_cpp.provision.side_effect = cli.sd_cpp.SdCppError("error: stable-diffusion.cpp provisioning failed: 404")
-        with pytest.raises(SystemExit, match="404"):
-            cli.main(["bootstrap", "--cpu"])
-        assert not os.path.exists(paths.env_file())
-
-    def test_a_failed_espeak_ng_download_fails_the_bootstrap(self, provisioned):
-        cli.espeak_ng.provision.side_effect = cli.espeak_ng.EspeakNgError("error: espeak-ng provisioning failed: 404")
-        with pytest.raises(SystemExit, match="404"):
+    @pytest.mark.parametrize("name", list(_ENGINE_ENVS))
+    def test_a_failed_component_fails_the_bootstrap(self, provisioned, name):
+        _component(name).provision.side_effect = ProvisionError(f"error: {name} provisioning failed: 404")
+        with pytest.raises(SystemExit, match=f"{name} provisioning failed: 404"):
             cli.main(["bootstrap", "--cpu"])
         assert not os.path.exists(paths.env_file())
 

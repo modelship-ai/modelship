@@ -15,6 +15,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from .errors import BootstrapError
+
 _SOCKET_TIMEOUT_SECONDS = 30
 _ATTEMPTS = 3
 _FIRST_RETRY_DELAY_SECONDS = 2.0
@@ -26,7 +28,7 @@ _CHUNK_BYTES = 1024 * 1024
 _HAS_EXTRACTION_FILTER = hasattr(tarfile, "data_filter")
 
 
-class FetchError(RuntimeError):
+class FetchError(BootstrapError):
     pass
 
 

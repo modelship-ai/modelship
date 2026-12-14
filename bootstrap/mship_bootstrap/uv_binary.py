@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from . import paths
+from .errors import BootstrapError
 from .fetch import FetchError, fetch_and_extract_archive
 
 # The repo's `required-version`; tests/test_uv_pin.py checks they match.
@@ -31,7 +32,7 @@ _UV_TARGETS: dict[tuple[str, str], tuple[str, str]] = {
 }
 
 
-class UvError(RuntimeError):
+class UvError(BootstrapError):
     pass
 
 

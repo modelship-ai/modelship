@@ -7,12 +7,13 @@ import os
 import platform
 import shutil
 
+from .errors import BootstrapError
 from .variants import Variant
 
 CUDA_TOOLKIT_DOCS = "https://docs.model-ship.ai/install-native/#platform-prerequisites"
 
 
-class GateError(Exception):
+class GateError(BootstrapError):
     pass
 
 

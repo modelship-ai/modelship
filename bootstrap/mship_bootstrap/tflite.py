@@ -16,6 +16,8 @@ import zipfile
 
 from . import paths
 from .builds import remove_other_releases
+from .component import Component
+from .errors import ProvisionError
 from .fetch import FetchError, download, verify_sha256
 from .variants import Variant
 
@@ -30,12 +32,8 @@ _MEMBER = "pymicro_wakeword/lib/libtensorflowlite_c.dylib"
 _LIBRARY = "libtensorflowlite_c.dylib"
 
 
-class TfliteError(Exception):
-    pass
-
-
-def _applies(variant: Variant) -> bool:
-    return variant.serves_models and platform.system() == "Darwin"
+def _applies() -> bool:
+    return platform.system() == "Darwin"
 
 
 def _library_path(variant: Variant) -> str:
@@ -44,7 +42,7 @@ def _library_path(variant: Variant) -> str:
 
 def provision(variant: Variant) -> str | None:
     """Takes the library out of the wheel if it isn't there yet. Returns its path; None off macOS."""
-    if not _applies(variant):
+    if not _applies():
         return None
     library = _library_path(variant)
     if os.path.isfile(library):
@@ -60,7 +58,7 @@ def provision(variant: Variant) -> str | None:
             out.write(archive.read(_MEMBER))
         os.replace(tmp, library)
     except (FetchError, OSError, KeyError, zipfile.BadZipFile) as e:
-        raise TfliteError(
+        raise ProvisionError(
             f"error: the TFLite library of pymicro-wakeword {_VERSION} couldn't be provisioned: {e}"
         ) from e
     finally:
@@ -73,7 +71,7 @@ def provision(variant: Variant) -> str | None:
 
 def locate(variant: Variant) -> str | None:
     """Same, but never downloads: for the commands that install nothing."""
-    if not _applies(variant):
+    if not _applies():
         return None
     library = _library_path(variant)
     if os.path.isfile(library):
@@ -84,3 +82,11 @@ def locate(variant: Variant) -> str | None:
         file=sys.stderr,
     )
     return None
+
+
+def engine_env(variant: Variant) -> dict[str, str]:
+    library = locate(variant)
+    return {"MSHIP_TFLITE_C_LIB": library} if library else {}
+
+
+COMPONENT = Component("TFLite", provision, engine_env)

@@ -7,10 +7,14 @@ import os
 import sys
 
 from . import __version__, engine, espeak_ng, gates, llama_cpp, paths, sd_cpp, tflite, uv_binary, variants
-from .variants import VariantError, split_variant_flag
+from .errors import BootstrapError
 from .variants import resolve as resolve_variant
+from .variants import split_variant_flag
 
 _COMMANDS = ("bootstrap", "start", "join", "deploy", "stop", "info")
+
+# What a variant that serves models gets beside its environments, in the order bootstrap provisions them.
+_COMPONENTS = (llama_cpp.COMPONENT, sd_cpp.COMPONENT, espeak_ng.COMPONENT, tflite.COMPONENT)
 
 _USAGE = """usage: mship {bootstrap,start,join,deploy,stop,info} [--cuda|--cpu|--vulkan|--metal|--thin] [args]
 
@@ -33,7 +37,7 @@ def main(argv: list[str] | None = None) -> None:
     command, rest = argv[0], argv[1:]
     try:
         flag, rest = split_variant_flag(rest)
-    except VariantError as e:
+    except BootstrapError as e:
         sys.exit(str(e))
 
     # Answerable before any variant exists.
@@ -55,16 +59,7 @@ def main(argv: list[str] | None = None) -> None:
                 gates.check_hardware(variant.requires_accelerator)
             if not engine.is_current(variant, __version__):
                 sys.exit(engine.describe_staleness(variant, __version__))
-    except (
-        VariantError,
-        gates.GateError,
-        uv_binary.UvError,
-        engine.EngineError,
-        llama_cpp.LlamaCppError,
-        sd_cpp.SdCppError,
-        espeak_ng.EspeakNgError,
-        tflite.TfliteError,
-    ) as e:
+    except BootstrapError as e:
         sys.exit(str(e))
 
     python = paths.venv_python(variant.name)
@@ -83,10 +78,8 @@ def _bootstrap(variant, rest: list[str]) -> None:
     uv = uv_binary.ensure_uv()
     engine.provision(variant, uv, __version__, loaders)
     if variant.serves_models:
-        llama_cpp.provision(variant)
-        sd_cpp.provision(variant)
-        espeak_ng.provision(variant)
-        tflite.provision(variant)
+        for component in _COMPONENTS:
+            component.provision(variant)
     variants.write_recorded(paths.env_file(), variant.name)
 
     print(f"\nmship {__version__} bootstrapped for --{variant.name} in {paths.env_dir(variant.name)}")
@@ -121,15 +114,9 @@ def _engine_env(variant) -> dict[str, str]:
     if variant.requires_accelerator == "cuda":
         env.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
-    if variant.serves_models and (wrapper := llama_cpp.locate(variant)):
-        env["MSHIP_LLAMA_SERVER_BIN"] = wrapper
-    if variant.serves_models and (wrapper := sd_cpp.locate(variant)):
-        env["MSHIP_SD_SERVER_BIN"] = wrapper
-    if espeak := espeak_ng.locate(variant):
-        env["MSHIP_ESPEAK_NG_LIB"] = espeak.library
-        env["MSHIP_ESPEAK_NG_DATA"] = espeak.data
-    if library := tflite.locate(variant):
-        env["MSHIP_TFLITE_C_LIB"] = library
+    if variant.serves_models:
+        for component in _COMPONENTS:
+            env.update(component.engine_env(variant))
 
     if variant.name == "thin":
         # Same contract as the thin image.
