@@ -109,6 +109,8 @@ class TestChatLlamaServer:
             model="chat-llama-server",
             messages=[{"role": "user", "content": "What is the capital of France?"}],
             max_tokens=512,
+            temperature=0.0,
+            seed=1,
         )
         content = completion.choices[0].message.content
         assert content
@@ -515,6 +517,8 @@ class TestChatLlamaServerGpu:
             model="chat-llama-server-gpu",
             messages=[{"role": "user", "content": "What is the capital of France?"}],
             max_tokens=32,
+            temperature=0.0,
+            seed=1,
         )
         content = completion.choices[0].message.content
         assert content
