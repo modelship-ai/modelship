@@ -106,8 +106,8 @@ vllm = [
     "torchaudio>=2.10.0",
     "transformers>=5.5.3",
     "flashinfer-python>=0.6.1",
-    "vllm==0.33.0",
-    "vllm[audio]==0.33.0",
+    "vllm==0.35.0",
+    "vllm[audio]==0.35.0",
     "bitsandbytes>=0.49.0",
 ]
 # Adds Diffusers on top of `cuda`: the cuda variant's diffusers env.
@@ -120,16 +120,17 @@ diffusers = [
 # Adds CPU-only vLLM on top of `cpu`: the cpu and vulkan variants' vllm env.
 vllm-cpu = [
     "torch==2.14.0+cpu ; sys_platform == 'linux'",
-    "torchvision==0.29.0+cpu ; sys_platform == 'linux'",
-    "torchaudio==2.11.0+cpu ; sys_platform == 'linux'",
+    "torchvision==0.29.2+cpu ; sys_platform == 'linux'",
+    "torchaudio==2.11.1+cpu ; sys_platform == 'linux'",
     "transformers>=5.5.3",
-    "vllm==0.33.0+cpu ; sys_platform == 'linux'",
-    "vllm[audio]==0.33.0+cpu ; sys_platform == 'linux'",
+    "vllm==0.35.0+cpu ; sys_platform == 'linux'",
+    "vllm[audio]==0.35.0+cpu ; sys_platform == 'linux'",
     "triton==3.8.0+cpu ; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 otel = [
-    "opentelemetry-sdk>=1.20.0",
-    "opentelemetry-exporter-otlp>=1.20.0",
+    "opentelemetry-sdk>=1.46.0",
+    "opentelemetry-exporter-otlp>=1.46.0",
+    "opentelemetry-instrumentation-logging>=0.67b0",
 ]
 docs = [
     "mkdocs-material>=9.6.0",
@@ -173,7 +174,7 @@ explicit = true
 
 [[tool.uv.index]]
 name = "vllm-cpu"
-url = "https://wheels.vllm.ai/0.33.0/cpu"
+url = "https://wheels.vllm.ai/0.35.0/cpu"
 explicit = true
 
 [tool.uv.sources]
@@ -191,6 +192,7 @@ torchvision = [
 # dependencies — hence the entries in the extras above. Without this it comes
 # from PyPI, which ships one CUDA-linked build that cannot load on a cpu install.
 torchaudio = [
+  { index = "pytorch-cu132", extra = "vllm" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 vllm = [
@@ -202,15 +204,7 @@ triton = [
 
 [tool.uv]
 required-version = "==0.12.23"
-# vLLM 0.33 pins torchaudio 2.11.0, which the cu132 index lacks and which refuses to import beside a cu132 torch. The cuda
-# vllm env takes 2.11.1's cu132 wheel by URL (an override carries no `tool.uv.sources` index); the cpu one keeps 2.11.0.
-# Drop the three with the vLLM bump that pins 2.11.1.
-override-dependencies = [
-  "protobuf>=7.35.1,<8.0.0",
-  "torchaudio @ https://download.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_x86_64.whl ; extra == 'vllm' and platform_machine == 'x86_64'",
-  "torchaudio @ https://download.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_aarch64.whl ; extra == 'vllm' and platform_machine == 'aarch64'",
-  "torchaudio==2.11.0 ; extra == 'vllm-cpu'",
-]
+override-dependencies = ["protobuf>=7.35.1,<8.0.0"]
 conflicts = [
   [
     { extra = "cuda" },

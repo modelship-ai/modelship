@@ -71,6 +71,9 @@ _VLLM_DERIVED_KEYS = {
         "it's always derived from num_gpus and the memory free at load, so Ray's schedule and vLLM's "
         "actual VRAM allocation can never disagree. Set num_gpus instead."
     ),
+    "enable_extensible_kv_cache": (
+        "it's always off: the KV cache is sized from the budget that preflight and the GPU shares are computed against."
+    ),
 }
 
 

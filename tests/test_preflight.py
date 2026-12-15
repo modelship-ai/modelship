@@ -722,13 +722,15 @@ class TestMlaKvCache:
 
     def test_workspace_floor_beats_the_row_cap(self):
         # The one-page-per-slot floor is applied after the cap, so it can exceed it.
-        from modelship.preflight.vllm import _mla_chunked_prefill_workspace_bytes, _resolve_mla
+        from modelship.preflight.vllm import _DEFAULT_BLOCK_SIZE, _mla_chunked_prefill_workspace_bytes, _resolve_mla
 
         mla = _resolve_mla(_MLA_CFG)
         assert mla is not None
         config = _make_config(vllm_kwargs={"max_model_len": 1024, "max_num_seqs": 8192})
         row_bytes = mla.num_heads * (mla.qk_nope_head_dim + mla.v_head_dim) * 2
-        assert _mla_chunked_prefill_workspace_bytes(_MLA_CFG, config, 2, mla, 1) == 8192 * 16 * row_bytes
+        assert (
+            _mla_chunked_prefill_workspace_bytes(_MLA_CFG, config, 2, mla, 1) == 8192 * _DEFAULT_BLOCK_SIZE * row_bytes
+        )
 
     def test_mla_chunked_prefill_workspace_matches_deepseek_v2_lite_oom(self):
         # Anchored against a real DeepSeek-V2-Lite-AWQ OOM: PyTorch reported

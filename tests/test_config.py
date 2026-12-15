@@ -886,6 +886,16 @@ class TestStrictSchema:
         with pytest.raises(ValidationError, match=r"vllm_engine_kwargs\.model cannot be set"):
             ModelshipModelConfig.model_validate(raw)
 
+    def test_vllm_engine_kwargs_extensible_kv_cache_rejected(self):
+        raw = {
+            **self._BASE,
+            "model": "org/m",
+            "loader": "vllm",
+            "vllm_engine_kwargs": {"enable_extensible_kv_cache": True},
+        }
+        with pytest.raises(ValidationError, match=r"vllm_engine_kwargs\.enable_extensible_kv_cache cannot be set"):
+            ModelshipModelConfig.model_validate(raw)
+
     @pytest.mark.parametrize(
         ("key", "value"),
         [

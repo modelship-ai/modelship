@@ -577,6 +577,19 @@ class TestSignaturesGuardVllmBump:
         assert "reasoning_ended" in params
         assert "reasoning_parser_kwargs" in params
 
+    def test_engine_args_take_enable_extensible_kv_cache(self):
+        """VllmInfer turns it off by name, so a bump that renames it must fail here, not at deploy."""
+        from vllm.engine.arg_utils import AsyncEngineArgs as VllmAsyncEngineArgs
+
+        assert "enable_extensible_kv_cache" in inspect.signature(VllmAsyncEngineArgs).parameters
+
+    def test_the_default_block_size_is_the_one_preflight_sizes_with(self):
+        from vllm.config.cache import CacheConfig as VllmCacheConfig
+
+        from modelship.preflight.vllm import _DEFAULT_BLOCK_SIZE
+
+        assert VllmCacheConfig.DEFAULT_BLOCK_SIZE == _DEFAULT_BLOCK_SIZE
+
     def test_chat_completion_request_has_grammar_from_parser_private_attr(self):
         vllm_req = _vllm_req()
         assert hasattr(vllm_req, "_grammar_from_parser")

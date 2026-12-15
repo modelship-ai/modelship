@@ -585,7 +585,7 @@ Example: model: lmstudio-community/Qwen2.5-7B-Instruct-GGUF:*Q4_K_M.gguf
 
 Chat/generation, embeddings, transcription, and translation. Configured via `vllm_engine_kwargs`.
 
-Two vLLM settings are **not** keys here, because modelship derives them and setting them is a config error: `model` (the engine always loads the resolved top-level `model:`) and `gpu_memory_utilization` (preflight's recommendation when it makes one, else the [memory budget](#the-memory-budget) over the GPU's total, at most the share or `0.9`; on CPU, where vLLM reads it as a *host RAM* fraction instead of VRAM, the RAM budget over the node's RAM; the share or `0.9` when the GPU probe reads no GPU). A tensor- or pipeline-parallel deploy keeps `0.9`.
+Three vLLM settings are **not** keys here, because modelship derives them and setting them is a config error: `model` (the engine always loads the resolved top-level `model:`), `enable_extensible_kv_cache` (always off, so the KV cache is sized from the budget below rather than from the memory free after warmup) and `gpu_memory_utilization` (preflight's recommendation when it makes one, else the [memory budget](#the-memory-budget) over the GPU's total, at most the share or `0.9`; on CPU, where vLLM reads it as a *host RAM* fraction instead of VRAM, the RAM budget over the node's RAM; the share or `0.9` when the GPU probe reads no GPU). A tensor- or pipeline-parallel deploy keeps `0.9`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
