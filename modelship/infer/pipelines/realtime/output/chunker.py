@@ -2,7 +2,7 @@
 sentence end or clause mark, however short, so audio starts soon, and the pieces after it are whole sentences. Pure
 text functions; `speech.py` speaks the pieces."""
 
-import re
+from modelship.infer.pipelines.realtime.output.speakable import speakable
 
 # the fewest characters a piece after the first holds, unless it ends the answer
 MIN_CHARS = 20
@@ -22,29 +22,6 @@ _OPENERS = "\"'([“‘«「『"  # noqa: RUF001
 _ABBREVIATIONS = frozenset(
     {"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "no", "fig", "approx", "inc", "ltd", "co"}
 )
-
-_MARKDOWN = (
-    # code fences, with their language
-    (re.compile(r"```[^\n]*"), " "),
-    # links and images, as their text
-    (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),
-    # rules
-    (re.compile(r"^\s*([-*_]\s*){3,}$", re.MULTILINE), " "),
-    # headings, quotes and bullets
-    (re.compile(r"^\s{0,3}(#{1,6}|>+|[-*+])\s+", re.MULTILINE), ""),
-    (re.compile(r"\*+|`+|~~"), ""),
-    # underscores around a word, not inside one
-    (re.compile(r"(?<!\w)_+(?=\S)|(?<=\S)_+(?!\w)"), ""),
-    (re.compile(r"\|"), " "),
-)
-
-
-def speakable(text: str) -> str:
-    """*text* without its Markdown; empty when nothing in it can be spoken."""
-    for pattern, replacement in _MARKDOWN:
-        text = pattern.sub(replacement, text)
-    text = " ".join(text.split())
-    return text if any(char.isalnum() for char in text) else ""
 
 
 def _ends_sentence(text: str, period: int) -> bool:

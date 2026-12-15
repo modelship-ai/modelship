@@ -10,8 +10,9 @@ import numpy as np
 import pytest
 
 from modelship.infer.pipelines.realtime.codecs import from_wav, read_wav, resample, to_pcm16
-from modelship.infer.pipelines.realtime.output.chunker import MAX_CHARS, Chunker, speakable
+from modelship.infer.pipelines.realtime.output.chunker import MAX_CHARS, Chunker
 from modelship.infer.pipelines.realtime.output.playback import TAIL_SECONDS, Playback
+from modelship.infer.pipelines.realtime.output.speakable import speakable
 from modelship.infer.pipelines.realtime.output.speech import Speech
 from modelship.openai.protocol.realtime import RealtimeError
 
@@ -120,26 +121,6 @@ class TestChunker:
         chunker.push("Hello there")
         assert chunker.flush() == ["Hello there"]
         assert chunker.flush() == []
-
-
-class TestSpeakable:
-    @pytest.mark.parametrize(
-        ("text", "expected"),
-        [
-            ("**Sure**, the `kitchen` lights are _on_.", "Sure, the kitchen lights are on."),
-            ("## Steps\n- Buy milk\n> quoted", "Steps Buy milk quoted"),
-            ("See [the docs](https://example.com) or ![a cat](cat.png).", "See the docs or a cat."),
-            ("Call snake_case_name now.", "Call snake_case_name now."),
-            ("| a | b |", "a b"),
-            ("1. First\n2. Second", "1. First 2. Second"),
-        ],
-    )
-    def test_markdown_is_stripped(self, text, expected):
-        assert speakable(text) == expected
-
-    @pytest.mark.parametrize("text", ["---", "```python", "**", " . "])
-    def test_nothing_to_say_is_empty(self, text):
-        assert speakable(text) == ""
 
 
 def _wav(samples: np.ndarray, rate: int, channels: int = 1) -> bytes:
