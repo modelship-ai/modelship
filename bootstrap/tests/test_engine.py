@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from mship_bootstrap import engine, paths
+from mship_bootstrap.component import Component, State, Status
 from mship_bootstrap.variants import VARIANTS, Env, Variant
 
 
@@ -414,3 +415,66 @@ class TestDescribeEnvs:
         with open(os.path.join(paths.venv_dir("cpu", "vllm"), "big.so"), "wb") as f:
             f.write(b"x" * 10_000)
         assert engine._tree_size(*engine._env_trees(VARIANTS["cpu"])) >= 10_000
+
+
+class TestStaleProblem:
+    def test_none_when_every_env_is_current(self, home):
+        _provision_env("cpu")
+        assert engine.stale_problem(VARIANTS["cpu"], "0.8.0") is None
+
+    def test_names_the_loader_env_that_is_missing(self, home):
+        _provision_env("cuda")
+        shutil.rmtree(paths.venv_dir("cuda", "diffusers"))
+        assert engine.stale_problem(VARIANTS["cuda"], "0.8.0") == "the cuda diffusers environment is missing"
+
+    def test_names_the_env_and_both_versions(self, home):
+        _provision_env("cpu")
+        with open(paths.pins_copy("cpu", "vllm"), "w") as f:
+            f.write("mship-engine[cpu,vllm-cpu]==0.7.12\n")
+        assert engine.stale_problem(VARIANTS["cpu"], "0.8.0") == (
+            "the cpu vllm environment was built for mship 0.7.12, but this is 0.8.0"
+        )
+
+
+def _component(state: State, **fields: str) -> Component:
+    return Component("llama.cpp", lambda v: None, lambda v: {}, lambda v: Status(state, **fields))
+
+
+class TestDescribeComponent:
+    def test_a_present_component_gives_its_release_and_path(self):
+        line = engine.describe_component(_component(State.PRESENT, release="b1", path="/x/llama"), VARIANTS["cpu"])
+        assert line.split() == ["llama.cpp", "present", "b1", "/x/llama"]
+
+    def test_a_missing_one_gives_the_command_that_installs_it(self):
+        line = engine.describe_component(_component(State.MISSING), VARIANTS["cuda"])
+        assert line.split(maxsplit=2) == ["llama.cpp", "missing", "— run: mship bootstrap --cuda"]
+
+    def test_an_unusable_one_gives_why(self):
+        line = engine.describe_component(_component(State.UNUSABLE, warning="/x is not executable"), VARIANTS["cpu"])
+        assert line.endswith("unusable  — /x is not executable")
+
+    @pytest.mark.parametrize("state", [State.NOT_NEEDED, State.UNAVAILABLE])
+    def test_one_that_does_not_apply_says_so(self, state):
+        assert engine.describe_component(_component(state), VARIANTS["cpu"]).endswith(state.value)
+
+
+class TestPrintInfo:
+    def test_lists_each_components_under_a_provisioned_variant(self, home, capsys):
+        _provision_env("cpu")
+        engine.print_info("0.8.0", [_component(State.MISSING)])
+        out = capsys.readouterr().out
+        assert "    llama.cpp" in out
+        assert "missing" in out
+
+    def test_a_stale_env_is_named_with_the_fix(self, home, capsys):
+        _provision_env("cpu", "0.7.12")
+        engine.print_info("0.8.0")
+        assert (
+            "stale: the cpu environment was built for mship 0.7.12, but this is 0.8.0; run: mship bootstrap --cpu"
+            in capsys.readouterr().out
+        )
+
+    def test_a_variant_that_serves_no_models_lists_no_components(self, home, capsys):
+        _provision_env("thin")
+        engine.print_info("0.8.0", [_component(State.MISSING)])
+        assert "llama.cpp" not in capsys.readouterr().out

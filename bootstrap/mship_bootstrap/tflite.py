@@ -16,7 +16,7 @@ import zipfile
 
 from . import paths
 from .builds import remove_other_releases
-from .component import Component
+from .component import Component, State, Status
 from .errors import ProvisionError
 from .fetch import FetchError, download, verify_sha256
 from .variants import Variant
@@ -69,19 +69,26 @@ def provision(variant: Variant) -> str | None:
     return library
 
 
-def locate(variant: Variant) -> str | None:
-    """Same, but never downloads: for the commands that install nothing."""
+def status(variant: Variant) -> Status:
+    """Whether the library is there, without downloading or printing."""
     if not _applies():
-        return None
+        return Status(State.NOT_NEEDED)
     library = _library_path(variant)
     if os.path.isfile(library):
-        return library
-    print(
-        f"warning: no TFLite library under {os.path.dirname(library)}; wake words will not work. "
-        f"Run: mship bootstrap --{variant.name}",
-        file=sys.stderr,
+        return Status(State.PRESENT, _VERSION, library)
+    warning = (
+        f"no TFLite library under {os.path.dirname(library)}; wake words will not work. "
+        f"Run: mship bootstrap --{variant.name}"
     )
-    return None
+    return Status(State.MISSING, _VERSION, warning=warning)
+
+
+def locate(variant: Variant) -> str | None:
+    """Same, but never downloads: for the commands that install nothing."""
+    current = status(variant)
+    if current.warning:
+        print(f"warning: {current.warning}", file=sys.stderr)
+    return current.path if current.state is State.PRESENT else None
 
 
 def engine_env(variant: Variant) -> dict[str, str]:
@@ -89,4 +96,4 @@ def engine_env(variant: Variant) -> dict[str, str]:
     return {"MSHIP_TFLITE_C_LIB": library} if library else {}
 
 
-COMPONENT = Component("TFLite", provision, engine_env)
+COMPONENT = Component("TFLite", provision, engine_env, status)

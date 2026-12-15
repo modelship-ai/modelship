@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from importlib import resources
 
 from . import gates, launchers, paths
+from .component import Component, State
 from .errors import BootstrapError
 from .requirements import BASE_PTH, base_pth, loader_requirements
 from .variants import VARIANTS, Env, Variant, engine_requirement, read_recorded
@@ -170,6 +171,19 @@ def _recorded_engine_requirement(variant: Variant, env: Env) -> str | None:
     return lines[-1].strip() if lines else None
 
 
+def stale_problem(variant: Variant, version: str) -> str | None:
+    """What keeps the base environment or an installed loader's from being current, e.g. `the cuda vllm environment
+    was built for mship 0.13.0, but this is 0.14.0`; None when they all are."""
+    env = _stale_env(variant, version)
+    if env is None:
+        return None
+    if not os.path.isfile(paths.venv_python(variant.name, env.name)):
+        return f"the {_label(variant, env)} environment is missing"
+    recorded = _recorded_engine_requirement(variant, env) or ""
+    built_for = recorded.partition("==")[2] or "an unknown version"
+    return f"the {_label(variant, env)} environment was built for mship {built_for}, but this is {version}"
+
+
 def describe_staleness(variant: Variant, version: str) -> str:
     """Why `is_current` said no, and how to fix it."""
     fix = f"\n\nRun: mship bootstrap --{variant.name}"
@@ -177,12 +191,7 @@ def describe_staleness(variant: Variant, version: str) -> str:
         others = [n for n in provisioned_variants() if n != variant.name]
         also = f"\nProvisioned: {', '.join(others)}" if others else ""
         return f"error: the {variant.name} environment has not been bootstrapped.{also}{fix}"
-    env = _stale_env(variant, version) or variant.envs()[0]
-    if not os.path.isfile(paths.venv_python(variant.name, env.name)):
-        return f"error: the {_label(variant, env)} environment is missing.{fix}"
-    recorded = _recorded_engine_requirement(variant, env) or ""
-    built_for = recorded.partition("==")[2] or "an unknown version"
-    return f"error: the {_label(variant, env)} environment was built for mship {built_for}, but this is {version}.{fix}"
+    return f"error: {stale_problem(variant, version)}.{fix}"
 
 
 def _run(cmd: list[str], what: str) -> None:
@@ -246,7 +255,23 @@ def _human_size(size: int) -> str:
     return f"{value:.1f}GB"
 
 
-def print_info(version: str) -> None:
+def describe_component(component: Component, variant: Variant) -> str:
+    """One line of `mship info`: the component's name, then its state and what goes with it."""
+    status = component.status(variant)
+    match status.state:
+        case State.PRESENT:
+            detail = f"{status.release}  {status.path}"
+        case State.MISSING:
+            detail = f"— run: mship bootstrap --{variant.name}"
+        case State.UNUSABLE:
+            detail = f"— {status.warning}"
+        case _:
+            detail = ""
+    return f"{component.name:<20} {status.state.value}  {detail}".rstrip()
+
+
+def print_info(version: str, components: Iterable[Component] = ()) -> None:
+    """The bootstrapper's report. *components* are what each provisioned variant that serves models is checked for."""
     print(f"mship (bootstrapper): {version}")
     print(f"python:               {sys.version.split()[0]} ({sys.executable})")
     print(f"MSHIP_HOME:           {paths.home()}")
@@ -259,9 +284,13 @@ def print_info(version: str) -> None:
     print("environments:")
     for name, size in envs:
         variant = VARIANTS[name]
-        stale = "" if is_current(variant, version) else "  (stale — re-run bootstrap)"
         loaders = installed_loaders(variant)
         extra = f"; extra loaders: {', '.join(loaders)} in {paths.extra_loaders_dir()}" if loaders else ""
-        print(f"  {name:<6} {size:>8}  {paths.env_dir(name)}{extra}{stale}")
+        print(f"  {name:<6} {size:>8}  {paths.env_dir(name)}{extra}")
+        if problem := stale_problem(variant, version):
+            print(f"    stale: {problem}; run: mship bootstrap --{name}")
+        if variant.serves_models:
+            for component in components:
+                print(f"    {describe_component(component, variant)}")
     if any(VARIANTS[name].requires_accelerator == "cuda" for name, _ in envs):
         print(f"cuda toolkit:         {'ok' if gates.find_nvcc() else 'missing nvcc'}")

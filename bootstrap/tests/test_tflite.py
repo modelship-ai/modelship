@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from mship_bootstrap import paths, tflite
+from mship_bootstrap.component import State
 from mship_bootstrap.errors import ProvisionError
 from mship_bootstrap.variants import VARIANTS
 
@@ -76,3 +77,18 @@ def test_engine_env_points_at_the_library(wheel):
     assert tflite.engine_env(VARIANTS["metal"]) == {}
     library = tflite.provision(VARIANTS["metal"])
     assert tflite.engine_env(VARIANTS["metal"]) == {"MSHIP_TFLITE_C_LIB": library}
+
+
+def test_status_follows_the_library(wheel, capsys):
+    missing = tflite.status(VARIANTS["metal"])
+    assert (missing.state, missing.release) == (State.MISSING, tflite._VERSION)
+    assert "mship bootstrap --metal" in missing.warning
+    library = tflite.provision(VARIANTS["metal"])
+    present = tflite.status(VARIANTS["metal"])
+    assert (present.state, present.path) == (State.PRESENT, library)
+    assert capsys.readouterr().err == ""
+
+
+def test_status_off_macos_says_it_is_not_needed(wheel, monkeypatch):
+    monkeypatch.setattr(tflite.platform, "system", lambda: "Linux")
+    assert tflite.status(VARIANTS["cpu"]).state is State.NOT_NEEDED

@@ -3,6 +3,7 @@ import os
 import pytest
 
 from mship_bootstrap import espeak_ng, paths
+from mship_bootstrap.component import State
 from mship_bootstrap.errors import ProvisionError
 from mship_bootstrap.variants import VARIANTS
 
@@ -104,3 +105,30 @@ def test_locate_never_downloads(release_dir, monkeypatch, capsys):
     assert "mship bootstrap --cpu" in capsys.readouterr().err
     _unpack(os.path.join(release_dir, "extracted"))
     assert espeak_ng.locate(_CPU) is not None
+
+
+def test_status_says_what_locate_would_warn_about_without_printing_it(release_dir, capsys):
+    status = espeak_ng.status(_CPU)
+    assert status.state is State.MISSING
+    assert status.release == espeak_ng._ESPEAK_NG_COMMIT[:10]
+    assert "mship bootstrap --cpu" in status.warning
+    assert capsys.readouterr().err == ""
+
+
+def test_status_of_a_complete_build_names_the_library(release_dir):
+    extract_dir = os.path.join(release_dir, "extracted")
+    _unpack(extract_dir)
+    status = espeak_ng.status(_CPU)
+    assert (status.state, status.path) == (State.PRESENT, os.path.join(extract_dir, "libespeak-ng.so"))
+
+
+def test_status_of_a_build_without_its_data_is_missing(release_dir):
+    extract_dir = os.path.join(release_dir, "extracted")
+    _unpack(extract_dir)
+    os.remove(os.path.join(extract_dir, "espeak-ng-data", "phondata"))
+    assert espeak_ng.status(_CPU).state is State.MISSING
+
+
+def test_status_without_a_build_for_the_platform(release_dir, monkeypatch):
+    monkeypatch.setattr(espeak_ng.platform, "machine", lambda: "riscv64")
+    assert espeak_ng.status(_CPU).state is State.UNAVAILABLE

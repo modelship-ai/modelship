@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from . import paths
 from .builds import remove_other_releases
-from .component import Component
+from .component import Component, State, Status
 from .errors import ProvisionError
 from .fetch import fetch_and_extract_archive
 from .variants import Variant
@@ -104,20 +104,32 @@ def provision(variant: Variant) -> EspeakNg:
     return found
 
 
+def status(variant: Variant) -> Status:
+    """Whether the build is there, without downloading or printing."""
+    return _look(variant)[0]
+
+
 def locate(variant: Variant) -> EspeakNg | None:
     """Same, but never downloads: for the commands that install nothing."""
+    current, found = _look(variant)
+    if current.warning:
+        print(f"warning: {current.warning}", file=sys.stderr)
+    return found
+
+
+def _look(variant: Variant) -> tuple[Status, EspeakNg | None]:
     build = _build()
     if build is None:
-        return None
+        return Status(State.UNAVAILABLE), None
+    release = _ESPEAK_NG_COMMIT[:10]
     found = _installed(variant, build)
     if _complete(found):
-        return found
-    print(
-        f"warning: no espeak-ng {_ESPEAK_NG_COMMIT[:10]} build under {_release_dir(variant)}; "
-        f"Kokoro text-to-speech will not work. Run: mship bootstrap --{variant.name}",
-        file=sys.stderr,
+        return Status(State.PRESENT, release, found.library), found
+    warning = (
+        f"no espeak-ng {release} build under {_release_dir(variant)}; "
+        f"Kokoro text-to-speech will not work. Run: mship bootstrap --{variant.name}"
     )
-    return None
+    return Status(State.MISSING, release, warning=warning), None
 
 
 def engine_env(variant: Variant) -> dict[str, str]:
@@ -125,4 +137,4 @@ def engine_env(variant: Variant) -> dict[str, str]:
     return {"MSHIP_ESPEAK_NG_LIB": found.library, "MSHIP_ESPEAK_NG_DATA": found.data} if found else {}
 
 
-COMPONENT = Component("espeak-ng", provision, engine_env)
+COMPONENT = Component("espeak-ng", provision, engine_env, status)
