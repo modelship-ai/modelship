@@ -14,6 +14,7 @@ class TestMarkdown:
             ("**Sure**, the `kitchen` lights are _on_.", "Sure, the kitchen lights are on."),
             ("## Steps\n- Buy milk\n> quoted", "Steps Buy milk quoted"),
             ("See [the docs](https://example.com) or ![a cat](cat.png).", "See the docs or a cat."),
+            ("Read [Paris](https://en.wikipedia.org/wiki/Paris_(city)) now.", "Read Paris now."),
             ("Call snake_case_name now.", "Call snake_case_name now."),
             ("| a | b |", "a b"),
             ("1. First\n2. Second", "1. First 2. Second"),

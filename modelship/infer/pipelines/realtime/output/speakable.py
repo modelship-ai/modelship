@@ -14,8 +14,8 @@ _URL = r"(?:https?://|www\.)[^\s<>]*[^\s<>.,;:!?)\]}'\"”’]"  # noqa: RUF001
 _RULES = (
     # code fences, with their language
     (re.compile(r"```[^\n]*"), " "),
-    # links and images, as their text
-    (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),
+    # links and images, as their text; the address may hold one level of parentheses
+    (re.compile(r"!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)"), r"\1"),
     # bare links
     (re.compile(_URL), " "),
     # HTML tags: a letter follows the `<`, so "a < b" stays
