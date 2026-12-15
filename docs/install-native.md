@@ -126,7 +126,7 @@ curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x
 echo "deb [signed-by=/usr/share/keyrings/cuda-keyring.gpg] https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/ /" \
   | sudo tee /etc/apt/sources.list.d/cuda.list
 sudo apt-get update && sudo apt-get install -y \
-  cuda-nvcc-13-0 cuda-cuobjdump-13-0 libcurand-dev-13-0
+  cuda-nvcc-13-2 cuda-cuobjdump-13-2 libcurand-dev-13-2
 ```
 
 `nvcc` does not need to be on `PATH` — those packages create the `/usr/local/cuda`

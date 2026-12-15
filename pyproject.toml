@@ -63,9 +63,10 @@ metal = [
 cuda = [
     "pillow>=13.0.0",
     "nvidia-ml-py",
-    # libcudart and libcublas for the llama.cpp and stable-diffusion.cpp CUDA builds (nvidia/cu13/lib)
-    "nvidia-cuda-runtime>=13.0",
-    "nvidia-cublas>=13.0",
+    # libcudart and libcublas for the llama.cpp and stable-diffusion.cpp CUDA builds (nvidia/cu13/lib). A loader's
+    # torch finds them here first, so they stay in the CUDA 13.2 series torch's cu132 wheels are built against.
+    "nvidia-cuda-runtime>=13.2,<13.3",
+    "nvidia-cublas>=13.4,<13.5",
     "librosa>=0.11.0",
     "numba>=0.61.0",
     "soundfile>=0.13.0",
@@ -166,8 +167,8 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [[tool.uv.index]]
-name = "pytorch-cu130"
-url = "https://download.pytorch.org/whl/cu130"
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [[tool.uv.index]]
@@ -177,20 +178,19 @@ explicit = true
 
 [tool.uv.sources]
 torch = [
-  { index = "pytorch-cu130", extra = "vllm" },
-  { index = "pytorch-cu130", extra = "diffusers" },
+  { index = "pytorch-cu132", extra = "vllm" },
+  { index = "pytorch-cu132", extra = "diffusers" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 torchvision = [
-  { index = "pytorch-cu130", extra = "vllm" },
-  { index = "pytorch-cu130", extra = "diffusers" },
+  { index = "pytorch-cu132", extra = "vllm" },
+  { index = "pytorch-cu132", extra = "diffusers" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 # vllm pulls torchaudio in transitively, but uv applies sources only to direct
 # dependencies — hence the entries in the extras above. Without this it comes
 # from PyPI, which ships one CUDA-linked build that cannot load on a cpu install.
 torchaudio = [
-  { index = "pytorch-cu130", extra = "vllm" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 vllm = [
@@ -202,7 +202,15 @@ triton = [
 
 [tool.uv]
 required-version = "==0.12.23"
-override-dependencies = ["protobuf>=7.35.1,<8.0.0"]
+# vLLM 0.33 pins torchaudio 2.11.0, which the cu132 index lacks and which refuses to import beside a cu132 torch. The cuda
+# vllm env takes 2.11.1's cu132 wheel by URL (an override carries no `tool.uv.sources` index); the cpu one keeps 2.11.0.
+# Drop the three with the vLLM bump that pins 2.11.1.
+override-dependencies = [
+  "protobuf>=7.35.1,<8.0.0",
+  "torchaudio @ https://download.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_x86_64.whl ; extra == 'vllm' and platform_machine == 'x86_64'",
+  "torchaudio @ https://download.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_aarch64.whl ; extra == 'vllm' and platform_machine == 'aarch64'",
+  "torchaudio==2.11.0 ; extra == 'vllm-cpu'",
+]
 conflicts = [
   [
     { extra = "cuda" },

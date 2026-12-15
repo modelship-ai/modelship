@@ -14,7 +14,7 @@ from .launchers import BASE_ENV
 
 _PYPI_INDEX = "https://pypi.org/simple"
 _PYTORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
-_PYTORCH_CU130_INDEX = "https://download.pytorch.org/whl/cu130"
+_PYTORCH_CU132_INDEX = "https://download.pytorch.org/whl/cu132"
 # Embeds the vLLM version; bump alongside the `vllm` pin in the engine's pyproject.
 _VLLM_CPU_INDEX = "https://wheels.vllm.ai/0.33.0/cpu"
 
@@ -82,7 +82,7 @@ VARIANTS: dict[str, Variant] = {
     "cuda": Variant(
         name="cuda",
         extras=("cuda",),
-        index_args=_index_args(_PYTORCH_CU130_INDEX),
+        index_args=_index_args(_PYTORCH_CU132_INDEX),
         requires_accelerator="cuda",
         serves_models=True,
         summary="NVIDIA GPU node (vLLM, Diffusers, llama.cpp GPU offload)",

@@ -1637,13 +1637,14 @@ torch==2.14.0+cpu ; sys_platform == 'linux' \
     #   torchvision
     #   vllm
     #   xgrammar
-torchaudio==2.11.0+cpu ; sys_platform == 'linux' \
+torchaudio==2.11.0 ; (platform_machine != 'aarch64' and platform_machine != 's390x' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (platform_machine == 'ppc64le' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (platform_machine == 'riscv64' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') \
+    --hash=sha256:a1cf1acc883bee9cb906a933572fed6a8a933f86ef34e9ea7d803f72317e8c1b
+    # via mship-engine
+torchaudio==2.11.0+cpu ; (platform_machine != 'ppc64le' and platform_machine != 'riscv64' and sys_platform != 'darwin') or (platform_machine == 'aarch64' and sys_platform == 'darwin') or (platform_machine == 's390x' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'darwin') or sys_platform == 'emscripten' or sys_platform == 'win32' \
     --hash=sha256:2354248848d06a9ae1e7a12165f800f0dda7df60ecac9fca892322b722b922c0 \
     --hash=sha256:95d517bd1a0a28dacd1c37550ced95cab64f3a7a4ef9b8219b41049388a71163 \
     --hash=sha256:b9dd2c6ac144001dc6dac38b564c1de73ac26ef0c195d5037c4a94990b0e2b5a
-    # via
-    #   mship-engine
-    #   vllm
+    # via mship-engine
 torchcodec==0.15.0 ; platform_machine != 'ppc64le' and platform_machine != 'riscv64' and sys_platform == 'linux' \
     --hash=sha256:3a4b24012f7a7fe962dfee8f06d9c91e9e3fd1f4b6302fdb5b8884a02aca3f37 \
     --hash=sha256:589e127778870c691d8977c08311bf57c4fecb9eb56fa52cf29d9671fe78eb72 \
