@@ -123,6 +123,7 @@ vllm-cpu = [
     "torchvision==0.29.2+cpu ; sys_platform == 'linux'",
     "torchaudio==2.11.1+cpu ; sys_platform == 'linux'",
     "transformers>=5.5.3",
+    "torchcodec>=0.16 ; sys_platform == 'linux'",
     "vllm==0.35.0+cpu ; sys_platform == 'linux'",
     "vllm[audio]==0.35.0+cpu ; sys_platform == 'linux'",
     "triton==3.8.0+cpu ; sys_platform == 'linux' and platform_machine == 'x86_64'",
@@ -186,6 +187,10 @@ torch = [
 torchvision = [
   { index = "pytorch-cu132", extra = "vllm" },
   { index = "pytorch-cu132", extra = "diffusers" },
+  { index = "pytorch-cpu", extra = "vllm-cpu" },
+]
+# PyPI's torchcodec 1.0.0 links CUDA libraries and fails to import beside the CPU torch; the cpu index has a 1.0.0+cpu build.
+torchcodec = [
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 # vllm pulls torchaudio in transitively, but uv applies sources only to direct

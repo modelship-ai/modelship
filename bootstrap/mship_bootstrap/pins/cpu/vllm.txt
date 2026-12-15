@@ -1684,12 +1684,18 @@ torchaudio==2.11.1+cpu ; sys_platform == 'linux' \
     # via
     #   mship-engine
     #   vllm
-torchcodec==1.0.0 ; platform_machine != 'ppc64le' and platform_machine != 'riscv64' and sys_platform == 'linux' \
-    --hash=sha256:7c9af80d753d575d2e0afe51e8ad9d8aed450ce8900bc9015e7139c77c3318f5 \
-    --hash=sha256:8c6e3b826fe8ba9250cf40887a728df15637a251edf0ee18dfee04f733b553da \
-    --hash=sha256:f75d205638f98528fc839e1664bedcbfc023fb85c3fb2acad45021a5a4fb3437 \
-    --hash=sha256:fe2a6d8b82bb4f84bad97bba0e4c4750abcf073633bdf03a1a40bb9809bf7b27
-    # via vllm
+torchcodec==1.0.0 ; (platform_machine == 'ppc64le' and sys_platform == 'linux') or (platform_machine == 'riscv64' and sys_platform == 'linux') \
+    --hash=sha256:7c9af80d753d575d2e0afe51e8ad9d8aed450ce8900bc9015e7139c77c3318f5
+    # via
+    #   mship-engine
+    #   vllm
+torchcodec==1.0.0+cpu ; platform_machine != 'ppc64le' and platform_machine != 'riscv64' and sys_platform == 'linux' \
+    --hash=sha256:95ea4a1fd683cd1e36a06f48593ff0470e907f587cc71bd01f6af4aa356e3e0c \
+    --hash=sha256:ca6c7909c2b824daabc0fc930684d7520c6560f45c51f86b4ee6881a0836d302 \
+    --hash=sha256:e31ce06c2712f4b8be91c5673c8bc8286610fa2f32b9c11b7db5075deaf66150
+    # via
+    #   mship-engine
+    #   vllm
 torchvision==0.29.2+cpu ; sys_platform == 'linux' \
     --hash=sha256:0be2f85933012cb487f844c7483665191653ee8684da89d6d0e34fd63c3a0a88 \
     --hash=sha256:84cb034b4ad99ccfda755270f6a7fff8a1c6694450e29880b99e4a60274e800b \
