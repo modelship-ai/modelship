@@ -316,20 +316,6 @@ class TestChatLlamaServer:
         parsed = json.loads(message.content)
         assert "answer" in parsed
 
-    def test_named_function_tool_choice_forces_that_function(self, client):
-        # The question asks for the other tool, so only forcing produces a get_time call.
-        completion = client.chat.completions.create(
-            model="chat-llama-server",
-            messages=[{"role": "user", "content": "What is the weather in Paris?"}],
-            tools=[_WEATHER_TOOL, _TIME_TOOL],
-            tool_choice={"type": "function", "function": {"name": "get_time"}},
-            max_tokens=512,  # headroom for the reasoning preamble to not crowd out the call
-            seed=1,
-        )
-        tool_calls = completion.choices[0].message.tool_calls
-        assert tool_calls, f"expected a forced tool call, got message={completion.choices[0].message!r}"
-        assert [call.function.name for call in tool_calls] == ["get_time"]
-
     def test_named_function_tool_choice_without_that_tool_is_refused(self, client):
         with pytest.raises(openai.BadRequestError):
             client.chat.completions.create(
@@ -388,6 +374,30 @@ class TestChatLlamaServer:
         assert re.fullmatch(rf"/tmp/mship-{os.getuid()}/{session}/llama-[0-9a-f]{{8}}\.sock", socket_path)
         assert socket_path in [c.laddr for c in server.net_connections(kind="unix")]
         assert not [c for c in server.net_connections(kind="inet") if c.status == psutil.CONN_LISTEN]
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestForcedToolChoiceLlamaServer:
+    """A named `tool_choice` forces that function; runs on the Qwen3 GGUF because Qwen3.5 ignores forcing."""
+
+    @pytest.fixture(autouse=True, scope="class")
+    def _deploy(self, model_deployer):
+        model_deployer.deploy("forced-tools-llama-server")
+
+    def test_named_function_tool_choice_forces_that_function(self, client):
+        # The question asks for the other tool, so only forcing produces a get_time call.
+        completion = client.chat.completions.create(
+            model="forced-tools-llama-server",
+            messages=[{"role": "user", "content": "What is the weather in Paris?"}],
+            tools=[_WEATHER_TOOL, _TIME_TOOL],
+            tool_choice={"type": "function", "function": {"name": "get_time"}},
+            max_tokens=512,
+            seed=1,
+        )
+        tool_calls = completion.choices[0].message.tool_calls
+        assert tool_calls, f"expected a forced tool call, got message={completion.choices[0].message!r}"
+        assert [call.function.name for call in tool_calls] == ["get_time"]
 
 
 @pytest.mark.integration
@@ -557,7 +567,16 @@ def test_deploy_with_inferred_model_name(client, model_deployer):
     gateway serves under."""
     ref = MODEL_CONFIGS["chat-llama-server-plain"]["model"]
     model_deployer.deploy_cli(
-        "--model", ref, "--model.loader", "llama_server", "--model.usecase", "generate", "--model.num-cpus", "1"
+        "--model",
+        ref,
+        "--model.loader",
+        "llama_server",
+        "--model.usecase",
+        "generate",
+        "--model.num-cpus",
+        "6",
+        "--model.llama-server-config.reasoning",
+        "off",
     )
 
     inferred = infer_model_name(ref)
@@ -582,7 +601,9 @@ class TestChatVlmLlamaServer:
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer):
         # chat-llama-server rides along with no mmproj — the rejection case.
-        model_deployer.deploy("chat-vlm-llama-server", "chat-llama-server")
+        model_deployer.deploy_raw(
+            [MODEL_CONFIGS["chat-vlm-llama-server"], {**MODEL_CONFIGS["chat-llama-server"], "num_cpus": 2}]
+        )
 
     @pytest.fixture(scope="class")
     def text_only_prompt_tokens(self, client) -> int:
@@ -609,7 +630,8 @@ class TestChatVlmLlamaServer:
             temperature=0.0,
         )
         assert completion.choices[0].message.content
-        assert completion.usage.prompt_tokens > text_only_prompt_tokens + 20
+        # The 64x64 test image is 16 patch tokens at the smallest mmproj encoders; a dropped image adds none.
+        assert completion.usage.prompt_tokens > text_only_prompt_tokens + 8
         assert "red" in completion.choices[0].message.content.lower()
 
     def test_image_url_streaming(self, client):
@@ -646,7 +668,7 @@ class TestChatVlmLlamaServer:
             max_output_tokens=16,
             temperature=0.0,
         )
-        assert response.usage.input_tokens > text_only_prompt_tokens + 20
+        assert response.usage.input_tokens > text_only_prompt_tokens + 8
         assert "red" in response.output_text.lower()
 
     def test_text_only_request_still_works(self, client):

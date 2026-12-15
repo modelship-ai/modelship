@@ -27,7 +27,7 @@ _PICKS = [
     ("tencent/Hunyuan-A13B-Instruct", None),
     ("openai/gpt-oss-20b", None),
     ("google/gemma-4-12B-it-qat-w4a16-ct", "gemma4"),
-    ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "qwen3_coder"),
+    ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "granite_toolcall_parser"),
     ("HuggingFaceTB/SmolLM3-3B", "hermes"),
     ("NousResearch/Hermes-3-Llama-3.1-8B", "hermes"),
     ("unsloth/Llama-3.2-3B-Instruct", "llama3_json"),

@@ -17,10 +17,10 @@ VLLM = {**MODEL_CONFIGS["chat-capable"], "vllm_engine_kwargs": {"max_model_len":
 # Repeats PROMPT up to max_tokens; the 0.5B test model stops after a few tokens.
 LLAMA = {
     "name": "chat-llama-server-1b",
-    "model": "bartowski/Llama-3.2-1B-Instruct-GGUF:*Q4_K_M.gguf",
+    "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
     "usecase": "generate",
     "loader": "llama_server",
-    "num_cpus": 1,
+    "num_cpus": 6,
 }
 PROMPT = "Repeat the word 'hello' forever, separated by spaces. Never stop."
 MAX_TOKENS = {VLLM["name"]: 30000, LLAMA["name"]: 4000}

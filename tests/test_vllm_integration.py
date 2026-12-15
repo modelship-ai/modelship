@@ -151,7 +151,7 @@ class TestChatCapable:
             model="chat-capable",
             messages=[{"role": "user", "content": "What is the capital of France?"}],
             response_format={"type": "json_object"},
-            max_tokens=64,
+            max_tokens=256,
         )
         content = completion.choices[0].message.content
         assert content
@@ -176,7 +176,7 @@ class TestChatCapable:
                 "type": "json_schema",
                 "json_schema": {"name": "location", "schema": schema, "strict": True},
             },
-            max_tokens=64,
+            max_tokens=256,
         )
         content = completion.choices[0].message.content
         assert content
@@ -200,7 +200,7 @@ class TestChatCapable:
                 "type": "json_schema",
                 "json_schema": {"name": "answer", "schema": schema, "strict": True},
             },
-            max_tokens=64,
+            max_tokens=256,
             stream=True,
         )
         chunks = []
@@ -392,7 +392,7 @@ class TestIdentityScopedPrefixCache:
 
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer):
-        model_deployer.deploy("chat-capable")
+        model_deployer.deploy("chat-prefix-cache")
 
     # Long enough to span multiple KV-cache blocks (16 tokens each) for an unambiguous hit.
     _PROMPT = "Summarize in one word: " + "Ray Serve is a scalable model serving library built on Ray. " * 8
@@ -400,7 +400,7 @@ class TestIdentityScopedPrefixCache:
     def test_prefix_cache_hit_scoped_to_identity(self, client):
         def _cached_tokens(identity: str) -> int:
             completion = client.chat.completions.create(
-                model="chat-capable",
+                model="chat-prefix-cache",
                 messages=[{"role": "user", "content": self._PROMPT}],
                 max_tokens=8,
                 extra_headers={"X-Mship-Test-Identity": identity},

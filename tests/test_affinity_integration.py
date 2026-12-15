@@ -24,7 +24,9 @@ _IDENTITY_HEADER = "X-Mship-Test-Identity"
 _MODEL = {
     **MODEL_CONFIGS["chat-llama-server-plain"],
     "num_replicas": 2,
-    "llama_server_config": {"n_ctx": 4096},
+    # Two replicas must fit the test box together.
+    "num_cpus": 2,
+    "llama_server_config": {"reasoning": "off", "n_ctx": 4096},
 }
 
 pytestmark = [pytest.mark.integration, pytest.mark.llama_server, pytest.mark.own_head]
