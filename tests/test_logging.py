@@ -4,9 +4,10 @@ import json
 import logging
 import os
 import socket
+import sys
 from importlib.metadata import entry_points
 from logging.handlers import SysLogHandler
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from ray.serve._private.logging_utils import configure_component_logger
@@ -422,6 +423,34 @@ class TestOtelSetup:
         captured = capsys.readouterr()
         assert "opentelemetry packages are not installed" in captured.err
         assert len(root.handlers) == 1
+
+    def test_attaches_the_otel_handler(self, monkeypatch):
+        names = (
+            "opentelemetry.exporter.otlp.proto.grpc.log_exporter",
+            "opentelemetry.instrumentation.logging.handler",
+            "opentelemetry.sdk.logs",
+            "opentelemetry.sdk.logs.export",
+            "opentelemetry.sdk.resources",
+        )
+        modules = {name: MagicMock() for name in names}
+        handler = logging.NullHandler()
+        modules["opentelemetry.instrumentation.logging.handler"].LoggingHandler.return_value = handler
+        for name, module in modules.items():
+            monkeypatch.setitem(sys.modules, name, module)
+        monkeypatch.delenv("RAY_TRACING_ENABLED", raising=False)
+        root = logging.getLogger("modelship")
+        root.handlers.clear()
+
+        _setup_otel(root, "http://collector:4317", logging.INFO)
+
+        assert root.handlers == [handler]
+        exporter = modules["opentelemetry.exporter.otlp.proto.grpc.log_exporter"].OTLPLogExporter
+        exporter.assert_called_once_with(endpoint="http://collector:4317", insecure=True)
+        provider = modules["opentelemetry.sdk.logs"].LoggerProvider.return_value
+        modules["opentelemetry.instrumentation.logging.handler"].LoggingHandler.assert_called_once_with(
+            level=logging.INFO, logger_provider=provider
+        )
+        assert os.environ["RAY_TRACING_ENABLED"] == "1"
 
     @patch.dict(os.environ, {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317"})
     @patch("modelship.logging._setup_otel")

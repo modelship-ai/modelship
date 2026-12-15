@@ -19,9 +19,14 @@ def _pinned(variant: Variant, env: Env) -> dict[str, str]:
     """Package name to version for every pin of *env*."""
     pinned = {}
     for line in engine.read_pins(variant, env).splitlines():
-        if "==" not in line or line.startswith((" ", "#")):
+        if line.startswith((" ", "#")):
             continue
-        pkg, _, rest = line.partition("==")
+        if " @ " in line:
+            pkg, _, rest = line.partition(" @ ")
+        elif "==" in line:
+            pkg, _, rest = line.partition("==")
+        else:
+            continue
         pinned[pkg.strip()] = rest.split()[0].rstrip("\\").strip().split(";")[0].strip()
     return pinned
 
@@ -93,9 +98,9 @@ class TestPins:
 
     def test_only_accelerator_packages_differ_across_variants(self):
         """uv resolves conflicting extras independently, so variants may diverge."""
-        # torch/torchvision/torchaudio/vllm differ by local version (+cpu vs +cu130).
-        # setuptools is build-time only.
-        expected = {"torch", "torchvision", "torchaudio", "vllm", "setuptools"}
+        # torch/torchvision/torchaudio/torchcodec/vllm differ by local version (+cpu vs +cu132); triton is a URL pin
+        # on cpu only. setuptools is build-time only.
+        expected = {"torch", "torchvision", "torchaudio", "torchcodec", "triton", "vllm", "setuptools"}
         differing = {pkg for pkg, versions in _pins_by_package().items() if len(set(versions.values())) > 1}
         assert differing == expected
 
@@ -119,7 +124,7 @@ class TestProvision:
 
     @pytest.mark.parametrize("name", sorted(VARIANTS))
     def test_local_version_pins_have_an_index_to_come_from(self, name, home):
-        """A `+cu130`/`+cpu` pin is absent from PyPI, so its index must be passed."""
+        """A `+cu132`/`+cpu` pin is absent from PyPI, so its index must be passed."""
         variant = VARIANTS[name]
         tags = {line.split("+")[1].split()[0].rstrip("\\") for line in _local_version_pins(variant)}
         with patch.object(engine, "_run") as run:

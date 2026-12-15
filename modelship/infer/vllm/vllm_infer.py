@@ -384,6 +384,8 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
             tokenizer=self.vllm_engine_kwargs.tokenizer,
             trust_remote_code=self.vllm_engine_kwargs.trust_remote_code,
             gpu_memory_utilization=self._gpu_memory_utilization,
+            # Off: the KV cache is sized from the memory budget that preflight and the GPU shares are computed against.
+            enable_extensible_kv_cache=False,
             distributed_executor_backend=distributed_executor_backend,
             enable_log_requests=self.vllm_engine_kwargs.enable_log_requests
             if self.vllm_engine_kwargs.enable_log_requests is not None

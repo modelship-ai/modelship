@@ -63,9 +63,10 @@ metal = [
 cuda = [
     "pillow>=13.0.0",
     "nvidia-ml-py",
-    # libcudart and libcublas for the llama.cpp and stable-diffusion.cpp CUDA builds (nvidia/cu13/lib)
-    "nvidia-cuda-runtime>=13.0",
-    "nvidia-cublas>=13.0",
+    # libcudart and libcublas for the llama.cpp and stable-diffusion.cpp CUDA builds (nvidia/cu13/lib). A loader's
+    # torch finds them here first, so they stay in the CUDA 13.2 series torch's cu132 wheels are built against.
+    "nvidia-cuda-runtime>=13.2,<13.3",
+    "nvidia-cublas>=13.4,<13.5",
     "librosa>=0.11.0",
     "numba>=0.61.0",
     "soundfile>=0.13.0",
@@ -105,8 +106,8 @@ vllm = [
     "torchaudio>=2.10.0",
     "transformers>=5.5.3",
     "flashinfer-python>=0.6.1",
-    "vllm==0.33.0",
-    "vllm[audio]==0.33.0",
+    "vllm==0.35.0",
+    "vllm[audio]==0.35.0",
     "bitsandbytes>=0.49.0",
 ]
 # Adds Diffusers on top of `cuda`: the cuda variant's diffusers env.
@@ -119,16 +120,18 @@ diffusers = [
 # Adds CPU-only vLLM on top of `cpu`: the cpu and vulkan variants' vllm env.
 vllm-cpu = [
     "torch==2.14.0+cpu ; sys_platform == 'linux'",
-    "torchvision==0.29.0+cpu ; sys_platform == 'linux'",
-    "torchaudio==2.11.0+cpu ; sys_platform == 'linux'",
+    "torchvision==0.29.2+cpu ; sys_platform == 'linux'",
+    "torchaudio==2.11.1+cpu ; sys_platform == 'linux'",
     "transformers>=5.5.3",
-    "vllm==0.33.0+cpu ; sys_platform == 'linux'",
-    "vllm[audio]==0.33.0+cpu ; sys_platform == 'linux'",
+    "torchcodec>=0.16 ; sys_platform == 'linux'",
+    "vllm==0.35.0+cpu ; sys_platform == 'linux'",
+    "vllm[audio]==0.35.0+cpu ; sys_platform == 'linux'",
     "triton==3.8.0+cpu ; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 otel = [
-    "opentelemetry-sdk>=1.20.0",
-    "opentelemetry-exporter-otlp>=1.20.0",
+    "opentelemetry-sdk>=1.46.0",
+    "opentelemetry-exporter-otlp>=1.46.0",
+    "opentelemetry-instrumentation-logging>=0.67b0",
 ]
 docs = [
     "mkdocs-material>=9.6.0",
@@ -166,31 +169,35 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [[tool.uv.index]]
-name = "pytorch-cu130"
-url = "https://download.pytorch.org/whl/cu130"
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [[tool.uv.index]]
 name = "vllm-cpu"
-url = "https://wheels.vllm.ai/0.33.0/cpu"
+url = "https://wheels.vllm.ai/0.35.0/cpu"
 explicit = true
 
 [tool.uv.sources]
 torch = [
-  { index = "pytorch-cu130", extra = "vllm" },
-  { index = "pytorch-cu130", extra = "diffusers" },
+  { index = "pytorch-cu132", extra = "vllm" },
+  { index = "pytorch-cu132", extra = "diffusers" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 torchvision = [
-  { index = "pytorch-cu130", extra = "vllm" },
-  { index = "pytorch-cu130", extra = "diffusers" },
+  { index = "pytorch-cu132", extra = "vllm" },
+  { index = "pytorch-cu132", extra = "diffusers" },
+  { index = "pytorch-cpu", extra = "vllm-cpu" },
+]
+# PyPI's torchcodec 1.0.0 links CUDA libraries and fails to import beside the CPU torch; the cpu index has a 1.0.0+cpu build.
+torchcodec = [
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 # vllm pulls torchaudio in transitively, but uv applies sources only to direct
 # dependencies — hence the entries in the extras above. Without this it comes
 # from PyPI, which ships one CUDA-linked build that cannot load on a cpu install.
 torchaudio = [
-  { index = "pytorch-cu130", extra = "vllm" },
+  { index = "pytorch-cu132", extra = "vllm" },
   { index = "pytorch-cpu", extra = "vllm-cpu" },
 ]
 vllm = [

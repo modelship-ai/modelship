@@ -18,8 +18,8 @@ from modelship.preflight._sliding_window import SlidingWindowInfo, fit_len_with_
 
 logger = get_logger("preflight.vllm")
 
-# vLLM default; KV cache is allocated in pages of `block_size` tokens.
-_DEFAULT_BLOCK_SIZE = 16
+# vLLM's `CacheConfig.DEFAULT_BLOCK_SIZE`; KV cache is allocated in pages of `block_size` tokens.
+_DEFAULT_BLOCK_SIZE = 64
 
 # Concurrency floor for hybrid/SSM models: vLLM parks a fixed recurrent-state
 # buffer per sequence slot (sized by max_num_seqs, not max_model_len).

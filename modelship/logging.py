@@ -233,8 +233,9 @@ def _setup_otel(root_logger: logging.Logger, endpoint: str, level: int) -> None:
         from opentelemetry.exporter.otlp.proto.grpc.log_exporter import (
             OTLPLogExporter,
         )
-        from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+        from opentelemetry.instrumentation.logging.handler import LoggingHandler
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
         from opentelemetry.sdk.resources import SERVICE_NAME, Resource
     except ImportError:
         root_logger.warning(

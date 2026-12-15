@@ -46,9 +46,13 @@ _READERS = [
     "minimax_m2",
     "nemotron_v3",
     "qwen3",
+    "ripple",
     "step3p5",
     "step5",
+    "zaya",
 ]
+# `ripple` reads the reply but not the tool call hermes writes.
+_READERS_OF_THE_CALL = [name for name in _READERS if name != "ripple"]
 
 
 def _tokenizer(reply: str = _REPLY, opening: str = _SWITCH) -> PreTrainedTokenizerFast:
@@ -107,7 +111,8 @@ class TestReasoningParsersReading:
 
     def test_the_parsers_that_also_read_the_tool_call(self):
         assert (
-            reasoning_parsers_reading(_tokenizer(), (_PROMPT, _ANSWER), (_PROMPT, _CALL), "hermes", False) == _READERS
+            reasoning_parsers_reading(_tokenizer(), (_PROMPT, _ANSWER), (_PROMPT, _CALL), "hermes", False)
+            == _READERS_OF_THE_CALL
         )
 
     def test_a_reply_no_parser_reads_gives_nothing(self):

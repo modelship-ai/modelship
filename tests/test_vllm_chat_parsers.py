@@ -57,6 +57,7 @@ def _build(
     class EngineArgs:
         def __init__(self, **kwargs: Any) -> None:
             started["served_model_name"] = kwargs["served_model_name"]
+            started["enable_extensible_kv_cache"] = kwargs.get("enable_extensible_kv_cache")
 
         def create_engine_config(self, usage_context: Any) -> Any:
             return SimpleNamespace(
@@ -100,6 +101,12 @@ def test_the_engine_serves_the_modelship_model_name(monkeypatch):
     _, started = _build(monkeypatch, config, _PLAIN_TEMPLATE)
 
     assert started["served_model_name"] == [config.name]
+
+
+def test_the_extensible_kv_cache_is_off(monkeypatch):
+    _, started = _build(monkeypatch, _config(), _PLAIN_TEMPLATE)
+
+    assert started["enable_extensible_kv_cache"] is False
 
 
 class TestEngineSockets:
