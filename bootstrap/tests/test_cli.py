@@ -44,7 +44,7 @@ def provisioned(tmp_path, monkeypatch):
             cli,
             "_COMPONENTS",
             tuple(
-                Component(c.name, MagicMock(), MagicMock(return_value=dict(_ENGINE_ENVS[c.name])))
+                Component(c.name, MagicMock(), MagicMock(return_value=dict(_ENGINE_ENVS[c.name])), MagicMock())
                 for c in cli._COMPONENTS
             ),
         ),

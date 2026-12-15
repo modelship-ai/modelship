@@ -5,6 +5,7 @@ import stat
 import pytest
 
 from mship_bootstrap import llama_cpp, paths, server_build
+from mship_bootstrap.component import State
 from mship_bootstrap.errors import ProvisionError
 from mship_bootstrap.variants import VARIANTS
 
@@ -211,3 +212,42 @@ def test_provision_fails_without_a_build_for_the_platform(release_dir, monkeypat
     monkeypatch.setattr(llama_cpp.platform, "machine", lambda: "riscv64")
     with pytest.raises(ProvisionError, match="no llama.cpp b\\d+ build for --cpu on Linux/riscv64"):
         llama_cpp.SERVER.provision(_CPU)
+
+
+def test_status_of_a_build_that_isnt_there(release_dir, capsys):
+    status = llama_cpp.SERVER.status(_CPU)
+    assert status.state is State.MISSING
+    assert status.release == llama_cpp._LLAMA_CPP_RELEASE
+    assert "mship bootstrap --cpu" in status.warning
+    assert capsys.readouterr().err == ""
+
+
+def test_status_of_a_usable_build_names_the_wrapper(release_dir):
+    _install_build(release_dir)
+    wrapper = os.path.join(release_dir, "llama-server.sh")
+    open(wrapper, "w").close()
+    os.chmod(wrapper, 0o755)
+    status = llama_cpp.SERVER.status(_CPU)
+    assert (status.state, status.path, status.warning) == (State.PRESENT, wrapper, "")
+
+
+def test_status_of_a_build_this_user_cannot_execute(release_dir):
+    binary = _install_build(release_dir, mode=0o644)
+    wrapper = os.path.join(release_dir, "llama-server.sh")
+    open(wrapper, "w").close()
+    os.chmod(wrapper, 0o755)
+    status = llama_cpp.SERVER.status(_CPU)
+    assert status.state is State.UNUSABLE
+    assert f"{binary} is not executable" in status.warning
+
+
+def test_status_of_a_binary_the_operator_names(release_dir, monkeypatch):
+    monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", "/opt/llama")
+    status = llama_cpp.SERVER.status(_CPU)
+    assert (status.state, status.path) == (State.PRESENT, "/opt/llama")
+    assert "MSHIP_LLAMA_SERVER_BIN" in status.release
+
+
+def test_status_without_a_build_for_the_platform(release_dir, monkeypatch):
+    monkeypatch.setattr(llama_cpp.platform, "machine", lambda: "riscv64")
+    assert llama_cpp.SERVER.status(_CPU).state is State.UNAVAILABLE

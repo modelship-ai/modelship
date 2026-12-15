@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # Answerable before any variant exists.
     if command == "info" and flag is None and not (os.environ.get("MSHIP_VARIANT") or "").strip():
-        engine.print_info(__version__)
+        engine.print_info(__version__, _COMPONENTS)
         return
 
     try:

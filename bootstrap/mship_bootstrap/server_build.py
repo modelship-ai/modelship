@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from . import paths
 from .builds import remove_other_releases
-from .component import Component
+from .component import Component, State, Status
 from .errors import ProvisionError
 from .fetch import fetch_and_extract_archive
 from .launchers import ensure_executable, write_script
@@ -61,7 +61,7 @@ class ArchiveServer:
     build: Callable[[Variant], Build | None]
 
     def component(self, name: str) -> Component:
-        return Component(name, self.provision, self.engine_env)
+        return Component(name, self.provision, self.engine_env, self.status)
 
     def provision(self, variant: Variant) -> str:
         """Downloads the build when it isn't there yet and writes its wrapper. Returns the wrapper's path."""
@@ -85,28 +85,31 @@ class ArchiveServer:
     def locate(self, variant: Variant) -> str | None:
         """The wrapper, never downloading or writing: a command other than `bootstrap` may run as a user that doesn't
         own the build. None, with a warning, when it can't be run."""
+        status = self.status(variant)
+        if status.warning:
+            print(f"warning: {status.warning}", file=sys.stderr)
+        return status.path if status.state is State.PRESENT else None
+
+    def status(self, variant: Variant) -> Status:
+        """Whether the wrapper can be run by this user, without downloading, writing or printing."""
         if explicit := os.environ.get(self.env_var):
-            return explicit
+            return Status(State.PRESENT, f"set by {self.env_var}", explicit)
         build = self.build(variant)
         if build is None:
-            return None
+            return Status(State.UNAVAILABLE)
         release_dir = self._release_dir(variant)
         wrapper, binary = os.path.join(release_dir, self.wrapper), self._binary(release_dir)
         if not (self._built(release_dir, build) and os.path.isfile(wrapper)):
-            print(
-                f"warning: no {self.title} build under {release_dir}; the {self.loader} loader will not work. "
-                f"Run: mship bootstrap --{variant.name}",
-                file=sys.stderr,
+            warning = (
+                f"no {self.title} build under {release_dir}; the {self.loader} loader will not work. "
+                f"Run: mship bootstrap --{variant.name}"
             )
-            return None
+            return Status(State.MISSING, self.release, warning=warning)
         for path in (wrapper, binary):
             if not os.access(path, os.X_OK):
-                print(
-                    f"warning: {path} is not executable by this user; the {self.loader} loader will not work.",
-                    file=sys.stderr,
-                )
-                return None
-        return wrapper
+                warning = f"{path} is not executable by this user; the {self.loader} loader will not work."
+                return Status(State.UNUSABLE, self.release, path, warning)
+        return Status(State.PRESENT, self.release, wrapper)
 
     def _install(self, variant: Variant, build: Build) -> str:
         release_dir = self._release_dir(variant)
