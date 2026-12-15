@@ -349,10 +349,24 @@ RED_IMAGE_DATA_URI = (
 MODEL_CONFIGS: dict[str, dict] = {
     "chat-capable": {
         "name": "chat-capable",
-        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
         "usecase": "generate",
         "loader": "vllm",
         # num_gpus is also wired into vllm's gpu_memory_utilization; 0.1 leaves no room for KV cache
+        "num_gpus": 0.5,
+        "vllm_engine_kwargs": {
+            "max_model_len": 2048,
+            # Qwen3.5 thinks unless the template is told not to; chat-reasoning is the one that does.
+            "default_chat_template_kwargs": {"enable_thinking": False},
+        },
+    },
+    "chat-prefix-cache": {
+        "name": "chat-prefix-cache",
+        # Attention only: vLLM keeps the prefix cache off or unusable for a hybrid model (Qwen3.5), and the
+        # identity-scoped prefix cache test needs real hits.
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "usecase": "generate",
+        "loader": "vllm",
         "num_gpus": 0.5,
         "vllm_engine_kwargs": {
             "max_model_len": 2048,
@@ -361,22 +375,27 @@ MODEL_CONFIGS: dict[str, dict] = {
     "chat-reasoning": {
         "name": "chat-reasoning",
         # Qwen3-0.6B natively emits <think>...</think>; max_model_len is bumped for reasoning headroom.
-        "model": "Qwen/Qwen3-0.6B",
+        "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
         "usecase": "generate",
         "loader": "vllm",
         "num_gpus": 0.5,
         "vllm_engine_kwargs": {
             "max_model_len": 4096,
+            # Qwen3.5 answers without thinking unless the template is told to.
+            "default_chat_template_kwargs": {"enable_thinking": True},
+            # Qwen3.5 thinks at length; the tests leave 512 tokens for the answer.
+            "thinking_token_budget": 256,
         },
     },
     "chat-vlm": {
         "name": "chat-vlm",
-        "model": "Qwen/Qwen3-VL-2B-Instruct",
+        "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
         "usecase": "generate",
         "loader": "vllm",
         "num_gpus": 1,
         "vllm_engine_kwargs": {
             "max_model_len": 8192,
+            "default_chat_template_kwargs": {"enable_thinking": False},
             "limit_mm_per_prompt": {"image": 2},
             "mm_processor_kwargs": {"min_pixels": 50176, "max_pixels": 200704},
         },
@@ -385,7 +404,7 @@ MODEL_CONFIGS: dict[str, dict] = {
         "name": "autoscale-llama",
         # Tiny CPU GGUF so the host can hold several replicas at once;
         # target_ongoing_requests=1 drives scale-out under light concurrent load.
-        "model": "lmstudio-community/Qwen3-0.6B-GGUF:*Q4_K_M.gguf",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
         "num_cpus": 1,
@@ -396,65 +415,84 @@ MODEL_CONFIGS: dict[str, dict] = {
             "upscale_delay_s": 2,
             "downscale_delay_s": 10,
         },
-        "llama_server_config": {"n_ctx": 4096},
+        "llama_server_config": {"reasoning": "off", "n_ctx": 4096},
     },
     "chat-llama-server": {
         "name": "chat-llama-server",
         # parallel: 4 gives multi-slot concurrency; n_ctx is per-slot (launched with
         # -c n_ctx*parallel).
-        "model": "lmstudio-community/Qwen3-0.6B-GGUF:*Q4_K_M.gguf",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
-        "num_cpus": 2,
+        "num_cpus": 6,
         "llama_server_config": {
             "n_ctx": 4096,
             "parallel": 4,
+            # Qwen3.5 thinks at length; the tests leave 512 tokens for the answer.
+            "reasoning_budget": 256,
         },
     },
     "chat-vlm-llama-server": {
         "name": "chat-vlm-llama-server",
         # Smallest GGUF VLM that fits a CPU deploy; mmproj is what gates image input.
-        "model": "ggml-org/SmolVLM-256M-Instruct-GGUF:SmolVLM-256M-Instruct-Q8_0.gguf",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
-        "num_cpus": 2,
+        "num_cpus": 6,
         "llama_server_config": {
-            "mmproj": "ggml-org/SmolVLM-256M-Instruct-GGUF:mmproj-SmolVLM-256M-Instruct-Q8_0.gguf",
+            "reasoning": "off",
+            "mmproj": "unsloth/Qwen3.5-4B-MTP-GGUF:mmproj-F16.gguf",
             "n_ctx": 4096,
         },
     },
     "chat-llama-server-plain": {
         "name": "chat-llama-server-plain",
         # Same GGUF as chat-llama-server but without a <think> preamble; needed for response_format tests.
-        "model": "lmstudio-community/Qwen2.5-0.5B-Instruct-GGUF:*Q4_K_M.gguf",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
-        "num_cpus": 1,
+        "llama_server_config": {"reasoning": "off"},
+        "num_cpus": 6,
+    },
+    "forced-tools-llama-server": {
+        "name": "forced-tools-llama-server",
+        # Qwen3.5 ignores a named or required tool_choice on llama-server (it picks the tool it likes, b12981); Qwen3's
+        # JSON tool format honours it, so the tests that force a call run on this one.
+        "model": "lmstudio-community/Qwen3-0.6B-GGUF:*Q4_K_M.gguf",
+        "usecase": "generate",
+        "loader": "llama_server",
+        "llama_server_config": {"reasoning": "off", "n_ctx": 4096},
+        "num_cpus": 2,
     },
     "chat-llama-server-gpu": {
         "name": "chat-llama-server-gpu",
         # Same GGUF as chat-llama-server-plain, on a whole GPU (exercises the -ngl offload path).
-        "model": "lmstudio-community/Qwen2.5-0.5B-Instruct-GGUF:*Q4_K_M.gguf",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
+        "llama_server_config": {"reasoning": "off"},
         "num_gpus": 1,
         "num_cpus": 1,
     },
     "frac-share-vllm": {
-        # Paired with frac-share-llama-server (0.6 + 0.3 = 0.9). No vllm_engine_kwargs
-        # — preflight sizes max_model_len from num_gpus alone.
+        # Paired with frac-share-llama-server (0.6 + 0.3 = 0.9). No max_model_len
+        # — preflight sizes it from num_gpus alone.
         "name": "frac-share-vllm",
-        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
         "usecase": "generate",
         "loader": "vllm",
         "num_gpus": 0.6,
+        "vllm_engine_kwargs": {
+            "default_chat_template_kwargs": {"enable_thinking": False},
+        },
     },
     "frac-share-llama-server": {
         # Paired with frac-share-vllm. Same GGUF as chat-llama-server-gpu, fractional.
         "name": "frac-share-llama-server",
-        "model": "lmstudio-community/Qwen2.5-0.5B-Instruct-GGUF:*Q4_K_M.gguf",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
+        "llama_server_config": {"reasoning": "off"},
         "num_gpus": 0.3,
     },
     "embed-model-llama-server": {
@@ -482,7 +520,7 @@ MODEL_CONFIGS: dict[str, dict] = {
         "model": "unsloth/gemma-4-E2B-it-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
-        "num_cpus": 2,
+        "num_cpus": 6,
         "preflight": False,
         "llama_server_config": {
             "n_ctx": 4096,
@@ -497,10 +535,10 @@ MODEL_CONFIGS: dict[str, dict] = {
     "mtp-in-model-llama-server": {
         "name": "mtp-in-model-llama-server",
         # The MTP layers are in the model's own GGUF.
-        "model": "unsloth/Qwen3.5-0.8B-MTP-GGUF:*Q4_K_M.gguf",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
-        "num_cpus": 2,
+        "num_cpus": 6,
         "preflight": False,
         "llama_server_config": {
             "n_ctx": 4096,
@@ -563,7 +601,8 @@ MODEL_CONFIGS: dict[str, dict] = {
     },
     "image-model": {
         "name": "image-model",
-        "model": "stabilityai/sd-turbo",
+        # A distilled SD 1.x, 1 GiB against sd-turbo's 12: the tests check the image's size and format, never its content.
+        "model": "segmind/tiny-sd",
         "usecase": "image",
         "loader": "diffusers",
         "num_gpus": 1,

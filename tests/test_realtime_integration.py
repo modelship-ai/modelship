@@ -38,6 +38,12 @@ CHAT = {
     "realtime_config": {"llm": LLM["name"], "session_defaults": {"instructions": "Answer in one short sentence."}},
 }
 TTS = MODEL_CONFIGS["tts-model"]
+# The MCP tests force a tool call, which Qwen3.5 ignores on llama-server.
+FORCING_LLM = MODEL_CONFIGS["forced-tools-llama-server"]
+FORCING_CHAT = {
+    **CHAT,
+    "realtime_config": {**CHAT["realtime_config"], "llm": FORCING_LLM["name"]},
+}
 
 
 def _app(raw: dict) -> str:
@@ -233,6 +239,7 @@ class TestTextConversation:
         _until(ws, "response.output_text.delta")
         _send(ws, {"type": "response.cancel"})
         cancelled = _until(ws, "response.done")[-1]["response"]
+        _say(ws, "Now just say hello.")
         _send(ws, {"type": "response.create", "response": {"max_output_tokens": 16}})
         again = _until(ws, "response.done")[-1]["response"]
         assert cancelled["status"] == "cancelled"
@@ -282,12 +289,12 @@ class TestMcpTools:
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer, tmp_path_factory, dice_server):
         config = tmp_path_factory.mktemp("realtime-mcp") / "models.yaml"
-        model = {**LLM, "mcp_servers": ["dice", "ask"]}
+        model = {**FORCING_LLM, "mcp_servers": ["dice", "ask"]}
         servers = [
             {"name": "dice", "url": dice_server, "require_approval": "never"},
             {"name": "ask", "url": dice_server, "require_approval": "always"},
         ]
-        document = {"models": [model], "pipelines": [CHAT], "mcp": {"servers": servers}}
+        document = {"models": [model], "pipelines": [FORCING_CHAT], "mcp": {"servers": servers}}
         config.write_text(yaml.dump(document))
         model_deployer.run("--config", str(config), "--reconcile", log_name="realtime-mcp")
         model_deployer.forget()

@@ -11,7 +11,7 @@ import pytest
 @pytest.mark.diffusers
 @pytest.mark.cuda
 class TestImage:
-    """One sd-turbo deployment backs all three endpoints (weight-shared via
+    """One tiny-sd deployment backs all three endpoints (weight-shared via
     from_pipe); the generated image is reused as input for edit/variation calls."""
 
     SIZE = "512x512"
