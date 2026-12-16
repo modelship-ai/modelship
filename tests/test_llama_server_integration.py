@@ -116,6 +116,18 @@ class TestChatLlamaServer:
         assert content
         assert "Paris" in content
 
+    def test_a_request_the_gateway_refuses_is_a_400_in_openais_shape(self):
+        response = httpx.post(f"{OPENAI_API_BASE}/chat/completions", json={"model": "chat-llama-server"}, timeout=60)
+        assert response.status_code == 400, response.text
+        assert response.json() == {
+            "error": {
+                "message": "Missing required parameter: 'messages'.",
+                "type": "invalid_request_error",
+                "param": "messages",
+                "code": "missing_required_parameter",
+            }
+        }
+
     def test_tool_calling_llama_server_loader(self, client):
         """Round-trip a tool call through llama-server's own hermes-style
         parser (`--jinja`, auto-detected from the GGUF's chat template)."""
