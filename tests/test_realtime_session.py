@@ -634,6 +634,26 @@ class TestEvents:
             error = ws.receive_json()["error"]
         assert (error["type"], error["code"], error["param"]) == ("invalid_request_error", code, param)
 
+    @pytest.mark.parametrize(
+        ("item", "code", "param", "message"),
+        [
+            (
+                {"type": "mcp_list_tools", "id": "x"},
+                "invalid_value",
+                "item.type",
+                "Invalid value: 'mcp_list_tools'. Supported values are: 'message', 'function_call', "
+                "'function_call_output' and 'mcp_approval_response'.",
+            ),
+            ({"id": "x"}, "missing_required_parameter", "item.type", "Missing required parameter: 'item.type'."),
+        ],
+    )
+    def test_an_item_of_a_type_the_session_does_not_take_is_an_error(self, item, code, param, message):
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
+            _open(ws)
+            ws.send_json({"type": "conversation.item.create", "item": item})
+            error = ws.receive_json()["error"]
+        assert (error["code"], error["param"], error["message"]) == (code, param, message)
+
     def test_a_binary_frame_is_an_error(self):
         with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             _open(ws)
@@ -688,7 +708,7 @@ class TestConversation:
         [
             ({"type": "function_call", "name": "f"}, "missing_required_parameter", "item.arguments"),
             ({"type": "function_call_output", "output": "on"}, "missing_required_parameter", "item.call_id"),
-            ({"type": "mcp_call", "name": "f"}, "invalid_value", "item"),
+            ({"type": "mcp_call", "name": "f"}, "invalid_value", "item.type"),
             (
                 {"type": "message", "role": "user", "content": [{"type": "input_audio", "audio": ""}]},
                 "invalid_value",
@@ -697,10 +717,10 @@ class TestConversation:
             (
                 {"type": "message", "role": "user", "content": [{"type": "output_text", "text": "x"}]},
                 "invalid_value",
-                "item.content[0]",
+                "item.content[0].type",
             ),
-            ({"type": "message", "role": "tool", "content": []}, "invalid_value", "item"),
-            ({"type": "image"}, "invalid_value", "item"),
+            ({"type": "message", "role": "tool", "content": []}, "invalid_value", "item.role"),
+            ({"type": "image"}, "invalid_value", "item.type"),
             ("hi", "invalid_type", "item"),
         ],
     )
@@ -866,7 +886,7 @@ class TestResponses:
             ws.send_json({"type": "response.create", "response": {"input": [{"type": "message", "role": "dog"}]}})
             bad = ws.receive_json()["error"]
         assert (unknown["code"], unknown["param"]) == ("item_not_found", "response.input[0].id")
-        assert (bad["code"], bad["param"]) == ("invalid_value", "response.input[0]")
+        assert (bad["code"], bad["param"]) == ("invalid_value", "response.input[0].role")
 
     def test_one_response_at_a_time(self):
         llm = _Llm(_answer("Thinking", finish=None))

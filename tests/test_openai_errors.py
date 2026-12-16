@@ -1,5 +1,7 @@
 """Tests for modelship.openai.utils.openai_errors: a pydantic error in OpenAI's code, param and words. No I/O."""
 
+from typing import Annotated, Literal
+
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -12,6 +14,14 @@ class _Inner(BaseModel):
     name: str = Field(pattern=r"^[a-z]+$")
 
 
+class _Circle(BaseModel):
+    type: Literal["circle"]
+
+
+class _Square(BaseModel):
+    type: Literal["square"]
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -21,6 +31,7 @@ class _Model(BaseModel):
     on: bool | None = None
     names: list[str] | None = None
     inner: _Inner | None = None
+    shape: Annotated[_Circle | _Square, Field(discriminator="type")] | None = None
 
 
 def _problem(**fields):
@@ -66,6 +77,20 @@ class TestProblemOf:
         error = exc_info.value.errors()[0]
         found = problem_of(error, "p.names", list_of="strings")
         assert found.message == "Invalid type for 'p.names': expected an array of strings, but got a string instead."
+
+    def test_an_unknown_tag_names_the_type_and_the_tags_it_takes(self):
+        assert _problem(shape={"type": "star"}) == (
+            "invalid_value",
+            "p.shape.type",
+            "Invalid value: 'star'. Supported values are: 'circle' and 'square'.",
+        )
+
+    def test_a_missing_tag_is_a_missing_type(self):
+        assert _problem(shape={}) == (
+            "missing_required_parameter",
+            "p.shape.type",
+            "Missing required parameter: 'p.shape.type'.",
+        )
 
     def test_an_empty_string(self):
         code, _, message = _problem(label="")

@@ -52,6 +52,8 @@ def problem_of(error: ErrorDetails, param: str, list_of: str = "") -> Problem:
         return Problem(f"Missing required parameter: {param!r}.", "missing_required_parameter", param)
     if kind == "extra_forbidden":
         return Problem(f"Unknown parameter: {param!r}.", "unknown_parameter", param)
+    if kind in ("union_tag_not_found", "union_tag_invalid") and not _is_computed(error):
+        return _tag_problem(error, param)
     if kind in _EXPECTED:
         expected = f"{_EXPECTED[kind]} of {list_of}" if kind == "list_type" and list_of else _EXPECTED[kind]
         message = f"Invalid type for {param!r}: expected {expected}, but got {given(error['input'])} instead."
@@ -72,6 +74,23 @@ def problem_of(error: ErrorDetails, param: str, list_of: str = "") -> Problem:
         values = str(error.get("ctx", {}).get("expected")).replace(" or ", " and ")
         return Problem(f"Invalid value: {error['input']!r}. Supported values are: {values}.", "invalid_value", param)
     return Problem(f"Invalid {param!r}: {error['msg']}", "invalid_value", param)
+
+
+def _is_computed(error: ErrorDetails) -> bool:
+    """Whether the union's tag comes from a function (pydantic names it ``_shape()``), not from a field of the input."""
+    return str(error.get("ctx", {}).get("discriminator", "")).endswith("()")
+
+
+def _tag_problem(error: ErrorDetails, param: str) -> Problem:
+    """OpenAI's problem for a tagged union whose tag field (``type``, ``role``) the client left out or gave a value the
+    union lacks."""
+    ctx = error.get("ctx", {})
+    tag = f"{param}.{str(ctx.get('discriminator')).strip(chr(39))}"
+    if error["type"] == "union_tag_not_found":
+        return Problem(f"Missing required parameter: {tag!r}.", "missing_required_parameter", tag)
+    tags = str(ctx.get("expected_tags")).split(", ")
+    values = tags[0] if len(tags) == 1 else f"{', '.join(tags[:-1])} and {tags[-1]}"
+    return Problem(f"Invalid value: {ctx.get('tag')!r}. Supported values are: {values}.", "invalid_value", tag)
 
 
 def given(value: Any) -> str:
