@@ -116,6 +116,17 @@ class TestWsTurns:
         assert line.endswith("chunks=2 last_chunk_final=True")
 
     @pytest.mark.asyncio
+    async def test_a_failed_turn_counts_both_of_its_final_frames(self, api, caplog):
+        failed = {"type": "response.failed", "sequence_number": 1, "response": {"status": "failed"}}
+        _wire(api, "m", _events({"type": "response.created", "sequence_number": 0}, failed))
+
+        with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
+            await api._run_ws_turn(_FakeWebSocket(), "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
+
+        [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
+        assert line.endswith("chunks=3 last_chunk_final=True")
+
+    @pytest.mark.asyncio
     async def test_store_not_false_persists_to_global_store_not_conn_cache(self, api):
         gen = _events(_terminal("resp_2"))
         _wire(api, "m", gen)

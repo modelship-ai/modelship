@@ -766,8 +766,8 @@ class ModelshipAPI:
                 # failure can still flip the terminal event to response.failed.
                 response_gen = turn.persisted(response_gen, self._state_store, identity)
             async for item in response_gen:
-                STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                 if isinstance(item, ErrorResponse):
+                    STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                     tally.observe(item)
                     await websocket.send_text(error_ws_frame(item))
                     tracker.chunk_sent(final=False)
@@ -775,9 +775,10 @@ class ModelshipAPI:
                 if not isinstance(item, dict):
                     continue  # pragma: no cover - ResponseObject is unreachable; WS always forces stream=True
                 for event in with_error_event(item):
+                    STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                     await websocket.send_text(json.dumps(event))
+                    tracker.chunk_sent(ending(event) is not None)
                 tally.observe(item)
-                tracker.chunk_sent(ending(item) is not None)
         except WebSocketDisconnect:
             left = True
         except Exception as exc:
