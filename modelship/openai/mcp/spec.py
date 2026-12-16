@@ -14,13 +14,13 @@ from modelship.openai.mcp.entry import ResponsesMcpEntry
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import create_error_response
 from modelship.openai.responses.errors import ResponsesApiError
-from modelship.openai.utils.openai_errors import given, param_path, problem_of
+from modelship.openai.utils.openai_errors import first_problem, given
 
 # the union members pydantic names in an error's location, which aren't part of the param path
 _POLICY_TAGS = frozenset({"names", "object", "mode"})
 
 
-def _refuse(message: str, *, param: str, code: str | None = None) -> ResponsesApiError:
+def _refuse(message: str, *, param: str | None, code: str | None = None) -> ResponsesApiError:
     return ResponsesApiError(
         create_error_response(
             message, err_type="invalid_request_error", status_code=HTTPStatus.BAD_REQUEST, param=param, code=code
@@ -31,13 +31,14 @@ def _refuse(message: str, *, param: str, code: str | None = None) -> ResponsesAp
 def _invalid_entry(error: ValidationError, index: int) -> ResponsesApiError:
     """The 400 for the first problem pydantic found in the entry at *index*. A header whose value isn't a string is
     named by ``headers``, as OpenAI names it."""
-    problem = error.errors()[0]
+    errors = error.errors()
+    problem = errors[0]
     loc = problem["loc"]
     if loc[:1] == ("headers",) and len(loc) > 1:
         param = f"tools[{index}].headers"
         message = f"Invalid type for {param!r}: expected string, but got {given(problem['input'])} instead."
         return _refuse(message, param=param, code="invalid_type")
-    found = problem_of(problem, param_path(f"tools[{index}]", loc, _POLICY_TAGS), list_of="strings")
+    found = first_problem(errors, f"tools[{index}]", _POLICY_TAGS, list_of="strings")
     return _refuse(found.message, param=found.param, code=found.code)
 
 

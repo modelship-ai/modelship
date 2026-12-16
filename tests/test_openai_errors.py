@@ -1,15 +1,25 @@
 """Tests for modelship.openai.utils.openai_errors: a pydantic error in OpenAI's code, param and words. No I/O."""
 
-import pytest
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from typing import Annotated, Literal
 
-from modelship.openai.utils.openai_errors import given, param_path, problem_of
+import pytest
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from modelship.openai.utils.openai_errors import first_problem, given, param_path, problem_of
 
 
 class _Inner(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     name: str = Field(pattern=r"^[a-z]+$")
+
+
+class _Circle(BaseModel):
+    type: Literal["circle"]
+
+
+class _Square(BaseModel):
+    type: Literal["square"]
 
 
 class _Model(BaseModel):
@@ -21,6 +31,7 @@ class _Model(BaseModel):
     on: bool | None = None
     names: list[str] | None = None
     inner: _Inner | None = None
+    shape: Annotated[_Circle | _Square, Field(discriminator="type")] | None = None
 
 
 def _problem(**fields):
@@ -66,6 +77,56 @@ class TestProblemOf:
         error = exc_info.value.errors()[0]
         found = problem_of(error, "p.names", list_of="strings")
         assert found.message == "Invalid type for 'p.names': expected an array of strings, but got a string instead."
+
+    def test_an_unknown_tag_names_the_type_and_the_tags_it_takes(self):
+        assert _problem(shape={"type": "star"}) == (
+            "invalid_value",
+            "p.shape.type",
+            "Invalid value: 'star'. Supported values are: 'circle' and 'square'.",
+        )
+
+    def test_a_missing_tag_is_a_missing_type(self):
+        assert _problem(shape={}) == (
+            "missing_required_parameter",
+            "p.shape.type",
+            "Missing required parameter: 'p.shape.type'.",
+        )
+
+    @pytest.mark.parametrize(
+        ("field", "value", "expected"),
+        [("count", "x", "an integer"), ("ratio", "x", "a number"), ("on", "x", "a boolean")],
+    )
+    def test_a_lax_models_parsing_error_is_a_wrong_type(self, field, value, expected):
+        class Lax(BaseModel):
+            count: int | None = None
+            ratio: float | None = None
+            on: bool | None = None
+
+        with pytest.raises(ValidationError) as exc_info:
+            Lax.model_validate({field: value})
+        found = first_problem(exc_info.value.errors())
+        assert (found.code, found.message) == (
+            "invalid_type",
+            f"Invalid type for '{field}': expected {expected}, but got a string instead.",
+        )
+
+    def test_a_check_on_the_whole_input_names_no_field(self):
+        class Whole(BaseModel):
+            @model_validator(mode="after")
+            def _check(self):
+                raise ValueError("Needs more.")
+
+        with pytest.raises(ValidationError) as exc_info:
+            Whole.model_validate({})
+        found = first_problem(exc_info.value.errors())
+        assert (found.code, found.param, found.message) == (None, None, "Needs more.")
+
+    def test_the_first_problem_drops_where_the_data_came_from(self):
+        with pytest.raises(ValidationError) as exc_info:
+            _Model.model_validate({})
+        errors = [{**exc_info.value.errors()[0], "loc": ("body", "label")}]
+        assert first_problem(errors, drop=1).param == "label"
+        assert first_problem(errors, "p", drop=1).param == "p.label"
 
     def test_an_empty_string(self):
         code, _, message = _problem(label="")

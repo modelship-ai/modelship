@@ -744,3 +744,81 @@ class TestPipelines:
         handle.realtime_close.options.return_value.remote.assert_awaited_once_with("k1")
         await link.stop()
         stream.cancel.assert_called_once_with()  # type: ignore[attr-defined]
+
+
+class TestRequestValidationErrors:
+    """A request FastAPI refuses answers 400 in OpenAI's error shape, through the gateway's own handler."""
+
+    @staticmethod
+    def _client():
+        from typing import Annotated
+
+        from fastapi import Form
+        from fastapi.testclient import TestClient
+
+        from modelship.openai.api import build_app
+        from modelship.openai.protocol import ChatCompletionRequest, ImageEditRequest
+
+        app = build_app()
+
+        @app.post("/v1/chat/completions")
+        async def chat(request: ChatCompletionRequest):
+            return {}
+
+        @app.post("/v1/images/edits")
+        async def edit(request: Annotated[ImageEditRequest, Form()]):
+            return {}
+
+        return TestClient(app)
+
+    @pytest.mark.parametrize(
+        ("path", "body", "code", "param", "message"),
+        [
+            (
+                "/v1/chat/completions",
+                {"model": "m"},
+                "missing_required_parameter",
+                "messages",
+                "Missing required parameter: 'messages'.",
+            ),
+            (
+                "/v1/chat/completions",
+                {"model": "m", "messages": "hi"},
+                "invalid_type",
+                "messages",
+                "Invalid type for 'messages': expected an array, but got a string instead.",
+            ),
+            (
+                "/v1/chat/completions",
+                {"model": "m", "messages": [], "temperature": "hot"},
+                "invalid_type",
+                "temperature",
+                "Invalid type for 'temperature': expected a number, but got a string instead.",
+            ),
+        ],
+    )
+    def test_a_bad_json_field_is_a_400_in_openais_shape(self, path, body, code, param, message):
+        resp = self._client().post(path, json=body)
+        assert resp.status_code == 400
+        assert resp.json() == {
+            "error": {"message": message, "type": "invalid_request_error", "param": param, "code": code}
+        }
+
+    def test_a_body_that_is_not_json(self):
+        resp = self._client().post(
+            "/v1/chat/completions", content=b"{nope", headers={"content-type": "application/json"}
+        )
+        error = resp.json()["error"]
+        assert resp.status_code == 400
+        assert error["message"].startswith("We could not parse the JSON body of your request.")
+        assert (error["type"], error["code"], error["param"]) == ("invalid_request_error", None, None)
+
+    def test_a_check_on_the_whole_form_answers_in_its_own_words(self):
+        resp = self._client().post("/v1/images/edits", data={"prompt": "add a sombrero", "model": "sdxl"})
+        assert resp.status_code == 400
+        assert resp.json()["error"] == {
+            "message": "Field required: provide 'image' (or 'image[]')",
+            "type": "invalid_request_error",
+            "param": None,
+            "code": None,
+        }
