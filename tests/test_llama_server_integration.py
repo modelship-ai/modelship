@@ -175,9 +175,8 @@ class TestChatLlamaServer:
             timeout=120,
         ) as response:
             assert response.status_code == 200
-            events = [
-                json.loads(line.removeprefix("data: ")) for line in response.iter_lines() if line.startswith("data: ")
-            ]
+            data = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+            events = [json.loads(item) for item in data if item != "[DONE]"]
         assert [event["type"] for event in events] == ["response.created", "response.in_progress", "response.failed"]
         assert events[-1]["response"]["error"]["code"] == "context_length_exceeded"
 
