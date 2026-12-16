@@ -18,6 +18,8 @@ from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy
 from modelship.logging import TRACE, get_logger
 from modelship.metrics import TIME_TO_FIRST_TOKEN_SECONDS
 from modelship.openai.protocol import (
+    INVALID_PROMPT,
+    SERVER_ERROR,
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionStreamResponse,
@@ -323,10 +325,10 @@ class BaseInfer[Prepared](ABC):
                 logger.info("responses request %s aborted: client disconnected", request_id)
                 return
             except Exception as exc:
-                message, code = client_error(exc), "invalid_prompt"
+                message, code = client_error(exc), INVALID_PROMPT
                 if message is None:
                     logger.exception("responses request %s failed mid-stream", request_id)
-                    message, code = "Internal error during generation", "server_error"
+                    message, code = "Internal error during generation", SERVER_ERROR
                 for event in translator.fail(message, code):
                     yield event
                 return

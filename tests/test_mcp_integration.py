@@ -5,7 +5,6 @@ a configured MCP server, an in-process one over plain-HTTP streamable HTTP, hits
 
 import asyncio
 import contextlib
-import json
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -16,7 +15,7 @@ import pytest
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from tests.conftest import MODEL_CONFIGS
+from tests.conftest import MODEL_CONFIGS, iter_sse_events
 
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
 _PORT = 8934
@@ -34,18 +33,6 @@ def _poll_until_terminal(client, response_id: str, *, timeout_s: float = 60.0, i
             return resp
         time.sleep(interval_s)
     raise AssertionError(f"response {response_id} did not reach a terminal status within {timeout_s}s")
-
-
-def _sse_events(lines) -> list[dict[str, Any]]:
-    """The events of an SSE stream's raw lines, each with its `type` taken from its `event:` line when its data has none."""
-    events: list[dict[str, Any]] = []
-    event_type = None
-    for line in lines:
-        if line.startswith("event: "):
-            event_type = line.removeprefix("event: ")
-        elif line.startswith("data: ") and line != "data: [DONE]":
-            events.append({"type": event_type, **json.loads(line.removeprefix("data: "))})
-    return events
 
 
 @contextlib.contextmanager
@@ -278,7 +265,7 @@ class TestMcpRefusalIntegration:
             timeout=120,
         ) as response:
             assert response.status_code == 200, response.read()
-            events = _sse_events(response.iter_lines())
+            events = list(iter_sse_events(response.iter_lines()))
 
         types = [e["type"] for e in events]
         assert types[0] == "response.created"

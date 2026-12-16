@@ -104,9 +104,26 @@ def server_error(status_code: HTTPStatus | int = HTTPStatus.INTERNAL_SERVER_ERRO
     )
 
 
+# The codes a ``response.failed`` carries: the request is at fault, or the server is.
+INVALID_PROMPT = "invalid_prompt"
+SERVER_ERROR = "server_error"
+
+
 def response_error_code(error: ErrorResponse) -> str:
     """The ``response.failed`` code for *error*: ``invalid_prompt`` when the request is at fault."""
-    return "invalid_prompt" if error._http_status < 500 else "server_error"
+    return INVALID_PROMPT if error._http_status < 500 else SERVER_ERROR
+
+
+def failure_error_response(code: str, message: str) -> ErrorResponse:
+    """The error a ``response.failed`` of *code* and *message* is, the inverse of :func:`response_error_code`: a
+    refused prompt is an ``invalid_request_error``, anything else a ``server_error``."""
+    refused = code == INVALID_PROMPT
+    return create_error_response(
+        message,
+        err_type="invalid_request_error" if refused else SERVER_ERROR,
+        status_code=HTTPStatus.BAD_REQUEST if refused else HTTPStatus.INTERNAL_SERVER_ERROR,
+        code=code,
+    )
 
 
 def client_safe(item: Any) -> Any:
@@ -124,21 +141,24 @@ def client_safe(item: Any) -> Any:
     if isinstance(item, dict) and item.get("type") == "response.failed":
         response = item.get("response") or {}
         error = response.get("error") or {}
-        if error.get("code") == "invalid_prompt":
+        if error.get("code") == INVALID_PROMPT:
             return item
         logger.warning("Server error replaced for the client: %s", error.get("message"))
-        safe = {"code": "server_error", "message": server_error().error.message}
+        safe = {"code": SERVER_ERROR, "message": server_error().error.message}
         return {**item, "response": {**response, "error": safe}}
     return item
 
 
 __all__ = [
     "ERROR_SSE_PREFIX",
+    "INVALID_PROMPT",
+    "SERVER_ERROR",
     "ErrorInfo",
     "ErrorResponse",
     "client_safe",
     "create_error_response",
     "encode_error_sse",
+    "failure_error_response",
     "server_error",
     "validation_error_from_cause",
 ]

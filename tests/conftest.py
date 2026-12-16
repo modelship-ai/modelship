@@ -309,6 +309,21 @@ def wait_for_no_ray_node(timeout_s: float = 120) -> set[str]:
 CLUSTER_TOKEN = secrets.token_hex(16)
 
 
+def iter_sse_events(lines):
+    """Parse raw SSE lines (as yielded by `httpx.Response.iter_lines`) into event dicts."""
+    event_type = None
+    for line in lines:
+        if line.startswith("event: "):
+            event_type = line[len("event: ") :]
+        elif line.startswith("data: "):
+            data = line[len("data: ") :]
+            if data == "[DONE]":
+                return
+            payload = json.loads(data)
+            payload.setdefault("type", event_type)
+            yield payload
+
+
 def cluster_env(**extra: str) -> dict[str, str]:
     return {**os.environ, "MSHIP_RAY_AUTH_TOKEN": CLUSTER_TOKEN, **extra}
 

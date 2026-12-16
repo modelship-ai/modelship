@@ -38,7 +38,7 @@ from typing import Any, Literal
 
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.chat import ChatCompletionStreamResponse, DeltaToolCall
-from modelship.openai.protocol.error import ErrorResponse
+from modelship.openai.protocol.error import SERVER_ERROR, ErrorResponse, failure_error_response
 from modelship.openai.protocol.responses.adapter import (
     _status_for,
     _usage_from_chat,
@@ -75,19 +75,14 @@ def ending(item: Any) -> Literal["finished", "failed"] | None:
 
 
 def error_event_of(failed: dict[str, Any]) -> dict[str, Any]:
-    """The ``error`` event OpenAI sends just before a ``response.failed``: the same code and message, nested under
-    ``error`` with the ``type`` its code implies (a refused prompt is the caller's, anything else the server's) and
-    no ``param``. It takes *failed*'s sequence number, which :func:`with_error_event` moves up by one."""
+    """The ``error`` event OpenAI sends just before a ``response.failed``: the same code and message, as the error
+    object every other error is (nested, ``param`` null). It takes *failed*'s sequence number, which
+    :func:`with_error_event` moves up by one."""
     error = (failed.get("response") or {}).get("error") or {}
-    code = error.get("code") or "server_error"
+    info = failure_error_response(error.get("code") or SERVER_ERROR, error.get("message") or "").error
     return {
         "type": ERROR_EVENT_TYPE,
-        "error": {
-            "type": "invalid_request_error" if code == "invalid_prompt" else "server_error",
-            "code": code,
-            "message": error.get("message") or "",
-            "param": None,
-        },
+        "error": info.model_dump(mode="json"),
         "sequence_number": failed.get("sequence_number", 0),
     }
 
@@ -116,7 +111,7 @@ def store_failure_event(terminal_payload: dict[str, Any], message: str) -> dict[
     response = {
         **(terminal_payload.get("response") or {}),
         "status": "failed",
-        "error": {"code": "server_error", "message": message},
+        "error": {"code": SERVER_ERROR, "message": message},
     }
     return {
         "type": "response.failed",
@@ -148,7 +143,7 @@ def failure_event_from_frames(created_frame: Any, last_frame: Any, message: str,
     model, the last frame the sequence number this one must follow. Output is dropped —
     the frames carry it as deltas, not items."""
     response = dict(_frame_payload(created_frame).get("response") or {})
-    response.update(status="failed", error={"code": "server_error", "message": message}, output=[])
+    response.update(status="failed", error={"code": SERVER_ERROR, "message": message}, output=[])
     response.setdefault("object", "response")
     response.setdefault("id", f"resp_{random_uuid()}")
     response.setdefault("created_at", int(time.time()))

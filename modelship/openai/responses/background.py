@@ -12,7 +12,7 @@ from ray.serve.handle import DeploymentHandle
 from modelship.infer.infer_config import CallContext, get_disconnect_registry
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
-from modelship.openai.protocol import ErrorResponse, response_error_code, server_error
+from modelship.openai.protocol import SERVER_ERROR, ErrorResponse, response_error_code, server_error
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.adapter import build_response_object
 from modelship.openai.protocol.responses.streaming import ending
@@ -374,7 +374,7 @@ async def reconcile_staleness(store: StateStore, identity: str, response_id: str
     if alive:
         return record
     failed = _mark_failed(
-        response, "Background response orphaned: its worker stopped reporting progress.", "server_error"
+        response, "Background response orphaned: its worker stopped reporting progress.", SERVER_ERROR
     )
     try:
         await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=failed)

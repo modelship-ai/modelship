@@ -56,11 +56,14 @@ from modelship.openai.protocol.embeddings import (
 )
 from modelship.openai.protocol.error import (
     ERROR_SSE_PREFIX,
+    INVALID_PROMPT,
+    SERVER_ERROR,
     ErrorInfo,
     ErrorResponse,
     client_safe,
     create_error_response,
     encode_error_sse,
+    failure_error_response,
     response_error_code,
     server_error,
     validation_error_from_cause,
@@ -103,6 +106,8 @@ from modelship.openai.protocol.usage import CompletionTokenUsageInfo, PromptToke
 
 __all__ = [
     "ERROR_SSE_PREFIX",
+    "INVALID_PROMPT",
+    "SERVER_ERROR",
     "TERMINAL_EVENT_TYPES",
     "AudioResponseFormat",
     "ChatCompletionLogProb",
@@ -176,6 +181,7 @@ __all__ = [
     "encode_error_sse",
     "encode_sse_event",
     "error_ws_frame",
+    "failure_error_response",
     "failure_event_from_frames",
     "frame_sse",
     "random_uuid",

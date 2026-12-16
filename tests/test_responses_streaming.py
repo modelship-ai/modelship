@@ -442,6 +442,10 @@ class TestErrorEvent:
     def test_a_refused_prompt_is_an_invalid_request_error(self):
         assert error_event_of(self._failed("invalid_prompt"))["error"]["type"] == "invalid_request_error"
 
+    def test_a_failure_with_no_error_is_a_server_error(self):
+        event = error_event_of({"type": "response.failed", "sequence_number": 2, "response": {"status": "failed"}})
+        assert event["error"] == {"type": "server_error", "code": "server_error", "message": "", "param": None}
+
     def test_a_failure_goes_out_as_the_error_event_then_the_failure_one_number_up(self):
         events = list(with_error_event(self._failed("server_error")))
         assert [(e["type"], e["sequence_number"]) for e in events] == [("error", 5), ("response.failed", 6)]

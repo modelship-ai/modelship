@@ -9,6 +9,8 @@ import time
 import httpx
 import pytest
 
+from tests.conftest import iter_sse_events
+
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
 
 _TERMINAL_STATUSES = {"completed", "incomplete", "failed", "cancelled"}
@@ -23,21 +25,6 @@ def _poll_until_terminal(client, response_id: str, *, timeout_s: float = 60.0, i
             return resp
         time.sleep(interval_s)
     raise AssertionError(f"response {response_id} did not reach a terminal status within {timeout_s}s")
-
-
-def _iter_sse_events(lines):
-    """Parse raw SSE lines (as yielded by `httpx.Response.iter_lines`) into event dicts."""
-    event_type = None
-    for line in lines:
-        if line.startswith("event: "):
-            event_type = line[len("event: ") :]
-        elif line.startswith("data: "):
-            data = line[len("data: ") :]
-            if data == "[DONE]":
-                return
-            payload = json.loads(data)
-            payload.setdefault("type", event_type)
-            yield payload
 
 
 def _oversized_conversation() -> list[dict]:
@@ -594,7 +581,7 @@ class TestResponsesBackground:
             timeout=60,
         ) as response:
             assert response.status_code == 200, response.text
-            events = list(_iter_sse_events(response.iter_lines()))
+            events = list(iter_sse_events(response.iter_lines()))
 
         types = [e["type"] for e in events]
         assert types[0] == "response.created"
@@ -611,7 +598,7 @@ class TestResponsesBackground:
             json={"model": "chat-capable", "input": "Say hello in one word.", "background": True, "stream": True},
             timeout=60,
         ) as response:
-            for event in _iter_sse_events(response.iter_lines()):
+            for event in iter_sse_events(response.iter_lines()):
                 seen.append(event)
                 response_id = event["response"]["id"]
                 break  # simulate a disconnect right after the first event
@@ -625,7 +612,7 @@ class TestResponsesBackground:
             "GET", f"{OPENAI_API_BASE}/responses/{response_id}", params={"stream": "true", "starting_after": last_seq}
         ) as response:
             assert response.status_code == 200, response.text
-            resumed = list(_iter_sse_events(response.iter_lines()))
+            resumed = list(iter_sse_events(response.iter_lines()))
 
         assert resumed, "resume produced no events"
         assert resumed[-1]["type"] == "response.completed"
