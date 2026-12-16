@@ -5,7 +5,7 @@ import json
 from pydantic import ValidationError
 
 from modelship.openai.protocol.realtime import CLIENT_EVENTS, ClientEvent, RealtimeError
-from modelship.openai.utils.openai_errors import param_path, problem_of
+from modelship.openai.utils.openai_errors import first_problem
 
 # the union members pydantic names in a validation error's location; they aren't part of the client's param path
 _UNION_TAGS = frozenset(
@@ -69,7 +69,8 @@ def _missing(param: str) -> RealtimeError:
 
 def _invalid(error: ValidationError, accepted: list[str]) -> RealtimeError:
     """The error for a client event that isn't valid, from the first problem pydantic found in it."""
-    problem = error.errors()[0]
+    errors = error.errors()
+    problem = errors[0]
     if not problem["loc"]:
         if problem["type"] == "json_invalid":
             return RealtimeError(message="The event is not valid JSON.")
@@ -79,7 +80,7 @@ def _invalid(error: ValidationError, accepted: list[str]) -> RealtimeError:
             return _missing("type")
         return RealtimeError(message='An event is a JSON object with a "type".')
     # the location's first part is the event's type, which isn't part of the param path
-    found = problem_of(problem, param_path("", problem["loc"][1:], _UNION_TAGS))
+    found = first_problem(errors, skip=_UNION_TAGS, drop=1)
     return RealtimeError(message=found.message, code=found.code, param=found.param)
 
 

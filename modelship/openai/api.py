@@ -8,7 +8,6 @@ from http import HTTPStatus
 from typing import Annotated, Any, cast
 
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -74,6 +73,7 @@ from modelship.openai.responses.turn import ResponsesTurn, TurnTally
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils import affinity
 from modelship.openai.utils.audio import transcript_render_plan
+from modelship.openai.utils.openai_errors import first_problem
 from modelship.openai.utils.remote_stream import validation_error_of
 from modelship.openai.utils.responses import (
     build_compaction,
@@ -123,8 +123,11 @@ def build_app():
 
     @app.exception_handler(RequestValidationError)
     async def log_validation_error(request: Request, exc: RequestValidationError):
-        logger.warning("%s %s -> 422 validation error: %s", request.method, request.url.path, exc.errors())
-        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(exc.errors())})
+        found = first_problem(exc.errors(), drop=1)
+        logger.warning("%s %s -> 400: %s", request.method, request.url.path, found.message)
+        return _error_response(
+            create_error_response(found.message, status_code=HTTPStatus.BAD_REQUEST, param=found.param, code=found.code)
+        )
 
     @app.exception_handler(ResponsesApiError)
     async def log_responses_api_error(request: Request, exc: ResponsesApiError):

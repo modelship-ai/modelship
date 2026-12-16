@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,19 +17,29 @@ class Problem:
 
     message: str
     code: str | None
-    param: str
+    param: str | None
 
 
 # what pydantic's type errors expect, as OpenAI says it
 _EXPECTED = {
     "string_type": "a string",
     "int_type": "an integer",
+    "int_parsing": "an integer",
     "float_type": "a number",
+    "float_parsing": "a number",
     "bool_type": "a boolean",
+    "bool_parsing": "a boolean",
     "dict_type": "an object",
     "model_type": "an object",
     "list_type": "an array",
 }
+
+
+_NOT_JSON = (
+    "We could not parse the JSON body of your request. (HINT: This likely means you aren't using your HTTP library "
+    "correctly. The OpenAI API expects a JSON payload, but what was sent was not valid JSON. If you have trouble "
+    "figuring out how to fix this, please contact us through our help center at help.openai.com.)"
+)
 
 
 def param_path(prefix: str, loc: tuple[int | str, ...], skip: Collection[str] = ()) -> str:
@@ -42,6 +52,18 @@ def param_path(prefix: str, loc: tuple[int | str, ...], skip: Collection[str] = 
         elif part not in skip:
             path += f".{part}" if path else part
     return path
+
+
+def first_problem(
+    errors: Sequence[ErrorDetails], prefix: str = "", skip: Collection[str] = (), list_of: str = "", drop: int = 0
+) -> Problem:
+    """OpenAI's problem for the first of a validation's *errors*: its param path (see ``param_path``, which *prefix* and
+    *skip* go to) and its words (see ``problem_of``, which *list_of* goes to). *drop* is how many leading parts of its
+    location say where the data came from, not which field: FastAPI's ``body``, a Realtime event's type."""
+    error = errors[0]
+    if error["type"] == "json_invalid":
+        return Problem(_NOT_JSON, None, None)
+    return problem_of(error, param_path(prefix, error["loc"][drop:], skip), list_of)
 
 
 def problem_of(error: ErrorDetails, param: str, list_of: str = "") -> Problem:
@@ -73,6 +95,9 @@ def problem_of(error: ErrorDetails, param: str, list_of: str = "") -> Problem:
     if kind == "literal_error":
         values = str(error.get("ctx", {}).get("expected")).replace(" or ", " and ")
         return Problem(f"Invalid value: {error['input']!r}. Supported values are: {values}.", "invalid_value", param)
+    if not param:
+        # a check on the whole input, which names no field: its own words
+        return Problem(error["msg"].removeprefix("Value error, "), None, None)
     return Problem(f"Invalid {param!r}: {error['msg']}", "invalid_value", param)
 
 
@@ -110,4 +135,4 @@ def given(value: Any) -> str:
     return "an object"
 
 
-__all__ = ["Problem", "given", "param_path", "problem_of"]
+__all__ = ["Problem", "first_problem", "given", "param_path", "problem_of"]

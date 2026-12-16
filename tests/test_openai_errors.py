@@ -3,9 +3,9 @@
 from typing import Annotated, Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from modelship.openai.utils.openai_errors import given, param_path, problem_of
+from modelship.openai.utils.openai_errors import first_problem, given, param_path, problem_of
 
 
 class _Inner(BaseModel):
@@ -91,6 +91,42 @@ class TestProblemOf:
             "p.shape.type",
             "Missing required parameter: 'p.shape.type'.",
         )
+
+    @pytest.mark.parametrize(
+        ("field", "value", "expected"),
+        [("count", "x", "an integer"), ("ratio", "x", "a number"), ("on", "x", "a boolean")],
+    )
+    def test_a_lax_models_parsing_error_is_a_wrong_type(self, field, value, expected):
+        class Lax(BaseModel):
+            count: int | None = None
+            ratio: float | None = None
+            on: bool | None = None
+
+        with pytest.raises(ValidationError) as exc_info:
+            Lax.model_validate({field: value})
+        found = first_problem(exc_info.value.errors())
+        assert (found.code, found.message) == (
+            "invalid_type",
+            f"Invalid type for '{field}': expected {expected}, but got a string instead.",
+        )
+
+    def test_a_check_on_the_whole_input_names_no_field(self):
+        class Whole(BaseModel):
+            @model_validator(mode="after")
+            def _check(self):
+                raise ValueError("Needs more.")
+
+        with pytest.raises(ValidationError) as exc_info:
+            Whole.model_validate({})
+        found = first_problem(exc_info.value.errors())
+        assert (found.code, found.param, found.message) == (None, None, "Needs more.")
+
+    def test_the_first_problem_drops_where_the_data_came_from(self):
+        with pytest.raises(ValidationError) as exc_info:
+            _Model.model_validate({})
+        errors = [{**exc_info.value.errors()[0], "loc": ("body", "label")}]
+        assert first_problem(errors, drop=1).param == "label"
+        assert first_problem(errors, "p", drop=1).param == "p.label"
 
     def test_an_empty_string(self):
         code, _, message = _problem(label="")
