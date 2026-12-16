@@ -497,8 +497,8 @@ class TestHandleResponse:
 
     @pytest.mark.asyncio
     async def test_stream_error_for_responses_endpoint_yields_response_failed_event(self, api):
-        """Typed `event:` framing, and the event must continue the stream it terminates:
-        same response id, next sequence number."""
+        """Typed `event:` framing, and the events must continue the stream they terminate: same response id, next
+        sequence numbers, an `error` event first as OpenAI sends it."""
         import json
 
         from fastapi.responses import StreamingResponse
@@ -521,10 +521,14 @@ class TestHandleResponse:
 
         chunks = [chunk async for chunk in result.body_iterator]
         assert chunks[-1] == "data: [DONE]\n\n"
+        assert chunks[-3].startswith("event: error\n")
+        error_event = json.loads(chunks[-3].split("data: ", 1)[1])
+        assert error_event["sequence_number"] == 8
+        assert error_event["error"]["code"] == "server_error"
         error_chunk = chunks[-2]
         assert error_chunk.startswith("event: response.failed\n")
         event = json.loads(error_chunk.split("data: ", 1)[1])
-        assert event["sequence_number"] == 8
+        assert event["sequence_number"] == 9
         assert event["response"]["id"] == "resp_abc"
         assert event["response"]["model"] == "m"
         assert event["response"]["created_at"] == 1
@@ -547,8 +551,9 @@ class TestHandleResponse:
         assert isinstance(result, StreamingResponse)
 
         chunks = [chunk async for chunk in result.body_iterator]
+        assert json.loads(chunks[-3].split("data: ", 1)[1])["sequence_number"] == 0
         event = json.loads(chunks[-2].split("data: ", 1)[1])
-        assert event["sequence_number"] == 0
+        assert event["sequence_number"] == 1
         assert event["response"]["model"] == "test-model"
         assert event["response"]["id"].startswith("resp_")
         assert event["response"]["output"] == []

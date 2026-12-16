@@ -58,6 +58,7 @@ from modelship.openai.protocol.responses.schemas import (
 FINISHED_EVENT_TYPES = ("response.completed", "response.incomplete")
 FAILED_EVENT_TYPE = "response.failed"
 TERMINAL_EVENT_TYPES = (*FINISHED_EVENT_TYPES, FAILED_EVENT_TYPE)
+ERROR_EVENT_TYPE = "error"
 
 
 def ending(item: Any) -> Literal["finished", "failed"] | None:
@@ -71,6 +72,36 @@ def ending(item: Any) -> Literal["finished", "failed"] | None:
     if kind == FAILED_EVENT_TYPE:
         return "failed"
     return None
+
+
+def error_event_of(failed: dict[str, Any]) -> dict[str, Any]:
+    """The ``error`` event OpenAI sends just before a ``response.failed``: the same code and message, nested under
+    ``error`` with the ``type`` its code implies (a refused prompt is the caller's, anything else the server's) and
+    no ``param``. It takes *failed*'s sequence number, which :func:`with_error_event` moves up by one."""
+    error = (failed.get("response") or {}).get("error") or {}
+    code = error.get("code") or "server_error"
+    return {
+        "type": ERROR_EVENT_TYPE,
+        "error": {
+            "type": "invalid_request_error" if code == "invalid_prompt" else "server_error",
+            "code": code,
+            "message": error.get("message") or "",
+            "param": None,
+        },
+        "sequence_number": failed.get("sequence_number", 0),
+    }
+
+
+def with_error_event(event: Any) -> Iterator[Any]:
+    """*event* as the events a client is sent for it: a ``response.failed`` follows its ``error`` event, which takes
+    its sequence number and moves it up by one (nothing follows a terminal event, so no later number shifts); any
+    other item goes out as it is. Applied at each transport's edge, so no producer of a failure has to send both
+    and nothing stored holds the ``error`` event."""
+    if isinstance(event, dict) and event.get("type") == FAILED_EVENT_TYPE:
+        yield error_event_of(event)
+        yield {**event, "sequence_number": event.get("sequence_number", 0) + 1}
+    else:
+        yield event
 
 
 def store_failure_event(terminal_payload: dict[str, Any], message: str) -> dict[str, Any]:
@@ -147,7 +178,8 @@ async def frame_sse(gen: AsyncIterator[Any]) -> AsyncGenerator[Any, None]:
     framed_any = False
     async for item in gen:
         if isinstance(item, dict):
-            yield encode_sse_event(item)
+            for event in with_error_event(item):
+                yield encode_sse_event(event)
             framed_any = True
         else:
             yield item

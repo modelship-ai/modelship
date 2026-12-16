@@ -20,7 +20,14 @@ from modelship.openai.protocol import (
     UsageInfo,
     create_error_response,
 )
-from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator, ending, error_ws_frame, frame_sse
+from modelship.openai.protocol.responses.streaming import (
+    ResponsesStreamTranslator,
+    ending,
+    error_event_of,
+    error_ws_frame,
+    frame_sse,
+    with_error_event,
+)
 
 
 def _req(**overrides) -> ResponsesRequest:
@@ -412,3 +419,41 @@ class TestErrorWsFrame:
 )
 def test_ending_tells_how_an_item_ends_the_stream(item, expected):
     assert ending(item) == expected
+
+
+class TestErrorEvent:
+    """OpenAI sends an ``error`` event, nested, before a ``response.failed``; it takes the failed event's number."""
+
+    @staticmethod
+    def _failed(code: str, seq: int = 5) -> dict:
+        return {
+            "type": "response.failed",
+            "sequence_number": seq,
+            "response": {"status": "failed", "error": {"code": code, "message": "no"}},
+        }
+
+    def test_the_error_event_carries_the_failures_code_and_message(self):
+        assert error_event_of(self._failed("server_error")) == {
+            "type": "error",
+            "error": {"type": "server_error", "code": "server_error", "message": "no", "param": None},
+            "sequence_number": 5,
+        }
+
+    def test_a_refused_prompt_is_an_invalid_request_error(self):
+        assert error_event_of(self._failed("invalid_prompt"))["error"]["type"] == "invalid_request_error"
+
+    def test_a_failure_goes_out_as_the_error_event_then_the_failure_one_number_up(self):
+        events = list(with_error_event(self._failed("server_error")))
+        assert [(e["type"], e["sequence_number"]) for e in events] == [("error", 5), ("response.failed", 6)]
+
+    @pytest.mark.parametrize("item", [{"type": "response.completed", "sequence_number": 3}, "data: x", None])
+    def test_anything_else_goes_out_as_it_is(self, item):
+        assert list(with_error_event(item)) == [item]
+
+    @pytest.mark.asyncio
+    async def test_the_http_edge_frames_both_events_separately(self):
+        async def gen():
+            yield self._failed("invalid_prompt")
+
+        frames = [chunk async for chunk in frame_sse(gen())]
+        assert [f.split("\n", 1)[0] for f in frames] == ["event: error", "event: response.failed", "data: [DONE]"]

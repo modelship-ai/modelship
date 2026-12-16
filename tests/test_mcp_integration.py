@@ -5,6 +5,7 @@ a configured MCP server, an in-process one over plain-HTTP streamable HTTP, hits
 
 import asyncio
 import contextlib
+import json
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -33,6 +34,18 @@ def _poll_until_terminal(client, response_id: str, *, timeout_s: float = 60.0, i
             return resp
         time.sleep(interval_s)
     raise AssertionError(f"response {response_id} did not reach a terminal status within {timeout_s}s")
+
+
+def _sse_events(lines) -> list[dict[str, Any]]:
+    """The events of an SSE stream's raw lines, each with its `type` taken from its `event:` line when its data has none."""
+    events: list[dict[str, Any]] = []
+    event_type = None
+    for line in lines:
+        if line.startswith("event: "):
+            event_type = line.removeprefix("event: ")
+        elif line.startswith("data: ") and line != "data: [DONE]":
+            events.append({"type": event_type, **json.loads(line.removeprefix("data: "))})
+    return events
 
 
 @contextlib.contextmanager
@@ -229,6 +242,53 @@ class TestMcpIntegration:
         body = response.json()
         assert body["status"] == "failed"
         assert "far" in body["error"]["message"]
+
+
+# a context the prompt below overflows, so the model refuses it once the response has begun
+_SMALL_CONTEXT = {
+    **_MODEL,
+    "name": "chat-llama-server-small-context",
+    "llama_server_config": {**_MODEL["llama_server_config"], "n_ctx": 4096},
+    "mcp_servers": ["dice"],
+}
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestMcpRefusalIntegration:
+    """A model's refusal once a streamed response has begun, through the real gateway and MCP app."""
+
+    @pytest.fixture(autouse=True, scope="class")
+    def _deploy(self, model_deployer, dice_server):
+        server = {"name": "dice", "url": dice_server, "require_approval": "never"}
+        model_deployer.deploy_document([_SMALL_CONTEXT], {"servers": [server]}, slug="dice-small-context")
+
+    def test_a_refusal_after_the_listing_ends_with_an_error_event_then_response_failed(self):
+        """A streamed response has begun once its tools are listed, so the model's refusal of an over-long prompt
+        ends it the way OpenAI ends one: an `error` event, then `response.failed` one sequence number on."""
+        with httpx.stream(
+            "POST",
+            f"{OPENAI_API_BASE}/responses",
+            json={
+                "model": _SMALL_CONTEXT["name"],
+                "input": "The quick brown fox jumps over the lazy dog. " * 1000,
+                "max_output_tokens": 64,
+                "stream": True,
+            },
+            timeout=120,
+        ) as response:
+            assert response.status_code == 200, response.read()
+            events = _sse_events(response.iter_lines())
+
+        types = [e["type"] for e in events]
+        assert types[0] == "response.created"
+        assert "response.mcp_list_tools.completed" in types
+        assert types[-2:] == ["error", "response.failed"]
+        error, failed = events[-2:]
+        assert failed["sequence_number"] == error["sequence_number"] + 1
+        assert failed["response"]["status"] == "failed"
+        assert error["error"]["code"] == failed["response"]["error"]["code"]
+        assert error["error"]["message"] == failed["response"]["error"]["message"]
 
 
 # a long note the server gives every client: about 600 prompt tokens or more, however the model's tokenizer splits it

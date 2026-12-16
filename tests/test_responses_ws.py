@@ -206,7 +206,8 @@ class TestMcpRefusal:
         with patch("modelship.openai.mcp.executor.LocalExecutor.list_tools", fake_list):
             await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False, tools=[tool]), {}, MagicMock(), "req-1")
 
-        assert "error" not in ws.types
+        assert not any("status" in event for event in ws.events if event["type"] == "error")  # no error frame
+        assert ws.types[-2:] == ["error", "response.failed"]
         failed = ws.events[-1]
         assert failed["type"] == "response.failed"
         assert failed["response"]["error"] == {"code": "invalid_prompt", "message": "bad effort"}
@@ -523,7 +524,9 @@ class TestMidStreamFailures:
         ws = _FakeWebSocket()
         await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
 
-        assert ws.types == ["response.failed"]
+        assert ws.types == ["error", "response.failed"]
+        assert [event["sequence_number"] for event in ws.events] == [0, 1]
+        assert ws.events[0]["error"] == {"type": "server_error", "code": "server_error", "message": "", "param": None}
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
 
 
@@ -605,7 +608,7 @@ class TestClientLeaving:
         with pytest.raises(asyncio.CancelledError):
             await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
 
-        assert ws.types == ["response.failed"]
+        assert ws.types == ["error", "response.failed"]
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
 
 
