@@ -97,6 +97,35 @@ def encode_error_sse(error: ErrorResponse) -> str:
     return f"data: {json.dumps(error.model_dump(mode='json'))}\n\n"
 
 
+CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
+
+
+def context_length_error(context: int, prompt_tokens: int | None = None) -> ErrorResponse:
+    """OpenAI's chat refusal of a prompt that doesn't fit the model's *context* tokens, in its words with ``messages``
+    as the param. *prompt_tokens* is the prompt's size when the engine said; OpenAI always names it, so without one
+    the sentence that does is left out."""
+    size = f" However, your messages resulted in {prompt_tokens} tokens." if prompt_tokens is not None else ""
+    return create_error_response(
+        f"This model's maximum context length is {context} tokens.{size} Please reduce the length of the messages.",
+        status_code=HTTPStatus.BAD_REQUEST,
+        param="messages",
+        code=CONTEXT_LENGTH_EXCEEDED,
+    )
+
+
+def for_responses(error: ErrorResponse) -> ErrorResponse:
+    """*error* as the Responses API words it. A loader answers a prompt that doesn't fit the way chat does, and
+    OpenAI words that differently on ``/v1/responses`` (param ``input``); any other error is the same on both."""
+    if error.error.code != CONTEXT_LENGTH_EXCEEDED:
+        return error
+    return create_error_response(
+        "Your input exceeds the context window of this model. Please adjust your input and try again.",
+        status_code=HTTPStatus.BAD_REQUEST,
+        param="input",
+        code=CONTEXT_LENGTH_EXCEEDED,
+    )
+
+
 def server_error(status_code: HTTPStatus | int = HTTPStatus.INTERNAL_SERVER_ERROR) -> ErrorResponse:
     return create_error_response(
         f"The server had an error processing your request (request id: {request_id_var.get()}).",
@@ -105,7 +134,10 @@ def server_error(status_code: HTTPStatus | int = HTTPStatus.INTERNAL_SERVER_ERRO
 
 
 def response_error_code(error: ErrorResponse) -> str:
-    """The ``response.failed`` code for *error*: ``invalid_prompt`` when the request is at fault."""
+    """The ``response.failed`` code for *error*: ``context_length_exceeded`` for a prompt that doesn't fit, else
+    ``invalid_prompt`` when the request is at fault."""
+    if error.error.code == CONTEXT_LENGTH_EXCEEDED:
+        return CONTEXT_LENGTH_EXCEEDED
     return "invalid_prompt" if error._http_status < 500 else "server_error"
 
 
@@ -124,7 +156,7 @@ def client_safe(item: Any) -> Any:
     if isinstance(item, dict) and item.get("type") == "response.failed":
         response = item.get("response") or {}
         error = response.get("error") or {}
-        if error.get("code") == "invalid_prompt":
+        if error.get("code") in ("invalid_prompt", CONTEXT_LENGTH_EXCEEDED):
             return item
         logger.warning("Server error replaced for the client: %s", error.get("message"))
         safe = {"code": "server_error", "message": server_error().error.message}
@@ -133,12 +165,15 @@ def client_safe(item: Any) -> Any:
 
 
 __all__ = [
+    "CONTEXT_LENGTH_EXCEEDED",
     "ERROR_SSE_PREFIX",
     "ErrorInfo",
     "ErrorResponse",
     "client_safe",
+    "context_length_error",
     "create_error_response",
     "encode_error_sse",
+    "for_responses",
     "server_error",
     "validation_error_from_cause",
 ]

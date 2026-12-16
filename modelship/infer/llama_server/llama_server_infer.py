@@ -43,6 +43,7 @@ from modelship.openai.protocol import (
     ResponsesRequest,
     ToolCall,
     UsageInfo,
+    context_length_error,
     create_error_response,
     encode_error_sse,
 )
@@ -422,9 +423,9 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             resp = await self._client.post("/v1/chat/completions", json=payload)
             resp.raise_for_status()
         except httpx.HTTPStatusError as e:
-            detail = _extract_error_detail(e.response)
-            logger.warning("chat request %s failed: %s", request_id, detail)
-            return create_error_response(detail, status_code=e.response.status_code)
+            refusal = _refusal(e.response)
+            logger.warning("chat request %s failed: %s", request_id, _extract_error_detail(e.response))
+            return refusal
         except httpx.HTTPError as e:
             logger.warning("chat request %s failed: %s", request_id, e)
             return create_error_response(f"llama-server request failed: {e}", status_code=502)
@@ -467,7 +468,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             logger.info("chat request %s aborted: client disconnected", request_id)
             return create_error_response("Client disconnected")
         except _LlamaServerStreamError as e:
-            return create_error_response(str(e), status_code=e.status_code)
+            return e.error
         except httpx.HTTPError as e:
             logger.warning("chat request %s failed: %s", request_id, e)
             return create_error_response(f"llama-server request failed: {e}", err_type="api_error", status_code=502)
@@ -506,7 +507,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
                 yield encode_chat_sse_chunk(chunk)
             yield "data: [DONE]\n\n"
         except _LlamaServerStreamError as e:
-            yield encode_error_sse(create_error_response(str(e), status_code=e.status_code))
+            yield encode_error_sse(e.error)
             yield "data: [DONE]\n\n"
         except httpx.HTTPError as e:
             logger.warning("chat request %s failed mid-stream: %s", request_id, e)
@@ -775,19 +776,36 @@ class _LlamaServerStreamError(Exception):
     """A llama-server streaming request failed: refused with an HTTP error status, or failed after it started.
 
     Raised generically so both the chat and Responses streaming wrappers can
-    encode it in their own wire format (chat SSE error chunk vs a Responses
+    encode *error* in their own wire format (chat SSE error chunk vs a Responses
     `response.failed` event).
     """
 
-    def __init__(self, message: str, status_code: int):
-        super().__init__(message)
-        self.status_code = status_code
+    def __init__(self, error: ErrorResponse):
+        super().__init__(error.error.message)
+        self.error = error
 
 
-def _llama_stream_error(exc: Exception) -> str | None:
-    if isinstance(exc, _LlamaServerStreamError) and exc.status_code < 500:
-        return str(exc)
+def _llama_stream_error(exc: Exception) -> ErrorResponse | None:
+    if isinstance(exc, _LlamaServerStreamError) and exc.error._http_status < 500:
+        return exc.error
     return None
+
+
+def _llama_error(error: object, detail: str, status: int) -> ErrorResponse:
+    """The `ErrorResponse` for what llama-server reported: *error* is the `error` object it sent (if any), *detail*
+    its message and *status* its HTTP status. A prompt past the context is OpenAI's `context_length_exceeded`,
+    which llama-server names `exceed_context_size_error` and sends with both sizes."""
+    if isinstance(error, dict) and error.get("type") == "exceed_context_size_error":
+        context, prompt = error.get("n_ctx"), error.get("n_prompt_tokens")
+        if isinstance(context, int):
+            return context_length_error(context, prompt if isinstance(prompt, int) else None)
+    return create_error_response(detail, status_code=status)
+
+
+def _refusal(response: httpx.Response) -> ErrorResponse:
+    """The `ErrorResponse` for llama-server's HTTP error *response*."""
+    body = _parse_json_object(response) or {}
+    return _llama_error(body.get("error"), _extract_error_detail(response), response.status_code)
 
 
 async def _send_stream_request(client: httpx.AsyncClient, payload: dict[str, Any], request_id: str) -> httpx.Response:
@@ -799,9 +817,8 @@ async def _send_stream_request(client: httpx.AsyncClient, payload: dict[str, Any
             await response.aread()
         finally:
             await response.aclose()
-        detail = _extract_error_detail(response)
-        logger.warning("chat request %s failed: %s", request_id, detail)
-        raise _LlamaServerStreamError(detail, response.status_code)
+        logger.warning("chat request %s failed: %s", request_id, _extract_error_detail(response))
+        raise _LlamaServerStreamError(_refusal(response))
     return response
 
 
@@ -843,7 +860,11 @@ async def _raw_stream_chunks(
                 status = error_data.get("code") if isinstance(error_data, dict) else None
                 logger.warning("chat request %s failed mid-stream with error: %s", request_id, message)
                 raise _LlamaServerStreamError(
-                    message or "Unknown mid-stream error from llama-server", status if isinstance(status, int) else 500
+                    _llama_error(
+                        error_data,
+                        message or "Unknown mid-stream error from llama-server",
+                        status if isinstance(status, int) else 500,
+                    )
                 )
             if timings := data.get("timings"):
                 _report_timings(model_name, request_id, timings)

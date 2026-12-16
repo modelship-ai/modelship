@@ -55,12 +55,15 @@ from modelship.openai.protocol.embeddings import (
     EmbeddingResponseData,
 )
 from modelship.openai.protocol.error import (
+    CONTEXT_LENGTH_EXCEEDED,
     ERROR_SSE_PREFIX,
     ErrorInfo,
     ErrorResponse,
     client_safe,
+    context_length_error,
     create_error_response,
     encode_error_sse,
+    for_responses,
     response_error_code,
     server_error,
     validation_error_from_cause,
@@ -102,6 +105,7 @@ from modelship.openai.protocol.responses import (
 from modelship.openai.protocol.usage import CompletionTokenUsageInfo, PromptTokenUsageInfo, UsageInfo
 
 __all__ = [
+    "CONTEXT_LENGTH_EXCEEDED",
     "ERROR_SSE_PREFIX",
     "TERMINAL_EVENT_TYPES",
     "AudioResponseFormat",
@@ -172,11 +176,13 @@ __all__ = [
     "TranslationResponseVerbose",
     "UsageInfo",
     "client_safe",
+    "context_length_error",
     "create_error_response",
     "encode_error_sse",
     "encode_sse_event",
     "error_ws_frame",
     "failure_event_from_frames",
+    "for_responses",
     "frame_sse",
     "random_uuid",
     "response_error_code",

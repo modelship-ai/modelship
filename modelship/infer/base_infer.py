@@ -18,6 +18,7 @@ from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy
 from modelship.logging import TRACE, get_logger
 from modelship.metrics import TIME_TO_FIRST_TOKEN_SECONDS
 from modelship.openai.protocol import (
+    CONTEXT_LENGTH_EXCEEDED,
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionStreamResponse,
@@ -42,6 +43,8 @@ from modelship.openai.protocol import (
     TranslationResponse,
     TranslationResponseVerbose,
     create_error_response,
+    for_responses,
+    response_error_code,
 )
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError, responses_request_to_chat
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
@@ -91,6 +94,17 @@ class ContentSupport:
 
     image: bool
     audio: bool
+
+
+async def _failed_stream(
+    request: ResponsesRequest, error: ErrorResponse, response_id: str | None
+) -> AsyncGenerator[dict[str, Any], None]:
+    """The events of a response that fails before it says anything: created, then failed with *error*."""
+    translator = ResponsesStreamTranslator(request, response_id=response_id)
+    for event in translator.start():
+        yield event
+    for event in translator.fail(error.error.message, response_error_code(error)):
+        yield event
 
 
 class ClientDisconnectedError(Exception):
@@ -301,7 +315,7 @@ class BaseInfer[Prepared](ABC):
         *,
         request_id: str,
         raw_request: RawRequestProxy,
-        client_error: Callable[[Exception], str | None] = lambda _exc: None,
+        client_error: Callable[[Exception], ErrorResponse | None] = lambda _exc: None,
         response_id: str | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Drive a Responses event stream: start() -> process() per chunk ->
@@ -323,10 +337,13 @@ class BaseInfer[Prepared](ABC):
                 logger.info("responses request %s aborted: client disconnected", request_id)
                 return
             except Exception as exc:
-                message, code = client_error(exc), "invalid_prompt"
-                if message is None:
+                error = client_error(exc)
+                if error is None:
                     logger.exception("responses request %s failed mid-stream", request_id)
                     message, code = "Internal error during generation", "server_error"
+                else:
+                    error = for_responses(error)
+                    message, code = error.error.message, response_error_code(error)
                 for event in translator.fail(message, code):
                     yield event
                 return
@@ -501,10 +518,24 @@ class BaseInfer[Prepared](ABC):
         non-stream: a background run always sets `stream=True`)."""
         prepared = await self._prepare_responses(request, raw_request)
         if isinstance(prepared, ErrorResponse):
-            return prepared
+            return self._refused(request, prepared, response_id)
         if request.stream:
-            return await self._create_response_stream(request, prepared, raw_request, response_id=response_id)
-        return await self._create_response_no_stream(request, prepared, raw_request)
+            result = await self._create_response_stream(request, prepared, raw_request, response_id=response_id)
+        else:
+            result = await self._create_response_no_stream(request, prepared, raw_request)
+        return self._refused(request, result, response_id) if isinstance(result, ErrorResponse) else result
+
+    @staticmethod
+    def _refused(
+        request: ResponsesRequest, error: ErrorResponse, response_id: str | None
+    ) -> ErrorResponse | AsyncGenerator[dict[str, Any], None]:
+        """What a Responses request the loader refused gets: *error* in the words OpenAI uses on this endpoint. A
+        streamed request whose prompt doesn't fit is a stream that fails at once, as OpenAI answers it, not an HTTP
+        error."""
+        error = for_responses(error)
+        if request.stream and error.error.code == CONTEXT_LENGTH_EXCEEDED:
+            return _failed_stream(request, error, response_id)
+        return error
 
     async def _prepare_chat(
         self, request: ChatCompletionRequest, raw_request: RawRequestProxy

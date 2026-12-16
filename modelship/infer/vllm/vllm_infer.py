@@ -1,6 +1,7 @@
 import asyncio
 import io
 import os
+import re
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -80,6 +81,7 @@ from modelship.metrics import _ENABLED as _METRICS_ENABLED
 from modelship.openai.protocol import (
     ChatCompletionRequest,
     ChatCompletionResponse,
+    ChatCompletionStreamResponse,
     CompletionTokenUsageInfo,
     EmbeddingCompletionRequest,
     EmbeddingRequest,
@@ -95,6 +97,7 @@ from modelship.openai.protocol import (
     TranslationResponse,
     TranslationResponseVerbose,
     UsageInfo,
+    context_length_error,
     create_error_response,
     encode_error_sse,
 )
@@ -130,6 +133,8 @@ def _to_error_response(
 
     """
     if isinstance(err, VllmValidationError):
+        if (overflow := _context_overflow(err)) is not None:
+            return overflow
         base = err.args[0] if err.args else str(err)
         return create_error_response(
             message=base,
@@ -148,18 +153,49 @@ def _to_error_response(
     return create_error_response(err, err_type=err_type, status_code=status_code)
 
 
+# vLLM's refusals of a prompt that doesn't fit the context: at render time, its message names the context and its
+# parameter says what was counted; once the engine takes the prompt, only its message says anything
+_RENDERED_CONTEXT = re.compile(r"maximum context length is (\d+) tokens")
+_ENGINE_CONTEXT = re.compile(r"prompt \(length (\d+)\).*?longer than the maximum model length of (\d+)", re.DOTALL)
+
+
+def _context_overflow(err: VllmValidationError) -> ErrorResponse | None:
+    """OpenAI's `context_length_exceeded` for a prompt vLLM refuses as too long, None for any other refusal. Read
+    from vLLM's own words (`TestVllmContextOverflow` fails if a vLLM bump changes them): the parameter `input_tokens`
+    carries the prompt's size and `input_text` only its characters, so it has none."""
+    message = str(err.args[0] if err.args else err)
+    if err.parameter in ("input_tokens", "input_text"):
+        if (found := _RENDERED_CONTEXT.search(message)) is None:
+            return None
+        tokens = err.value if err.parameter == "input_tokens" and isinstance(err.value, int) else None
+        return context_length_error(int(found[1]), tokens)
+    if (found := _ENGINE_CONTEXT.search(message)) is not None:
+        return context_length_error(int(found[2]), int(found[1]))
+    return None
+
+
+async def _resume[T](
+    head: list[T], failure: Exception | None, rest: AsyncGenerator[T, None]
+) -> AsyncGenerator[T, None]:
+    """A stream whose first items (*head*) were already read: they come again, then *failure* if reading them
+    failed, else the rest of *rest*."""
+    for item in head:
+        yield item
+    if failure is not None:
+        raise failure
+    async for item in rest:
+        yield item
+
+
 def _from_vllm[T: BaseModel](target: type[T], result: BaseModel) -> T:
     return target.model_validate(result.model_dump(exclude_none=True))
 
 
-def _vllm_stream_error(exc: Exception) -> str | None:
+def _vllm_stream_error(exc: Exception) -> ErrorResponse | None:
     """`client_error` mapper for `BaseInfer._stream_responses`: a mid-stream
-    `VllmValidationError` is client-safe to relay verbatim; anything else falls
+    `VllmValidationError` is client-safe to relay; anything else falls
     through to the generic "Internal error during generation" message."""
-    if isinstance(exc, VllmValidationError):
-        base = exc.args[0] if exc.args else str(exc)
-        return str(base)
-    return None
+    return _to_error_response(exc) if isinstance(exc, VllmValidationError) else None
 
 
 def _deployment_summary(name: str, vllm_config: Any) -> list[str]:
@@ -738,18 +774,29 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         request: ChatCompletionRequest,
         prepared: _VllmPrepared,
         raw_request: RawRequestProxy,
-    ) -> AsyncGenerator[str, None]:
-        return self._stream_chat_completion(request, prepared, raw_request)
-
-    async def _stream_chat_completion(
-        self,
-        request: ChatCompletionRequest,
-        prepared: _VllmPrepared,
-        raw_request: RawRequestProxy,
-    ) -> AsyncGenerator[str, None]:
-        """Streaming chat path via `engine_ops`, bypassing `OpenAIServingChat`.
-        Rendering already succeeded in `_prepare_chat` — this only drives generation."""
+    ) -> ErrorResponse | AsyncGenerator[str, None]:
+        """Streaming chat path via `engine_ops`, bypassing `OpenAIServingChat`. Rendering already succeeded in
+        `_prepare_chat`, but the engine checks the prompt once more when it takes it: its refusal comes before
+        any chunk, so the first one is read here and the client gets an HTTP error, not a stream that fails."""
         request_id = f"chatcmpl-{base_request_id(raw_request)}"
+        chunks = self._chat_chunks(prepared, raw_request, request, request_id)
+        head: list[ChatCompletionStreamResponse] = []
+        failure: Exception | None = None
+        try:
+            head.append(await anext(chunks))
+        except StopAsyncIteration:
+            pass
+        except VllmValidationError as exc:
+            await chunks.aclose()
+            return _to_error_response(exc)
+        except Exception as exc:  # the stream's own handling reports it, as for a failure after the first chunk
+            failure = exc
+        return self._encode_chat_stream(request_id, _resume(head, failure, chunks))
+
+    def _chat_chunks(
+        self, prepared: _VllmPrepared, raw_request: RawRequestProxy, request: ChatCompletionRequest, request_id: str
+    ) -> AsyncGenerator[ChatCompletionStreamResponse, None]:
+        """The chunks of the streamed chat answer to *prepared*, ending when the client leaves."""
         vllm_request = prepared.vllm_request
         _trace_request(request_id, self.openai_serving_render, vllm_request, prepared.sampling_params)
 
@@ -769,7 +816,12 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         chunks = self.run_cancellable_stream(stream, raw_request)
         if logger.isEnabledFor(TRACE):
             chunks = _trace_chunks(chunks, request_id)
-        chunks = self._observe_first_token(chunks, raw_request)
+        return self._observe_first_token(chunks, raw_request)
+
+    async def _encode_chat_stream(
+        self, request_id: str, chunks: AsyncGenerator[ChatCompletionStreamResponse, None]
+    ) -> AsyncGenerator[str, None]:
+        """*chunks* as SSE, a failure along the way as an error chunk."""
         try:
             async for chunk in chunks:
                 yield encode_chat_sse_chunk(chunk)

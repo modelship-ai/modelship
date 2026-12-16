@@ -128,6 +128,59 @@ class TestChatLlamaServer:
             }
         }
 
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_a_prompt_past_the_context_is_context_length_exceeded_on_chat(self, stream):
+        # n_ctx is 4096 a slot; the prompt is far past it
+        response = httpx.post(
+            f"{OPENAI_API_BASE}/chat/completions",
+            json={
+                "model": "chat-llama-server",
+                "messages": [{"role": "user", "content": "word " * 8000}],
+                "stream": stream,
+            },
+            timeout=120,
+        )
+        error = response.json()["error"]
+        assert response.status_code == 400, response.text
+        assert (error["code"], error["param"], error["type"]) == (
+            "context_length_exceeded",
+            "messages",
+            "invalid_request_error",
+        )
+        assert re.fullmatch(
+            r"This model's maximum context length is 4096 tokens\. However, your messages resulted in \d+ tokens\. "
+            r"Please reduce the length of the messages\.",
+            error["message"],
+        )
+
+    def test_a_prompt_past_the_context_is_context_length_exceeded_on_responses(self):
+        response = httpx.post(
+            f"{OPENAI_API_BASE}/responses",
+            json={"model": "chat-llama-server", "input": "word " * 8000},
+            timeout=120,
+        )
+        error = response.json()["error"]
+        assert response.status_code == 400, response.text
+        assert (error["code"], error["param"], error["message"]) == (
+            "context_length_exceeded",
+            "input",
+            "Your input exceeds the context window of this model. Please adjust your input and try again.",
+        )
+
+    def test_a_streamed_response_past_the_context_fails_at_once(self):
+        with httpx.stream(
+            "POST",
+            f"{OPENAI_API_BASE}/responses",
+            json={"model": "chat-llama-server", "input": "word " * 8000, "stream": True},
+            timeout=120,
+        ) as response:
+            assert response.status_code == 200
+            events = [
+                json.loads(line.removeprefix("data: ")) for line in response.iter_lines() if line.startswith("data: ")
+            ]
+        assert [event["type"] for event in events] == ["response.created", "response.in_progress", "response.failed"]
+        assert events[-1]["response"]["error"]["code"] == "context_length_exceeded"
+
     def test_tool_calling_llama_server_loader(self, client):
         """Round-trip a tool call through llama-server's own hermes-style
         parser (`--jinja`, auto-detected from the GGUF's chat template)."""
