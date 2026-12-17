@@ -91,12 +91,20 @@ def with_error_event(event: Any) -> Iterator[Any]:
     """*event* as the events a client is sent for it: a ``response.failed`` follows its ``error`` event, which takes
     its sequence number and moves it up by one (nothing follows a terminal event, so no later number shifts); any
     other item goes out as it is. Applied at each transport's edge, so no producer of a failure has to send both
-    and nothing stored holds the ``error`` event."""
+    and nothing stored holds the ``error`` event. A terminal event re-sent from the stored response (a resumed
+    background stream) is not passed through it: its client may already have seen the ``error`` event."""
     if isinstance(event, dict) and event.get("type") == FAILED_EVENT_TYPE:
         yield error_event_of(event)
         yield {**event, "sequence_number": event.get("sequence_number", 0) + 1}
     else:
         yield event
+
+
+async def with_error_events(gen: AsyncIterator[Any]) -> AsyncGenerator[Any, None]:
+    """The items of *gen* as :func:`with_error_event` sends each."""
+    async for item in gen:
+        for event in with_error_event(item):
+            yield event
 
 
 def store_failure_event(terminal_payload: dict[str, Any], message: str) -> dict[str, Any]:
@@ -173,8 +181,7 @@ async def frame_sse(gen: AsyncIterator[Any]) -> AsyncGenerator[Any, None]:
     framed_any = False
     async for item in gen:
         if isinstance(item, dict):
-            for event in with_error_event(item):
-                yield encode_sse_event(event)
+            yield encode_sse_event(item)
             framed_any = True
         else:
             yield item

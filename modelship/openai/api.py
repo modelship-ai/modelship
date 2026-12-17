@@ -64,7 +64,12 @@ from modelship.openai.protocol import (
     server_error,
 )
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError
-from modelship.openai.protocol.responses.streaming import RESPONSE_FAILED_SSE_PREFIX, ending, with_error_event
+from modelship.openai.protocol.responses.streaming import (
+    RESPONSE_FAILED_SSE_PREFIX,
+    ending,
+    with_error_event,
+    with_error_events,
+)
 from modelship.openai.realtime_relay import serve_relay
 from modelship.openai.responses import background, persistence
 from modelship.openai.responses.errors import ResponsesApiError, background_store_false_error
@@ -618,7 +623,7 @@ class ModelshipAPI:
             if request.store is not False:
                 response_gen = turn.persisted(response_gen, self._state_store, identity)
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
-            return await self._handle_response(frame_sse(response_gen), tracker)
+            return await self._handle_response(frame_sse(with_error_events(response_gen)), tracker)
 
     @app.websocket("/v1/responses")
     async def responses_ws(self, websocket: WebSocket):

@@ -783,6 +783,36 @@ class TestBackgroundStream:
         assert events[-1]["type"] == "response.completed"
 
     @pytest.mark.asyncio
+    async def test_a_buffered_failure_is_sent_after_its_error_event(self, api):
+        await _stored_background(api, "resp_1", status="failed")
+        key = "responses-stream/unscoped/resp_1"
+        await api._state_store.append_async(key, 1, {"type": "response.created", "sequence_number": 0, "response": {}})
+        failed = {
+            "type": "response.failed",
+            "sequence_number": 1,
+            "response": {"status": "failed", "error": {"code": "server_error", "message": "no"}},
+        }
+        await api._state_store.append_async(key, 2, failed)
+
+        body = await _consume_body(await api.get_response("resp_1", _raw_request(), stream=True))
+
+        assert [(e["type"], e["sequence_number"]) for e in _parse_sse(body)] == [
+            ("response.created", 0),
+            ("error", 1),
+            ("response.failed", 2),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_resume_after_the_error_event_is_sent_the_failure_once_more_without_another(self, api):
+        # The buffer is gone once the terminal passed, so the failure is re-sent from the stored response; the client
+        # that resumes after its error event (sequence 1) must not be sent a second one.
+        await _stored_background(api, "resp_1", status="failed")
+
+        body = await _consume_body(await api.get_response("resp_1", _raw_request(), stream=True, starting_after=1))
+
+        assert [(e["type"], e["sequence_number"]) for e in _parse_sse(body)] == [("response.failed", 2)]
+
+    @pytest.mark.asyncio
     async def test_get_stream_on_terminal_response_synthesizes_terminal_event(self, api):
         # A fresh stream (no starting_after) always gets a response.created first,
         # even when nothing was ever buffered for it.

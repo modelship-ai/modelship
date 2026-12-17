@@ -15,7 +15,7 @@ from modelship.metrics import RequestTracker
 from modelship.openai.protocol import SERVER_ERROR, ErrorResponse, response_error_code, server_error
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.adapter import build_response_object
-from modelship.openai.protocol.responses.streaming import ending
+from modelship.openai.protocol.responses.streaming import ending, with_error_event
 from modelship.openai.responses.errors import not_background_error, store_unavailable_error
 from modelship.openai.responses.persistence import load_record
 from modelship.openai.responses.turn import ResponsesTurn, TurnTally
@@ -112,7 +112,8 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
         if events:
             for event in events:
                 after_sequence = event.get("sequence_number", after_sequence)
-                yield event
+                for sent in with_error_event(event):
+                    yield sent
             if ending(events[-1]) is not None:
                 return
             continue

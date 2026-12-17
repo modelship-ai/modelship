@@ -27,6 +27,7 @@ from modelship.openai.protocol.responses.streaming import (
     error_ws_frame,
     frame_sse,
     with_error_event,
+    with_error_events,
 )
 
 
@@ -459,5 +460,5 @@ class TestErrorEvent:
         async def gen():
             yield self._failed("invalid_prompt")
 
-        frames = [chunk async for chunk in frame_sse(gen())]
+        frames = [chunk async for chunk in frame_sse(with_error_events(gen()))]
         assert [f.split("\n", 1)[0] for f in frames] == ["event: error", "event: response.failed", "data: [DONE]"]
