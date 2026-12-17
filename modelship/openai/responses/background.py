@@ -103,6 +103,7 @@ def _terminal_event_from_response(response: dict, after_sequence: int) -> dict |
 async def tail_background_events(store: StateStore, identity: str, response_id: str, *, after_sequence: int = -1):
     """Replay buffered events after *after_sequence*, then poll until terminal.
     Ends quietly (no error) if the response is deleted mid-tail."""
+    resumed = after_sequence >= 0
     while True:
         try:
             events = await responses_state.read_stream_events_after(store, identity, response_id, after_sequence)
@@ -128,8 +129,7 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
         record = await reconcile_staleness(store, identity, response_id, record)
         response = record["response"]
         if response.get("status") in responses_state.TERMINAL_STATUSES:
-            fresh = after_sequence < 0
-            if fresh:
+            if after_sequence < 0:
                 # Nothing has been seen yet (a fresh tail, not a resume from a real
                 # cursor). The buffer can be fully written-and-discarded before this
                 # tailer's first poll — buffer_stream_events discards it the instant
@@ -153,9 +153,9 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
                 after_sequence = 0
             terminal = _terminal_event_from_response(response, after_sequence)
             if terminal is not None:
-                # A fresh tail gets what a live connection got, the error event before a failure; a resume's client
-                # may already have it, and this can't tell, so it gets the terminal event alone.
-                for sent in with_error_event(terminal) if fresh else (terminal,):
+                # A connection that began with no cursor gets what a live one got, the error event before a failure; a
+                # resume's client may already have it, and this can't tell, so it gets the terminal event alone.
+                for sent in (terminal,) if resumed else with_error_event(terminal):
                     yield sent
             return
 

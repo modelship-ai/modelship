@@ -15,6 +15,7 @@ from modelship.openai.mcp.client import ListOutcome
 from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
+from modelship.openai.responses import background
 from modelship.openai.responses.background import _StreamBuffer
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
@@ -809,6 +810,23 @@ class TestBackgroundStream:
         body = await _consume_body(await api.get_response("resp_1", _raw_request(), stream=True))
 
         assert [(e["type"], e["sequence_number"]) for e in _parse_sse(body)] == [
+            ("response.created", 0),
+            ("error", 1),
+            ("response.failed", 2),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_tail_that_read_some_events_before_the_buffer_went_still_gets_the_error_event(self, api):
+        await _stored_background(api, "resp_1", status="failed")
+        key = "responses-stream/unscoped/resp_1"
+        await api._state_store.append_async(key, 1, {"type": "response.created", "sequence_number": 0, "response": {}})
+        tail = background.tail_background_events(api._state_store, "unscoped", "resp_1")
+
+        first = await anext(tail)
+        await api._state_store.delete_async(key)  # the run ended and its buffer was discarded
+        rest = [event async for event in tail]
+
+        assert [(e["type"], e["sequence_number"]) for e in [first, *rest]] == [
             ("response.created", 0),
             ("error", 1),
             ("response.failed", 2),
