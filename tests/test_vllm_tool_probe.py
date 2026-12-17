@@ -43,10 +43,6 @@ class TestRenderedToolCall:
     def test_a_template_that_raises_gives_none(self):
         assert rendered_tool_call(_tokenizer("{{ raise_exception('no') }}"), None) is None
 
-    def test_a_cut_inside_a_tag_moves_back_to_its_start(self):
-        turn = "{% if m.tool_calls %}" + _CALLS + "{% else %}<text>{{ m.content }}</text>{% endif %}<|im_end|>"
-        assert rendered_tool_call(_tokenizer(turn), None) == _HERMES_CALL
-
     def test_arguments_are_retried_as_a_string(self):
         turn = _HERMES.replace("c.function.arguments | tojson", 'c.function.arguments + ""')
         assert rendered_tool_call(_tokenizer(turn), None) == _HERMES_CALL

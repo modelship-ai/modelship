@@ -17,12 +17,7 @@ class CallMarker:
 def turn_text(plain: str, turn: str) -> str:
     """What *turn* writes after the text it shares with *plain*, two renderings of a conversation that differ from
     one assistant turn on."""
-    start = len(os.path.commonprefix([plain, turn]))
-    # A cut inside a tag moves back to the tag's opening bracket.
-    opened = turn.rfind("<", 0, start)
-    if opened > turn.rfind(">", 0, start):
-        start = opened
-    return turn[start:]
+    return turn[len(os.path.commonprefix([plain, turn])) :]
 
 
 def call_marker(tokens: Iterable[tuple[int, str]], markers: Container[int]) -> CallMarker | None:

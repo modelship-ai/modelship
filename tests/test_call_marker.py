@@ -5,9 +5,6 @@ class TestTurnText:
     def test_the_turn_starts_where_the_renderings_part(self):
         assert turn_text("<s>user hi</s><s>assistant ok", "<s>user hi</s><s>assistant [CALL]f") == "[CALL]f"
 
-    def test_a_cut_inside_a_tag_moves_back_to_its_start(self):
-        assert turn_text("a <text>ok</text>", "a <tool_call>f") == "<tool_call>f"
-
 
 class TestCallMarker:
     def test_the_marker_is_a_preserved_token_before_the_name(self):
