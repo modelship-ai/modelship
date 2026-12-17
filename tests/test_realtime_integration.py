@@ -263,6 +263,7 @@ class TestTextConversation:
         answered = _until(ws, "response.done")[-1]["response"]
         assert answered["status"] == "completed"
         assert _text(answered)
+        assert "<tool_call>" not in _text(answered)
 
 
 @pytest.fixture(scope="module")
@@ -318,6 +319,7 @@ class TestMcpTools:
             answered = _until(ws, "response.done")[-1]["response"]
         assert answered["status"] == "completed"
         assert _text(answered)
+        assert "<tool_call>" not in _text(answered)
 
     def test_a_call_that_needs_approval_runs_once_the_client_approves_it(self):
         with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
@@ -360,6 +362,7 @@ class TestMcpTools:
             answered = _until(ws, "response.done")[-1]["response"]
         assert answered["status"] == "completed"
         assert _text(answered)
+        assert "<tool_call>" not in _text(answered)
 
 
 def _servers_listed(ws) -> None:

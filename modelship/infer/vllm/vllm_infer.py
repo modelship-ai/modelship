@@ -75,6 +75,7 @@ from modelship.infer.vllm.parsing.detect import (
     resolve_reasoning_parser,
     resolve_tool_parser,
 )
+from modelship.infer.vllm.parsing.tool_probe import tool_call_marker
 from modelship.logging import TRACE, VLLM_CHILD_ENV, get_logger
 from modelship.metrics import _ENABLED as _METRICS_ENABLED
 from modelship.openai.protocol import (
@@ -449,6 +450,9 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         hf_config = vllm_config.model_config.hf_config
         eos_token_id = vllm_config.model_config.try_get_generation_config().get("eos_token_id")
         tool_parser = resolve_tool_parser(self.model_config, template, tokenizer, hf_config, eos_token_id)
+        if tool_parser is not None:
+            self.call_marker = tool_call_marker(tokenizer, eos_token_id)
+            logger.info("tool-call marker of '%s': %s", self.model_config.name, self.call_marker)
         parsers = _ChatParsers(
             template,
             tool_parser,

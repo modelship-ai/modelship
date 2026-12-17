@@ -21,6 +21,7 @@ from modelship.infer.infer_config import (
     ModelUsecase,
     RawRequestProxy,
 )
+from modelship.infer.llama_server.call_marker import find_call_marker
 from modelship.infer.server_process import ServerProcess, close_client
 from modelship.logging import TRACE, get_logger
 from modelship.openai.protocol import (
@@ -256,6 +257,8 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             await self._server.wait_healthy(probe, "/health", _STARTUP_TIMEOUT_S)
             logger.info("llama-server healthy for '%s' on %s", self.model_config.name, self._socket)
             await self._read_deployed_context(probe)
+            if self.model_config.usecase == ModelUsecase.generate:
+                self.call_marker = await find_call_marker(probe, self.model_config.name)
 
     async def _read_deployed_context(self, probe: httpx.AsyncClient) -> None:
         try:

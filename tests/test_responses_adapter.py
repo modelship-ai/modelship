@@ -385,9 +385,9 @@ class TestRequestFieldTranslation:
         chat = responses_request_to_chat(_req(tool_choice={"type": "function", "name": "f"}))
         assert chat.tool_choice == {"type": "function", "function": {"name": "f"}}
 
-    def test_tool_choice_none_drops_the_tools(self):
+    def test_tool_choice_none_keeps_the_tools_for_the_loader_to_decide(self):
         chat = responses_request_to_chat(_req(tools=[{"type": "function", "name": "f"}], tool_choice="none"))
-        assert chat.tools is None
+        assert chat.tools is not None
         assert chat.tool_choice == "none"
 
     def test_text_format_json_schema_nested(self):

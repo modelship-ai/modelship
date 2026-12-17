@@ -350,6 +350,40 @@ class TestChatLlamaServer:
         assert not message.tool_calls
         assert message.content and "<tool_call>" not in message.content
 
+    @pytest.mark.parametrize("follow_up", [None, "Which city was the warmest?"], ids=["results-last", "new-question"])
+    def test_tool_choice_none_after_a_tool_loop_answers_in_text(self, client, follow_up):
+        """Six rounds of calls and their results, then `tool_choice: "none"`, with the results last or a new question
+        after them: the model answers in words, it doesn't write the next call."""
+        cities = ["Paris", "Tokyo", "Lima", "Cairo", "Oslo", "Perth"]
+        messages: list[dict] = [{"role": "user", "content": "Compare the weather in these cities, one call each."}]
+        for number, city in enumerate(cities):
+            call = {
+                "id": f"call_{number}",
+                "type": "function",
+                "function": {"name": "get_weather", "arguments": json.dumps({"city": city})},
+            }
+            messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call["id"],
+                    "content": json.dumps({"city": city, "temp_c": 10 + number}),
+                }
+            )
+        if follow_up:
+            messages.append({"role": "assistant", "content": "Perth was 15 °C, Paris 10 °C."})
+            messages.append({"role": "user", "content": follow_up})
+        completion = client.chat.completions.create(
+            model="chat-llama-server",
+            messages=messages,
+            tools=[_WEATHER_TOOL],
+            tool_choice="none",
+            max_tokens=512,
+        )
+        message = completion.choices[0].message
+        assert not message.tool_calls
+        assert message.content and "<tool_call>" not in message.content and "<function=" not in message.content
+
     def test_concurrent_requests_are_not_serialized(self, client):
         """llama-server's `--parallel` slots let requests run concurrently instead
         of serializing behind a single lock: every stream has its first token before any ends."""

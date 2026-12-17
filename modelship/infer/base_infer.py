@@ -47,8 +47,10 @@ from modelship.openai.protocol import (
 )
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError, responses_request_to_chat
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
+from modelship.openai.utils.call_marker import CallMarker
 from modelship.openai.utils.chat import UnsupportedContentError, normalize_chat_messages, truncate_messages_to_fit
 from modelship.openai.utils.responses import responses_validation_error
+from modelship.openai.utils.tool_choice_none import for_tool_choice_none
 from modelship.utils import base_request_id
 from modelship.utils.downloads import locked_download
 from modelship.utils.sources import ModelDownloadError, ModelSourceError, PinnedSource
@@ -113,6 +115,10 @@ async def _download_companion(pinned: PinnedSource, model_name: str, label: str)
 
 
 class BaseInfer[Prepared](ABC):
+    # The token the model's chat template opens a tool call with, which a loader that can find it sets at start;
+    # `for_tool_choice_none` reads it.
+    call_marker: CallMarker | None = None
+
     def __init__(self, model_config: ModelshipModelConfig):
         self.model_config = model_config
         # request_id -> local event, set by the shared disconnect pump below.
@@ -485,9 +491,7 @@ class BaseInfer[Prepared](ABC):
         an error chunk. The streaming seam may refuse the request too, when its engine
         rejects it before sending anything.
         """
-        # A chat template renders the tools whatever the tool_choice.
-        if request.tool_choice == "none" and request.tools:
-            request = request.model_copy(update={"tools": None})
+        request = for_tool_choice_none(request, self.call_marker)
         prepared = await self._prepare_chat(request, raw_request)
         if isinstance(prepared, ErrorResponse):
             return prepared
@@ -530,7 +534,7 @@ class BaseInfer[Prepared](ABC):
         if not self._accepts_chat():
             return _NOT_SUPPORTED
         try:
-            chat_request = responses_request_to_chat(request)
+            chat_request = for_tool_choice_none(responses_request_to_chat(request), self.call_marker)
         except UnsupportedResponsesFeatureError as e:
             return create_error_response(e)
         except ValidationError as e:

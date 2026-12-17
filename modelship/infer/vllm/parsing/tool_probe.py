@@ -5,10 +5,11 @@ from __future__ import annotations
 import itertools
 import json
 import logging
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
+
+from modelship.openai.utils.call_marker import CallMarker, call_marker, turn_text
 
 _NAME = "get_weather"
 _ARGUMENTS = {"city": "Paris"}
@@ -44,12 +45,7 @@ def _render(tokenizer: Any, assistant: dict[str, Any]) -> str:
 
 
 def _assistant_text(plain: str, turn: str, stops: list[str]) -> str:
-    start = len(os.path.commonprefix([plain, turn]))
-    # A cut inside a tag moves back to the tag's opening bracket.
-    opened = turn.rfind("<", 0, start)
-    if opened > turn.rfind(">", 0, start):
-        start = opened
-    text = turn[start:].removesuffix(plain.rpartition(_CONTENT)[2])
+    text = turn_text(plain, turn).removesuffix(plain.rpartition(_CONTENT)[2])
     for stop in stops:
         text = text.split(stop)[0] or text
     return text.strip()
@@ -73,6 +69,20 @@ def rendered_tool_call(tokenizer: Any, eos_token_id: int | list[int] | None) -> 
         if _NAME in text:
             return text
     return None
+
+
+def tool_call_marker(tokenizer: Any, eos_token_id: int | list[int] | None) -> CallMarker | None:
+    """The token the chat template opens the probe call with, one of the tokenizer's added tokens, or None."""
+    call = rendered_tool_call(tokenizer, eos_token_id)
+    if call is None:
+        return None
+    try:
+        ids = tokenizer.encode(call[: call.index(_NAME)], add_special_tokens=False)
+        added = set(tokenizer.get_added_vocab().values()) - {getattr(tokenizer, "unk_token_id", None)}
+        pieces = tokenizer.convert_ids_to_tokens(ids)
+    except Exception:
+        return None
+    return call_marker(zip(ids, pieces, strict=True), added)
 
 
 def _grammar_accepting(tokenizer: Any, call: str, readers: dict[str, Any], request: Any) -> list[str]:

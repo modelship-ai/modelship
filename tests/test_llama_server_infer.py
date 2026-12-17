@@ -31,6 +31,7 @@ from modelship.infer.infer_config import (
     RawRequestProxy,
 )
 from modelship.infer.llama_server import llama_server_infer
+from modelship.infer.llama_server.call_marker import find_call_marker
 from modelship.infer.llama_server.llama_server_infer import LlamaServerInfer
 from modelship.openai.protocol import (
     ChatCompletionRequest,
@@ -39,6 +40,7 @@ from modelship.openai.protocol import (
     ErrorResponse,
     ResponsesRequest,
 )
+from modelship.openai.utils.call_marker import CallMarker
 from modelship.utils import socket_dir
 
 # ---------------------------------------------------------------------------
@@ -711,6 +713,37 @@ class TestNonStreamingProjection:
 
         assert "tools" not in captured["payload"]
         assert captured["payload"]["tool_choice"] == "none"
+
+    @pytest.mark.asyncio
+    async def test_tool_choice_none_after_calls_keeps_the_tools_and_bans_the_marker(self):
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["payload"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={"choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}], "usage": {}},
+            )
+
+        infer = _infer_with_client(handler)
+        infer.call_marker = CallMarker(248058, "<tool_call>")
+        call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        await infer.create_chat_completion(
+            ChatCompletionRequest(
+                model="test-model",
+                messages=[
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": None, "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": "c1", "content": "done"},
+                ],
+                tools=[{"type": "function", "function": {"name": "f"}}],
+                tool_choice="none",
+            ),
+            RawRequestProxy(None, {}),
+        )
+
+        assert captured["payload"]["tools"] == [{"type": "function", "function": {"name": "f"}}]
+        assert captured["payload"]["logit_bias"] == {"248058": -100.0}
 
     @pytest.mark.asyncio
     async def test_drops_logprobs_fields_not_yet_supported(self):
@@ -1584,3 +1617,44 @@ class TestReasoningTokens:
 
         assert result.usage.completion_tokens == 9
         assert result.usage.completion_tokens_details is None
+
+
+class TestFindCallMarker:
+    """`find_call_marker` against a llama-server stand-in that answers as b12981 does for a Qwen template."""
+
+    @staticmethod
+    def _server(*, preserved: list[int], call: str = "<tool_call>\n<function=get_weather>", fail: str | None = None):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == fail:
+                return httpx.Response(500, json={"error": {"message": "no"}})
+            body = json.loads(request.content)
+            if request.url.path == "/apply-template":
+                head = "<|im_start|>user\nWhat is the weather in Paris?<|im_end|>\n<|im_start|>assistant\n"
+                last = body["messages"][1]
+                return httpx.Response(
+                    200, json={"prompt": head + (call if last.get("tool_calls") else last["content"])}
+                )
+            if request.url.path == "/tokenize":
+                pieces = [piece for piece in ("<tool_call>", "\n", "<function=") if piece in body["content"]]
+                return httpx.Response(200, json={"tokens": [{"id": i + 100, "piece": p} for i, p in enumerate(pieces)]})
+            assert body["verbose"] is True
+            return httpx.Response(200, json={"__verbose": {"generation_settings": {"preserved_tokens": preserved}}})
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
+
+    @pytest.mark.asyncio
+    async def test_the_preserved_token_that_opens_the_call(self):
+        assert await find_call_marker(self._server(preserved=[100]), "m") == CallMarker(100, "<tool_call>")
+
+    @pytest.mark.asyncio
+    async def test_a_call_opened_by_no_preserved_token_has_none(self):
+        assert await find_call_marker(self._server(preserved=[]), "m") is None
+
+    @pytest.mark.asyncio
+    async def test_a_template_that_writes_no_call_has_none(self):
+        assert await find_call_marker(self._server(preserved=[100], call="PROBE"), "m") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/apply-template", "/tokenize", "/v1/chat/completions"])
+    async def test_a_server_that_cant_say_gives_none(self, path):
+        assert await find_call_marker(self._server(preserved=[100], fail=path), "m") is None

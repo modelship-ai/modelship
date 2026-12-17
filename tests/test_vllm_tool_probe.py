@@ -12,7 +12,8 @@ from vllm.logger import init_logger as vllm_init_logger
 from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig, ModelUsecase
 from modelship.infer.vllm.parsing import tool_probe
 from modelship.infer.vllm.parsing.detect import resolve_tool_parser
-from modelship.infer.vllm.parsing.tool_probe import rendered_tool_call, tool_parsers_reading
+from modelship.infer.vllm.parsing.tool_probe import rendered_tool_call, tool_call_marker, tool_parsers_reading
+from modelship.openai.utils.call_marker import CallMarker
 
 _VOCAB = ["<unk>", "<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>", "<|eom|>"]
 _HERMES_CALL = '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n</tool_call>'
@@ -54,6 +55,22 @@ class TestRenderedToolCall:
     def test_a_generation_stop_token_ends_the_call(self, eos_token_id):
         turn = "{% if m.tool_calls %}" + _CALLS + "<|eom|>{% else %}{{ m.content }}<|im_end|>{% endif %}"
         assert rendered_tool_call(_tokenizer(turn), eos_token_id) == _HERMES_CALL
+
+
+class TestToolCallMarker:
+    def test_the_added_token_that_opens_the_call(self):
+        tokenizer = _tokenizer()
+        tokenizer.add_tokens(["<tool_call>"])
+
+        assert tool_call_marker(tokenizer, None) == CallMarker(
+            tokenizer.convert_tokens_to_ids("<tool_call>"), "<tool_call>"
+        )
+
+    def test_a_call_opened_by_no_added_token_has_none(self):
+        assert tool_call_marker(_tokenizer(), None) is None
+
+    def test_a_template_that_writes_no_call_has_none(self):
+        assert tool_call_marker(_tokenizer("{{ m.content }}<|im_end|>"), None) is None
 
 
 class TestToolParsersReading:
