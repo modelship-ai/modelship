@@ -15,7 +15,7 @@ import pytest
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from tests.conftest import MODEL_CONFIGS
+from tests.conftest import MODEL_CONFIGS, iter_sse_events
 
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
 _PORT = 8934
@@ -229,6 +229,53 @@ class TestMcpIntegration:
         body = response.json()
         assert body["status"] == "failed"
         assert "far" in body["error"]["message"]
+
+
+# a context the prompt below overflows, so the model refuses it once the response has begun
+_SMALL_CONTEXT = {
+    **_MODEL,
+    "name": "chat-llama-server-small-context",
+    "llama_server_config": {**_MODEL["llama_server_config"], "n_ctx": 4096},
+    "mcp_servers": ["dice"],
+}
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestMcpRefusalIntegration:
+    """A model's refusal once a streamed response has begun, through the real gateway and MCP app."""
+
+    @pytest.fixture(autouse=True, scope="class")
+    def _deploy(self, model_deployer, dice_server):
+        server = {"name": "dice", "url": dice_server, "require_approval": "never"}
+        model_deployer.deploy_document([_SMALL_CONTEXT], {"servers": [server]}, slug="dice-small-context")
+
+    def test_a_refusal_after_the_listing_ends_with_an_error_event_then_response_failed(self):
+        """A streamed response has begun once its tools are listed, so the model's refusal of an over-long prompt
+        ends it the way OpenAI ends one: an `error` event, then `response.failed` one sequence number on."""
+        with httpx.stream(
+            "POST",
+            f"{OPENAI_API_BASE}/responses",
+            json={
+                "model": _SMALL_CONTEXT["name"],
+                "input": "The quick brown fox jumps over the lazy dog. " * 1000,
+                "max_output_tokens": 64,
+                "stream": True,
+            },
+            timeout=120,
+        ) as response:
+            assert response.status_code == 200, response.read()
+            events = list(iter_sse_events(response.iter_lines()))
+
+        types = [e["type"] for e in events]
+        assert types[0] == "response.created"
+        assert "response.mcp_list_tools.completed" in types
+        assert types[-2:] == ["error", "response.failed"]
+        error, failed = events[-2:]
+        assert failed["sequence_number"] == error["sequence_number"] + 1
+        assert failed["response"]["status"] == "failed"
+        assert error["error"]["code"] == failed["response"]["error"]["code"]
+        assert error["error"]["message"] == failed["response"]["error"]["message"]
 
 
 # a long note the server gives every client: about 600 prompt tokens or more, however the model's tokenizer splits it

@@ -46,7 +46,13 @@ from modelship.openai.mcp.queue import ApprovedCall, CallQueue
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.mcp.spec import split_mcp_tools
 from modelship.openai.mcp.stitch import Stitcher, TurnResult
-from modelship.openai.protocol import ErrorResponse, create_error_response, response_error_code
+from modelship.openai.protocol import (
+    INVALID_PROMPT,
+    SERVER_ERROR,
+    ErrorResponse,
+    create_error_response,
+    response_error_code,
+)
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpListToolsItem, McpListToolsTool, ResponsesRequest
 from modelship.openai.responses.errors import ResponsesApiError
@@ -255,7 +261,7 @@ class McpResponse:
                     yield stamp("response.output_item.done", oi, item=item.model_dump(mode="json"))
                     if server.configured is not None:
                         continue
-                    self._fail(f"mcp server {server.label!r} discovery failed: {listing.error}", "server_error")
+                    self._fail(f"mcp server {server.label!r} discovery failed: {listing.error}", SERVER_ERROR)
                     return
                 tools, instructions = listing.tools, listing.instructions
                 item = item.model_copy(update={"tools": tools})
@@ -267,7 +273,7 @@ class McpResponse:
             self._offer.add(server, tools, instructions)
         collision = self._offer.collision(self._other_tools)
         if collision is not None:
-            self._fail(collision.message, "server_error" if collision.operator else "invalid_prompt")
+            self._fail(collision.message, SERVER_ERROR if collision.operator else INVALID_PROMPT)
 
     async def resume(self) -> AsyncGenerator[dict[str, Any], None]:
         """Run the call the client approved; a denied one runs nothing (the

@@ -64,7 +64,12 @@ from modelship.openai.protocol import (
     server_error,
 )
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError
-from modelship.openai.protocol.responses.streaming import RESPONSE_FAILED_SSE_PREFIX, ending
+from modelship.openai.protocol.responses.streaming import (
+    RESPONSE_FAILED_SSE_PREFIX,
+    ending,
+    with_error_event,
+    with_error_events,
+)
 from modelship.openai.realtime_relay import serve_relay
 from modelship.openai.responses import background, persistence
 from modelship.openai.responses.errors import ResponsesApiError, background_store_false_error
@@ -182,15 +187,17 @@ def _as_error_response(exc: HTTPException) -> ErrorResponse:
     )
 
 
-def _stream_error_chunk(endpoint: str, model: str, created_frame: Any, last_frame: Any) -> str:
+def _stream_error_chunks(endpoint: str, model: str, created_frame: Any, last_frame: Any) -> list[str]:
     """SSE-encode a failure between chunks, after headers are already committed to 200
     — raising would just abort the connection with no body. Message is generic; details
     go to the server log instead. /v1/responses needs a typed terminal event rebuilt from
-    the frames already sent; every other endpoint takes the bare `data:` error object."""
+    the frames already sent, after its ``error`` event, each its own chunk; every other endpoint takes the bare
+    `data:` error object."""
     error = server_error()
     if endpoint == "create_response":
-        return encode_sse_event(failure_event_from_frames(created_frame, last_frame, error.error.message, model=model))
-    return encode_error_sse(error)
+        failed = failure_event_from_frames(created_frame, last_frame, error.error.message, model=model)
+        return [encode_sse_event(event) for event in with_error_event(failed)]
+    return [encode_error_sse(error)]
 
 
 def _is_failure_chunk(chunk: Any) -> bool:
@@ -415,7 +422,7 @@ class ModelshipAPI:
 
         # streaming — first chunk already consumed, chain it back
         async def _stream():
-            # Held for _stream_error_chunk: opening frame carries the Responses
+            # Held for _stream_error_chunks: opening frame carries the Responses
             # envelope, last one the sequence number. Parsed only on the error path.
             last = first
             status, error_type, cause = "ok", None, None
@@ -435,9 +442,9 @@ class ModelshipAPI:
             except Exception as exc:
                 status, error_type, cause = "error", "stream_error", exc
                 logger.exception("stream failed mid-response endpoint=%s model=%s", endpoint, model)
-                error_chunk = _stream_error_chunk(endpoint, model, first, last)
-                tracker.chunk_sent(_is_final_chunk(error_chunk))
-                yield error_chunk
+                for error_chunk in _stream_error_chunks(endpoint, model, first, last):
+                    tracker.chunk_sent(_is_final_chunk(error_chunk))
+                    yield error_chunk
                 tracker.chunk_sent(final=True)
                 yield "data: [DONE]\n\n"
             except BaseException as exc:
@@ -616,7 +623,7 @@ class ModelshipAPI:
             if request.store is not False:
                 response_gen = turn.persisted(response_gen, self._state_store, identity)
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
-            return await self._handle_response(frame_sse(response_gen), tracker)
+            return await self._handle_response(frame_sse(with_error_events(response_gen)), tracker)
 
     @app.websocket("/v1/responses")
     async def responses_ws(self, websocket: WebSocket):
@@ -764,17 +771,19 @@ class ModelshipAPI:
                 # failure can still flip the terminal event to response.failed.
                 response_gen = turn.persisted(response_gen, self._state_store, identity)
             async for item in response_gen:
-                STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                 if isinstance(item, ErrorResponse):
+                    STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
                     tally.observe(item)
                     await websocket.send_text(error_ws_frame(item))
                     tracker.chunk_sent(final=False)
                     continue
                 if not isinstance(item, dict):
                     continue  # pragma: no cover - ResponseObject is unreachable; WS always forces stream=True
-                await websocket.send_text(json.dumps(item))
+                for event in with_error_event(item):
+                    STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
+                    await websocket.send_text(json.dumps(event))
+                    tracker.chunk_sent(ending(event) is not None)
                 tally.observe(item)
-                tracker.chunk_sent(ending(item) is not None)
         except WebSocketDisconnect:
             left = True
         except Exception as exc:

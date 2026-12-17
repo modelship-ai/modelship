@@ -12,10 +12,10 @@ from ray.serve.handle import DeploymentHandle
 from modelship.infer.infer_config import CallContext, get_disconnect_registry
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
-from modelship.openai.protocol import ErrorResponse, response_error_code, server_error
+from modelship.openai.protocol import SERVER_ERROR, ErrorResponse, response_error_code, server_error
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.adapter import build_response_object
-from modelship.openai.protocol.responses.streaming import ending
+from modelship.openai.protocol.responses.streaming import ending, with_error_event
 from modelship.openai.responses.errors import not_background_error, store_unavailable_error
 from modelship.openai.responses.persistence import load_record
 from modelship.openai.responses.turn import ResponsesTurn, TurnTally
@@ -103,6 +103,7 @@ def _terminal_event_from_response(response: dict, after_sequence: int) -> dict |
 async def tail_background_events(store: StateStore, identity: str, response_id: str, *, after_sequence: int = -1):
     """Replay buffered events after *after_sequence*, then poll until terminal.
     Ends quietly (no error) if the response is deleted mid-tail."""
+    resumed = after_sequence >= 0
     while True:
         try:
             events = await responses_state.read_stream_events_after(store, identity, response_id, after_sequence)
@@ -112,7 +113,8 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
         if events:
             for event in events:
                 after_sequence = event.get("sequence_number", after_sequence)
-                yield event
+                for sent in with_error_event(event):
+                    yield sent
             if ending(events[-1]) is not None:
                 return
             continue
@@ -151,7 +153,10 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
                 after_sequence = 0
             terminal = _terminal_event_from_response(response, after_sequence)
             if terminal is not None:
-                yield terminal
+                # A connection that began with no cursor gets what a live one got, the error event before a failure; a
+                # resume's client may already have it, and this can't tell, so it gets the terminal event alone.
+                for sent in (terminal,) if resumed else with_error_event(terminal):
+                    yield sent
             return
 
         await asyncio.sleep(_TAIL_POLL_INTERVAL_S)
@@ -374,7 +379,7 @@ async def reconcile_staleness(store: StateStore, identity: str, response_id: str
     if alive:
         return record
     failed = _mark_failed(
-        response, "Background response orphaned: its worker stopped reporting progress.", "server_error"
+        response, "Background response orphaned: its worker stopped reporting progress.", SERVER_ERROR
     )
     try:
         await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=failed)

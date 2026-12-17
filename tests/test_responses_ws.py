@@ -116,6 +116,17 @@ class TestWsTurns:
         assert line.endswith("chunks=2 last_chunk_final=True")
 
     @pytest.mark.asyncio
+    async def test_a_failed_turn_counts_both_of_its_final_frames(self, api, caplog):
+        failed = {"type": "response.failed", "sequence_number": 1, "response": {"status": "failed"}}
+        _wire(api, "m", _events({"type": "response.created", "sequence_number": 0}, failed))
+
+        with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
+            await api._run_ws_turn(_FakeWebSocket(), "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
+
+        [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
+        assert line.endswith("chunks=3 last_chunk_final=True")
+
+    @pytest.mark.asyncio
     async def test_store_not_false_persists_to_global_store_not_conn_cache(self, api):
         gen = _events(_terminal("resp_2"))
         _wire(api, "m", gen)
@@ -206,7 +217,8 @@ class TestMcpRefusal:
         with patch("modelship.openai.mcp.executor.LocalExecutor.list_tools", fake_list):
             await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False, tools=[tool]), {}, MagicMock(), "req-1")
 
-        assert "error" not in ws.types
+        assert not any("status" in event for event in ws.events if event["type"] == "error")  # no error frame
+        assert ws.types[-2:] == ["error", "response.failed"]
         failed = ws.events[-1]
         assert failed["type"] == "response.failed"
         assert failed["response"]["error"] == {"code": "invalid_prompt", "message": "bad effort"}
@@ -523,7 +535,9 @@ class TestMidStreamFailures:
         ws = _FakeWebSocket()
         await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
 
-        assert ws.types == ["response.failed"]
+        assert ws.types == ["error", "response.failed"]
+        assert [event["sequence_number"] for event in ws.events] == [0, 1]
+        assert ws.events[0]["error"] == {"type": "server_error", "code": "server_error", "message": "", "param": None}
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
 
 
@@ -605,7 +619,7 @@ class TestClientLeaving:
         with pytest.raises(asyncio.CancelledError):
             await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, MagicMock(), "req-1")
 
-        assert ws.types == ["response.failed"]
+        assert ws.types == ["error", "response.failed"]
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
 
 

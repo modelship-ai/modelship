@@ -15,6 +15,7 @@ from modelship.openai.mcp.client import ListOutcome
 from modelship.openai.mcp.loop import McpOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
+from modelship.openai.responses import background
 from modelship.openai.responses.background import _StreamBuffer
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
@@ -781,6 +782,65 @@ class TestBackgroundStream:
         # starting_after=0 excludes the seq-0 event that was already seen before disconnect.
         assert [e["sequence_number"] for e in events] == [1, 2]
         assert events[-1]["type"] == "response.completed"
+
+    @pytest.mark.asyncio
+    async def test_a_buffered_failure_is_sent_after_its_error_event(self, api):
+        await _stored_background(api, "resp_1", status="failed")
+        key = "responses-stream/unscoped/resp_1"
+        await api._state_store.append_async(key, 1, {"type": "response.created", "sequence_number": 0, "response": {}})
+        failed = {
+            "type": "response.failed",
+            "sequence_number": 1,
+            "response": {"status": "failed", "error": {"code": "server_error", "message": "no"}},
+        }
+        await api._state_store.append_async(key, 2, failed)
+
+        body = await _consume_body(await api.get_response("resp_1", _raw_request(), stream=True))
+
+        assert [(e["type"], e["sequence_number"]) for e in _parse_sse(body)] == [
+            ("response.created", 0),
+            ("error", 1),
+            ("response.failed", 2),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_tail_of_a_failed_response_gets_the_error_event_though_its_buffer_is_gone(self, api):
+        await _stored_background(api, "resp_1", status="failed")
+
+        body = await _consume_body(await api.get_response("resp_1", _raw_request(), stream=True))
+
+        assert [(e["type"], e["sequence_number"]) for e in _parse_sse(body)] == [
+            ("response.created", 0),
+            ("error", 1),
+            ("response.failed", 2),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_tail_that_read_some_events_before_the_buffer_went_still_gets_the_error_event(self, api):
+        await _stored_background(api, "resp_1", status="failed")
+        key = "responses-stream/unscoped/resp_1"
+        await api._state_store.append_async(key, 1, {"type": "response.created", "sequence_number": 0, "response": {}})
+        tail = background.tail_background_events(api._state_store, "unscoped", "resp_1")
+
+        first = await anext(tail)
+        await api._state_store.delete_async(key)  # the run ended and its buffer was discarded
+        rest = [event async for event in tail]
+
+        assert [(e["type"], e["sequence_number"]) for e in [first, *rest]] == [
+            ("response.created", 0),
+            ("error", 1),
+            ("response.failed", 2),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_resume_after_the_error_event_is_sent_the_failure_once_more_without_another(self, api):
+        # The buffer is gone once the terminal passed, so the failure is re-sent from the stored response; the client
+        # that resumes after its error event (sequence 1) must not be sent a second one.
+        await _stored_background(api, "resp_1", status="failed")
+
+        body = await _consume_body(await api.get_response("resp_1", _raw_request(), stream=True, starting_after=1))
+
+        assert [(e["type"], e["sequence_number"]) for e in _parse_sse(body)] == [("response.failed", 2)]
 
     @pytest.mark.asyncio
     async def test_get_stream_on_terminal_response_synthesizes_terminal_event(self, api):

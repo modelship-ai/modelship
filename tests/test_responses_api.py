@@ -561,7 +561,10 @@ class TestPersistence:
         failed_frame = next(part for part in body.split("\n\n") if part.startswith("event: response.failed"))
         failed = json.loads(failed_frame.split("data: ", 1)[1])
         assert failed["response"]["status"] == "failed"
-        assert failed["sequence_number"] == 3  # replaces the terminal event, not appended after it
+        # replaces the terminal event, after the error event that takes its number
+        assert failed["sequence_number"] == 4
+        error_frame = next(part for part in body.split("\n\n") if part.startswith("event: error"))
+        assert json.loads(error_frame.split("data: ", 1)[1])["sequence_number"] == 3
 
 
 class TestGetDeleteInputItems:
