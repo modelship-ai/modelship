@@ -803,6 +803,18 @@ class TestBackgroundStream:
         ]
 
     @pytest.mark.asyncio
+    async def test_a_fresh_tail_of_a_failed_response_gets_the_error_event_though_its_buffer_is_gone(self, api):
+        await _stored_background(api, "resp_1", status="failed")
+
+        body = await _consume_body(await api.get_response("resp_1", _raw_request(), stream=True))
+
+        assert [(e["type"], e["sequence_number"]) for e in _parse_sse(body)] == [
+            ("response.created", 0),
+            ("error", 1),
+            ("response.failed", 2),
+        ]
+
+    @pytest.mark.asyncio
     async def test_a_resume_after_the_error_event_is_sent_the_failure_once_more_without_another(self, api):
         # The buffer is gone once the terminal passed, so the failure is re-sent from the stored response; the client
         # that resumes after its error event (sequence 1) must not be sent a second one.

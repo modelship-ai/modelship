@@ -128,7 +128,8 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
         record = await reconcile_staleness(store, identity, response_id, record)
         response = record["response"]
         if response.get("status") in responses_state.TERMINAL_STATUSES:
-            if after_sequence < 0:
+            fresh = after_sequence < 0
+            if fresh:
                 # Nothing has been seen yet (a fresh tail, not a resume from a real
                 # cursor). The buffer can be fully written-and-discarded before this
                 # tailer's first poll — buffer_stream_events discards it the instant
@@ -152,7 +153,10 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
                 after_sequence = 0
             terminal = _terminal_event_from_response(response, after_sequence)
             if terminal is not None:
-                yield terminal
+                # A fresh tail gets what a live connection got, the error event before a failure; a resume's client
+                # may already have it, and this can't tell, so it gets the terminal event alone.
+                for sent in with_error_event(terminal) if fresh else (terminal,):
+                    yield sent
             return
 
         await asyncio.sleep(_TAIL_POLL_INTERVAL_S)
