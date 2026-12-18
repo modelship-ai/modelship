@@ -18,7 +18,9 @@ from websockets.sync.client import connect
 
 from modelship.infer.pipelines.realtime.codecs import to_pcm16
 from modelship.utils.config_schema import parse_pipeline
-from tests.conftest import MODEL_CONFIGS, serve_apps
+from tests.conftest import GATEWAY_APP, MODEL_CONFIGS, kill_replicas, serve_apps, wait_replaced
+from tests.test_client_disconnect_integration import LLAMA, MAX_TOKENS, PROMPT, _llama_processing
+from tests.test_cluster_join import _poll
 from tests.test_mcp_integration import serve_mcp
 
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
@@ -263,6 +265,75 @@ class TestTextConversation:
         answered = _until(ws, "response.done")[-1]["response"]
         assert answered["status"] == "completed"
         assert _text(answered)
+
+
+LONG = {"name": "long", "type": "realtime", "realtime_config": {"llm": LLAMA["name"]}}
+# a session that lost its client winds down for up to 5 s before it is cancelled
+_ANSWER_STOPS_S = 15
+# an answer nothing stopped ends by itself within this; a test waits for it so the next one starts idle
+_ANSWER_DRAINS_S = 600
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestAnAnswerStops:
+    """A realtime answer stops in its LLM when the session no longer wants it: cancelled, its client gone, or the
+    gateway or pipeline replica it ran through dead."""
+
+    @pytest.fixture(autouse=True, scope="class")
+    def _deploy(self, model_deployer, tmp_path_factory):
+        config = tmp_path_factory.mktemp("realtime-stops") / "models.yaml"
+        config.write_text(yaml.dump({"models": [LLAMA], "pipelines": [LONG]}))
+        model_deployer.run("--config", str(config), "--reconcile", log_name="realtime-stops")
+        model_deployer.forget()
+        yield
+        model_deployer.deploy()
+
+    @pytest.fixture(autouse=True)
+    def _idle_after(self):
+        yield
+        _poll(lambda: _llama_processing() == 0, _ANSWER_DRAINS_S)
+
+    @pytest.fixture
+    def ws(self):
+        with connect(f"{REALTIME}?model=long", open_timeout=30) as ws:
+            _until(ws, "conversation.created")
+            _say(ws, PROMPT)
+            _send(ws, {"type": "response.create", "response": {"max_output_tokens": MAX_TOKENS[LLAMA["name"]]}})
+            assert _poll(lambda: _llama_processing() >= 1, 60), "the answer never reached the engine"
+            yield ws
+
+    def test_a_cancelled_answer_stops(self, ws):
+        _send(ws, {"type": "response.cancel"})
+        assert _until(ws, "response.done")[-1]["response"]["status"] == "cancelled"
+        assert _poll(lambda: _llama_processing() == 0, _ANSWER_STOPS_S), "the engine kept generating"
+
+    def test_an_answer_whose_client_left_stops(self, ws):
+        ws.close()
+        assert _poll(lambda: _llama_processing() == 0, _ANSWER_STOPS_S), "the engine kept generating"
+
+    def test_an_answer_whose_gateway_replica_died_stops_and_its_client_is_closed(self, ws):
+        killed: set[str] = set()
+        try:
+            killed = kill_replicas(GATEWAY_APP)
+            stopped = _poll(lambda: _llama_processing() == 0, _ANSWER_STOPS_S)
+            code = _closed_with(ws, 30)
+        finally:
+            wait_replaced(GATEWAY_APP, killed, 2)
+        assert stopped, "the engine kept generating for a dead gateway replica"
+        assert code is not None, "the client's socket stayed open"
+
+    def test_an_answer_whose_pipeline_replica_died_stops_and_its_client_is_closed(self, ws):
+        app = _app(LONG)
+        killed: set[str] = set()
+        try:
+            killed = kill_replicas(app)
+            stopped = _poll(lambda: _llama_processing() == 0, _ANSWER_STOPS_S)
+            code = _closed_with(ws, 30)
+        finally:
+            wait_replaced(app, killed, 1)
+        assert stopped, "the engine kept generating for a dead pipeline replica"
+        assert code is not None, "the client's socket stayed open"
 
 
 @pytest.fixture(scope="module")

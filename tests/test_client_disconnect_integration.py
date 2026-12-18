@@ -8,7 +8,7 @@ import httpx
 import pytest
 from websockets.sync.client import connect
 
-from tests.conftest import MODEL_CONFIGS, OPENAI_API_BASE
+from tests.conftest import GATEWAY_APP, MODEL_CONFIGS, OPENAI_API_BASE, kill_replicas, wait_replaced
 from tests.test_cluster_join import _poll
 from tests.test_dropped_request_integration import _replica
 from tests.test_llama_server_integration import _llama_server
@@ -82,14 +82,38 @@ def _websocket(model: str):
         yield
 
 
-@contextlib.contextmanager
-def _background(model: str):
+def _start_background(model: str) -> str:
     resp = httpx.post(f"{OPENAI_API_BASE}/responses", json={**_response(model), "background": True}, timeout=30)
     resp.raise_for_status()
+    return resp.json()["id"]
+
+
+@contextlib.contextmanager
+def _background(model: str):
+    response_id = _start_background(model)
     try:
         yield
     finally:
-        httpx.post(f"{OPENAI_API_BASE}/responses/{resp.json()['id']}/cancel", timeout=30).raise_for_status()
+        httpx.post(f"{OPENAI_API_BASE}/responses/{response_id}/cancel", timeout=30).raise_for_status()
+
+
+@contextlib.contextmanager
+def _background_deleted(model: str):
+    response_id = _start_background(model)
+    try:
+        yield
+    finally:
+        httpx.delete(f"{OPENAI_API_BASE}/responses/{response_id}", timeout=30).raise_for_status()
+
+
+@contextlib.contextmanager
+def _background_left_running(model: str):
+    _start_background(model)
+    yield
+
+
+# The engine finishes a request nothing stopped within this; a test waits for it so the next one starts idle.
+_ENGINE_DRAINS_S = 600
 
 
 class _TheEngineStops:
@@ -99,8 +123,16 @@ class _TheEngineStops:
     def _deploy(self, model_deployer):
         model_deployer.deploy_raw([self.MODEL])
 
+    @pytest.fixture(autouse=True)
+    def _idle_after(self):
+        yield
+        engine, _ = ENGINES[self.MODEL["name"]]
+        _poll(lambda: engine() == 0, deadline_s=_ENGINE_DRAINS_S)
+
     @pytest.mark.parametrize(
-        "drop", [_plain, _stream, _websocket, _background], ids=["plain", "stream", "websocket", "background"]
+        "drop",
+        [_plain, _stream, _websocket, _background, _background_deleted],
+        ids=["plain", "stream", "websocket", "background", "background-deleted"],
     )
     def test_when_the_request_is_dropped(self, drop):
         model = self.MODEL["name"]
@@ -108,6 +140,24 @@ class _TheEngineStops:
         with drop(model):
             assert _poll(lambda: engine() >= 1, deadline_s=30), "the request never reached the engine"
         assert _poll(lambda: engine() == 0, deadline_s=idle_within_s), "the engine kept generating"
+
+    @pytest.mark.parametrize(
+        "hold",
+        [_plain, _stream, _websocket, _background_left_running],
+        ids=["plain", "stream", "websocket", "background"],
+    )
+    def test_when_its_gateway_replica_dies(self, hold):
+        model = self.MODEL["name"]
+        engine, idle_within_s = ENGINES[model]
+        killed: set[str] = set()
+        try:
+            with hold(model):
+                assert _poll(lambda: engine() >= 1, deadline_s=30), "the request never reached the engine"
+                killed = kill_replicas(GATEWAY_APP)
+                stopped = _poll(lambda: engine() == 0, deadline_s=idle_within_s)
+        finally:
+            wait_replaced(GATEWAY_APP, killed, 2)
+        assert stopped, "the engine kept generating for a dead gateway replica"
 
 
 @pytest.mark.integration

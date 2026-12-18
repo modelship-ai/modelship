@@ -335,6 +335,42 @@ def serve_apps() -> dict[str, dict]:
     return resp.json().get("applications", {})
 
 
+GATEWAY_APP = "modelship"
+
+
+def running_replicas(app: str) -> list[dict]:
+    """The RUNNING replicas of Serve app *app*'s one deployment."""
+    (deployment,) = serve_apps()[app]["deployments"].values()
+    return [replica for replica in deployment["replicas"] if replica["state"] == "RUNNING"]
+
+
+def kill_replicas(app: str) -> set[str]:
+    """SIGKILLs every running replica of *app*, as a crash or the OOM killer would; their replica ids."""
+    replicas = running_replicas(app)
+    for replica in replicas:
+        os.kill(replica["pid"], signal.SIGKILL)
+    return {replica["replica_id"] for replica in replicas}
+
+
+def wait_replaced(app: str, killed: set[str], count: int, deadline_s: float = 180) -> None:
+    """Waits until *app* runs *count* replicas, none of them one in *killed*; the gateway also answers its health
+    check."""
+    end = time.time() + deadline_s
+    while time.time() < end:
+        fresh = [replica for replica in running_replicas(app) if replica["replica_id"] not in killed]
+        if len(fresh) >= count and (app != GATEWAY_APP or _healthy()):
+            return
+        time.sleep(1)
+    raise TimeoutError(f"{app} wasn't replaced in {deadline_s:.0f} s")
+
+
+def _healthy() -> bool:
+    try:
+        return httpx.get(HEALTH_URL, timeout=10).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
 def run_on_cluster(code: str) -> str:
     """Runs *code* in a Ray driver attached to the session cluster; returns its stdout."""
     script = "import ray\nray.init(address='auto', log_to_driver=False)\n" + textwrap.dedent(code)
