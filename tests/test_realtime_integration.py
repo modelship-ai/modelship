@@ -14,6 +14,7 @@ import httpx
 import pytest
 import yaml
 from websockets.exceptions import ConnectionClosed
+from websockets.frames import CloseCode
 from websockets.sync.client import connect
 
 from modelship.infer.pipelines.realtime.codecs import to_pcm16
@@ -110,13 +111,14 @@ class TestPipelines:
 
 
 def _closed_with(ws, timeout: float) -> int | None:
-    """The close code *ws* gets within *timeout* seconds, reading past any events; None while it stays open."""
+    """The close code *ws* gets within *timeout* seconds, reading past any events: 1006 for a connection dropped without
+    a close frame, None while it stays open."""
     end = time.monotonic() + timeout
     try:
         while (left := end - time.monotonic()) > 0:
             ws.recv(timeout=left)
     except ConnectionClosed as closed:
-        return closed.rcvd.code if closed.rcvd else None
+        return closed.rcvd.code if closed.rcvd else CloseCode.ABNORMAL_CLOSURE
     except TimeoutError:
         pass
     return None
@@ -321,7 +323,10 @@ class TestAnAnswerStops:
         finally:
             wait_replaced(GATEWAY_APP, killed, 2)
         assert stopped, "the engine kept generating for a dead gateway replica"
-        assert code is not None, "the client's socket stayed open"
+        # Serve's proxy drops the client's connection when the replica behind it dies; nothing alive sends a close frame
+        assert code == CloseCode.ABNORMAL_CLOSURE, (
+            f"the client's socket {'stayed open' if code is None else f'closed with {code}'}"
+        )
 
     def test_an_answer_whose_pipeline_replica_died_stops_and_its_client_is_closed(self, ws):
         app = _app(LONG)
@@ -334,6 +339,7 @@ class TestAnAnswerStops:
             wait_replaced(app, killed, 1)
         assert stopped, "the engine kept generating for a dead pipeline replica"
         assert code is not None, "the client's socket stayed open"
+        assert code != CloseCode.ABNORMAL_CLOSURE, "the gateway dropped the client's connection without a close frame"
 
 
 @pytest.fixture(scope="module")
