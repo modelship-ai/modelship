@@ -67,9 +67,7 @@ class TestRespond:
             model="m", input="hi", tools=[{"type": "mcp", "server_label": "s", "server_url": "https://evil.lan/mcp"}]
         )
         with patch.object(mcp_deployment.serve, "get_app_handle", return_value=MagicMock()):
-            items = [
-                i async for i in replica.respond(request, "gw.m-1", McpLoopContext(), CallContext({}, None, "r", "a"))
-            ]
+            items = [i async for i in replica.respond(request, "gw.m-1", McpLoopContext(), CallContext({}, "r", "a"))]
         assert len(items) == 1 and isinstance(items[0], ErrorResponse)
         assert items[0].error.message == "mcp server_url host 'evil.lan' is not in mcp.allowed_hosts."
 

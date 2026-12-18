@@ -114,7 +114,7 @@ def _serving(img2img=None, inpaint=None, pipeline=None, infer=None) -> OpenAISer
 
 
 def _proxy() -> RawRequestProxy:
-    return RawRequestProxy(None, {})
+    return RawRequestProxy({})
 
 
 def _assert_valid_b64_image(obj) -> None:

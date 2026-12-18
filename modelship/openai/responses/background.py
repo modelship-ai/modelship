@@ -9,7 +9,8 @@ import time
 
 from ray.serve.handle import DeploymentHandle
 
-from modelship.infer.infer_config import CallContext, get_disconnect_registry
+from modelship.infer.callers import starting_callers
+from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
 from modelship.openai.protocol import SERVER_ERROR, ErrorResponse, response_error_code, server_error
@@ -162,7 +163,7 @@ async def tail_background_events(store: StateStore, identity: str, response_id: 
         await asyncio.sleep(_TAIL_POLL_INTERVAL_S)
 
 
-async def start_background(store: StateStore, identity: str, turn: ResponsesTurn, req_id: str) -> dict:
+async def start_background(store: StateStore, identity: str, turn: ResponsesTurn) -> dict:
     """Mint a response id, persist *turn*'s initial `queued` placeholder with its
     approval state, and return the serialized `ResponseObject` to send back to the
     client immediately."""
@@ -195,7 +196,7 @@ async def start_background(store: StateStore, identity: str, turn: ResponsesTurn
     # _HEARTBEAT_INTERVAL_S later) re-seeds it — the placeholder record above is
     # already the durable source of truth, so this shouldn't fail the whole request.
     with contextlib.suppress(Exception):
-        await responses_state.heartbeat(identity, response_id, req_id)
+        await responses_state.heartbeat(identity, response_id)
     return response_dict
 
 
@@ -219,8 +220,8 @@ async def run_background(
     buffer = _StreamBuffer(store, identity, response_id) if stream_buffer else None
     try:
         try:
-            registry = get_disconnect_registry()
-            events = turn.events(model, mcp_app, CallContext(headers, registry, req_id, identity), response_id)
+            call = CallContext(headers, req_id, identity, starting_callers())
+            events = turn.events(model, mcp_app, call, response_id)
         except Exception:
             logger.exception("background response %s: dispatch failed", response_id)
             tracker.finish("error", "unhandled")
@@ -231,7 +232,7 @@ async def run_background(
             piped = buffer_stream_events(piped, buffer)
 
         drain_task = asyncio.ensure_future(_drain_background_stream(piped, response_id))
-        heartbeat_task = asyncio.ensure_future(_heartbeat_loop(identity, response_id, req_id))
+        heartbeat_task = asyncio.ensure_future(_heartbeat_loop(store, identity, response_id))
         try:
             done, _pending = await asyncio.wait({drain_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
             if drain_task not in done:
@@ -240,7 +241,7 @@ async def run_background(
                 drain_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await drain_task
-                # best-effort abort, the registry signal is the primary path: closing the stream cancels its call
+                # closing the stream cancels the call behind it
                 with contextlib.suppress(Exception):
                     await events.aclose()
                 return
@@ -262,7 +263,7 @@ async def run_background(
             await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=tally.response)
         elif tally.end != "finished":
             with contextlib.suppress(Exception):
-                if await registry.is_set.remote(req_id):
+                if await _cancelled(store, identity, response_id):
                     tracker.finish("cancelled")
             tracker.finish("error", "stream_error")
             # Stream ended with no terminal event (cancel race or actor crash) — don't leave a poller hanging.
@@ -301,39 +302,34 @@ async def _drain_background_stream(piped, response_id: str) -> TurnTally:
     return tally
 
 
-async def _heartbeat_loop(identity: str, response_id: str, req_id: str) -> None:
-    """Refresh this run's HeartbeatRegistry entry every `_HEARTBEAT_INTERVAL_S`, and
-    stop as soon as `DisconnectRegistry` shows `req_id` cancelled — the same signal
-    `cancel_background`/`signal_background_cancel_if_in_progress` already set, so
-    cancellation is detected without ever touching the response record."""
-    registry = get_disconnect_registry()
+async def _heartbeat_loop(store: StateStore, identity: str, response_id: str) -> None:
+    """Refresh this run's HeartbeatRegistry entry every `_HEARTBEAT_INTERVAL_S`, and return once the run is
+    cancelled: `cancel_background` marks its record `cancelled` and a DELETE removes it, from whichever gateway
+    replica took the request. A record that can't be read is taken as not cancelled."""
     while True:
         await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
         with contextlib.suppress(Exception):
-            await responses_state.heartbeat(identity, response_id, req_id)
+            await responses_state.heartbeat(identity, response_id)
         with contextlib.suppress(Exception):
-            if await registry.is_set.remote(req_id):
+            if await _cancelled(store, identity, response_id):
                 return
 
 
+async def _cancelled(store: StateStore, identity: str, response_id: str) -> bool:
+    """Whether the run *response_id* was cancelled or deleted; a run's own terminal write isn't a cancel."""
+    record = await responses_state.read_async(store, identity, response_id, with_output=False)
+    return record is None or record["response"].get("status") == "cancelled"
+
+
 async def cancel_background(store: StateStore, identity: str, response_id: str) -> dict:
-    """Cancel an in-flight background response: signal `DisconnectRegistry` with the
-    run's request id, then mark the record `cancelled`. Idempotent on an already-
-    terminal response; 400s if it was never a background run."""
+    """Cancel an in-flight background response: mark the record `cancelled`, which the run's heartbeat loop finds
+    and stops on. Idempotent on an already-terminal response; 400s if it was never a background run."""
     record = await load_record(store, identity, response_id)
     response = record["response"]
     if not response.get("background"):
         raise not_background_error(response_id)
     if response.get("status") in responses_state.TERMINAL_STATUSES:
         return response
-
-    req_id = None
-    with contextlib.suppress(Exception):
-        req_id = await responses_state.req_id_for(identity, response_id)
-    if req_id:
-        registry = get_disconnect_registry()
-        with contextlib.suppress(Exception):
-            await registry.set.remote(req_id)
 
     cancelled = {**response, "status": "cancelled", "completed_at": None}
     try:
@@ -345,22 +341,6 @@ async def cancel_background(store: StateStore, identity: str, response_id: str) 
         await responses_state.discard_stream_buffer(store, identity, response_id)
     updated = await load_record(store, identity, response_id)
     return updated["response"]
-
-
-async def signal_background_cancel_if_in_progress(identity: str, response_id: str, record: dict) -> None:
-    """`DELETE /{id}` on an in-flight background run implies cancel: signal the
-    registry (same mechanism `cancel_background` uses) before the caller deletes the
-    record, so the drain task's heartbeat loop tears the run down."""
-    response = record.get("response") or {}
-    if not response.get("background") or response.get("status") in responses_state.TERMINAL_STATUSES:
-        return
-    req_id = None
-    with contextlib.suppress(Exception):
-        req_id = await responses_state.req_id_for(identity, response_id)
-    if req_id:
-        registry = get_disconnect_registry()
-        with contextlib.suppress(Exception):
-            await registry.set.remote(req_id)
 
 
 async def reconcile_staleness(store: StateStore, identity: str, response_id: str, record: dict) -> dict:
@@ -405,7 +385,6 @@ __all__ = [
     "cancel_background",
     "reconcile_staleness",
     "run_background",
-    "signal_background_cancel_if_in_progress",
     "start_background",
     "tail_background_events",
 ]

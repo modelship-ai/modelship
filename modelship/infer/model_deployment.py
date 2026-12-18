@@ -21,6 +21,7 @@ from modelship.infer.infer_config import (
     RawRequestProxy,
 )
 from modelship.infer.replica_errors import replica_errors
+from modelship.infer.scope import CallerDiedError, Scope
 from modelship.infer.sherpa_onnx.registry import is_streaming
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import (
@@ -173,22 +174,27 @@ class ModelDeployment(DeploymentBase):
     async def _serve(self, call: CallContext, run: Callable[[RawRequestProxy], Awaitable[Any]], duration: Any):
         """One handle call for *call*: *run* calls the loader with the client's request rebuilt in this replica, and
         its result is streamed back, a single result as one item. *duration* records how long the call took once
-        its result is fully sent, a streamed one included."""
+        its result is fully sent, a streamed one included. The call stops when a replica it came through dies, as
+        it does when its caller cancels it."""
         self._set_request_id(call.request_id)
         self._set_identity(call.identity)
         start = time.monotonic()
-        with replica_errors():
-            result = await run(call.proxy())
-            if not isinstance(result, AsyncGenerator):
-                # recorded before the yield: a caller that has its one item needn't resume this generator
-                duration.observe(time.monotonic() - start, tags={"model": self.config.name})
-                yield client_safe(result)
-                return
-            try:
-                async for chunk in result:
-                    yield client_safe(chunk)
-            finally:
-                duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+        async with Scope(call.callers) as scope:
+            with replica_errors():
+                try:
+                    result = await scope.run(run(call.proxy()))
+                    if not isinstance(result, AsyncGenerator):
+                        # recorded before the yield: a caller that has its one item needn't resume this generator
+                        duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+                        yield client_safe(result)
+                        return
+                    try:
+                        async for chunk in scope.stream(result):
+                            yield client_safe(chunk)
+                    finally:
+                        duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+                except CallerDiedError as died:
+                    logger.info("request %s stopped: %s", call.request_id, died)
 
     async def generate(self, request: ChatCompletionRequest, call: CallContext):
         run = partial(self.infer.create_chat_completion, request)

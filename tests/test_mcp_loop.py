@@ -210,7 +210,7 @@ _executor = FakeExecutor()
 
 async def _run(handle, request, **kwargs) -> list:
     kwargs.setdefault("executor", _executor)
-    return [e async for e in run_mcp_in_process(handle, request, {}, None, "req_1", "unscoped", **kwargs)]
+    return [e async for e in run_mcp_in_process(handle, request, {}, "req_1", "unscoped", **kwargs)]
 
 
 def _ask(request_id: str, *, name: str = "roll", server_label: str = "dice", arguments: str = "{}") -> dict:

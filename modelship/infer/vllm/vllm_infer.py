@@ -61,7 +61,7 @@ from vllm.v1.engine.async_llm import AsyncLLM as VllmAsyncLLM
 from modelship.hardware import discover_hardware
 from modelship.hardware.budget import log_budget, memory_budget
 from modelship.hardware.limits import resolve_gpu_memory_utilization
-from modelship.infer.base_infer import MINIMAL_WAV, BaseInfer, ClientDisconnectedError, ContentSupport, TokenCounter
+from modelship.infer.base_infer import MINIMAL_WAV, BaseInfer, ContentSupport, TokenCounter
 from modelship.infer.infer_config import (
     ModelshipModelConfig,
     ModelUsecase,
@@ -513,7 +513,7 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
 
     async def warmup(self) -> None:
         logger.info("Warming up vllm model: %s", self.model_config.name)
-        dummy_proxy = RawRequestProxy(None, {})
+        dummy_proxy = RawRequestProxy({})
 
         if hasattr(self, "openai_serving_render"):
             request = ChatCompletionRequest(
@@ -753,7 +753,7 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         vllm_request = prepared.vllm_request
         _trace_request(request_id, self.openai_serving_render, vllm_request, prepared.sampling_params)
 
-        stream = engine_ops.stream_chat_completion(
+        chunks = engine_ops.stream_chat_completion(
             self.engine,
             self.openai_serving_render,
             vllm_request,
@@ -766,16 +766,12 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
             want_logprobs=bool(request.logprobs),
             num_output_top_logprobs=request.top_logprobs,
         )
-        chunks = self.run_cancellable_stream(stream, raw_request)
         if logger.isEnabledFor(TRACE):
             chunks = _trace_chunks(chunks, request_id)
         chunks = self._observe_first_token(chunks, raw_request)
         try:
             async for chunk in chunks:
                 yield encode_chat_sse_chunk(chunk)
-        except ClientDisconnectedError:
-            logger.info("chat request %s aborted: client disconnected", request_id)
-            return
         except VllmValidationError as exc:
             yield encode_error_sse(_to_error_response(exc))
             yield "data: [DONE]\n\n"
@@ -806,20 +802,15 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         request_id = f"chatcmpl-{base_request_id(raw_request)}"
         _trace_request(request_id, self.openai_serving_render, vllm_request, sampling_params)
         try:
-            final_res = await self.run_cancellable(
-                engine_ops.consume_final_output(
-                    self.engine,
-                    engine_input,
-                    sampling_params,
-                    request_id,
-                    reasoning_ended=reasoning_ended,
-                    parser=parsers[0],
-                    chat_template_kwargs=self.openai_serving_render.effective_chat_template_kwargs(vllm_request),
-                ),
-                raw_request,
+            final_res = await engine_ops.consume_final_output(
+                self.engine,
+                engine_input,
+                sampling_params,
+                request_id,
+                reasoning_ended=reasoning_ended,
+                parser=parsers[0],
+                chat_template_kwargs=self.openai_serving_render.effective_chat_template_kwargs(vllm_request),
             )
-        except ClientDisconnectedError:
-            return _to_error_response("Client disconnected")
         except VllmValidationError as exc:
             return _to_error_response(exc)
 
@@ -880,20 +871,15 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         request_id = f"resp-{base_request_id(raw_request)}"
         _trace_request(request_id, self.openai_serving_render, vllm_request, sampling_params)
         try:
-            final_res = await self.run_cancellable(
-                engine_ops.consume_final_output(
-                    self.engine,
-                    engine_input,
-                    sampling_params,
-                    request_id,
-                    reasoning_ended=reasoning_ended,
-                    parser=parsers[0],
-                    chat_template_kwargs=self.openai_serving_render.effective_chat_template_kwargs(vllm_request),
-                ),
-                raw_request,
+            final_res = await engine_ops.consume_final_output(
+                self.engine,
+                engine_input,
+                sampling_params,
+                request_id,
+                reasoning_ended=reasoning_ended,
+                parser=parsers[0],
+                chat_template_kwargs=self.openai_serving_render.effective_chat_template_kwargs(vllm_request),
             )
-        except ClientDisconnectedError:
-            return _to_error_response("Client disconnected")
         except VllmValidationError as exc:
             return _to_error_response(exc)
 
@@ -950,7 +936,7 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         vllm_request = prepared.vllm_request
         _trace_request(request_id, self.openai_serving_render, vllm_request, prepared.sampling_params)
 
-        stream = engine_ops.stream_chat_completion(
+        chunks = engine_ops.stream_chat_completion(
             self.engine,
             self.openai_serving_render,
             vllm_request,
@@ -963,7 +949,6 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
             want_logprobs=False,
             num_output_top_logprobs=None,
         )
-        chunks = self.run_cancellable_stream(stream, raw_request)
         if logger.isEnabledFor(TRACE):
             chunks = _trace_chunks(chunks, request_id)
         return self._stream_responses(

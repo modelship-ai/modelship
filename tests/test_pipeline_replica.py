@@ -114,7 +114,6 @@ class TestRealtimePipeline:
             await channel.receive()
 
         monkeypatch.setattr(realtime_pipeline, "serve_session", serve)
-        monkeypatch.setattr(realtime_pipeline, "get_disconnect_registry", lambda: "registry")
         pipeline = RealtimePipeline(CHAT, _Routes())  # type: ignore[arg-type]
         stream = pipeline.realtime(RealtimeOpening(key="k1", headers={"x-device": "kitchen"}, identity="caller"))
         assert await anext(stream) == RealtimeOpened()

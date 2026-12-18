@@ -3,13 +3,11 @@ import base64
 import io
 import json
 import re
-from unittest.mock import patch
 
 import httpx
 import pytest
 from PIL import Image
 
-from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import RawRequestProxy
 from modelship.infer.stable_diffusion_cpp.openai.serving_image import (
     _DEFAULT_EDIT_STRENGTH,
@@ -23,7 +21,6 @@ from modelship.openai.protocol import (
     ImageGenerationResponse,
     ImageVariationRequest,
 )
-from tests.test_base_infer_run_blocking import ExclusiveInfer
 
 
 def _png_b64(w: int = 8, h: int = 8, color=(10, 20, 30)) -> str:
@@ -82,9 +79,9 @@ class _FakeSdServer:
         return httpx.Response(404)
 
 
-def _serving(server: _FakeSdServer, infer: BaseInfer | None = None) -> OpenAIServingImage:
+def _serving(server: _FakeSdServer) -> OpenAIServingImage:
     client = httpx.AsyncClient(transport=httpx.MockTransport(server.handler), base_url="http://sd-server")
-    return OpenAIServingImage(client, (infer or ExclusiveInfer()).run_cancellable)
+    return OpenAIServingImage(client)
 
 
 def _png_bytes(w: int = 16, h: int = 16) -> bytes:
@@ -107,7 +104,7 @@ def _decode(b64: str) -> Image.Image:
 
 
 def _proxy() -> RawRequestProxy:
-    return RawRequestProxy(None, {})
+    return RawRequestProxy({})
 
 
 @pytest.fixture(autouse=True)
@@ -187,37 +184,15 @@ class TestImageGeneration:
             raise httpx.ConnectError("connection refused")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://sd-server")
-        serving = OpenAIServingImage(client, ExclusiveInfer().run_cancellable)
+        serving = OpenAIServingImage(client)
         request = ImageGenerationRequest(model="m", prompt="x", n=1, size="16x16")
         result = await serving.create_image_generation(request, _proxy())
         assert isinstance(result, ErrorResponse)
         assert result._http_status == 502
 
 
-class _DisconnectedRawRequest:
-    """A watchable proxy whose client is gone from the first poll."""
-
-    request_id = "req-1"
-    is_watchable = True
-    received_at = 0.0
-
-
-async def _all_disconnected(request_ids: list[str]) -> list[str]:
-    return request_ids
-
-
 @pytest.mark.asyncio
 class TestCancel:
-    async def test_a_disconnect_cancels_the_job(self):
-        server = _FakeSdServer(polls=10_000)
-        request = ImageGenerationRequest(model="m", prompt="x", n=1, size="16x16")
-        with patch.object(BaseInfer, "_poll_disconnected_ids", staticmethod(_all_disconnected)):
-            result = await _serving(server).create_image_generation(request, _DisconnectedRawRequest())  # type: ignore[arg-type]
-
-        assert isinstance(result, ErrorResponse)
-        assert "disconnect" in result.error.message.lower()
-        assert server.cancelled == ["job_1"]
-
     async def test_a_cancel_during_submission_cancels_the_accepted_job(self):
         gate = asyncio.Event()
         server = _FakeSdServer(polls=10_000, submit_gate=gate)

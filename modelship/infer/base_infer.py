@@ -1,19 +1,16 @@
 import asyncio
-import contextlib
 import os
 import struct
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeVar
 
 from pydantic import ValidationError
 from ray import serve
-from ray.exceptions import RayActorError
 
-from modelship.infer import infer_config
 from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy
 from modelship.logging import TRACE, get_logger
 from modelship.metrics import TIME_TO_FIRST_TOKEN_SECONDS
@@ -79,8 +76,6 @@ _MINIMAL_WAV_HEADER = struct.pack(
 )
 MINIMAL_WAV = _MINIMAL_WAV_HEADER + b"\x00\x00"
 
-_DISCONNECT_POLL_INTERVAL_S = 0.1
-
 T = TypeVar("T")
 
 TokenCounter = Callable[[list[dict]], Awaitable[int]]
@@ -93,11 +88,6 @@ class ContentSupport:
 
     image: bool
     audio: bool
-
-
-class ClientDisconnectedError(Exception):
-    """Raised by `BaseInfer.run_cancellable` when the client disconnects before
-    the guarded work finishes."""
 
 
 async def _download_companion(pinned: PinnedSource, model_name: str, label: str) -> str:
@@ -115,12 +105,6 @@ async def _download_companion(pinned: PinnedSource, model_name: str, label: str)
 class BaseInfer[Prepared](ABC):
     def __init__(self, model_config: ModelshipModelConfig):
         self.model_config = model_config
-        # request_id -> local event, set by the shared disconnect pump below.
-        # One pump per replica (this instance) amortizes disconnect polling
-        # across every request the replica is currently serving, instead of
-        # each request polling the DisconnectRegistry actor independently.
-        self._watched: dict[str, asyncio.Event] = {}
-        self._pump_task: asyncio.Task[None] | None = None
         # DeployCoordinator handle, resolved on first use.
         self._coordinator: Any = None
         self._exclusive = asyncio.Lock()
@@ -205,97 +189,6 @@ class BaseInfer[Prepared](ABC):
         finally:
             worker.cancel()
 
-    async def run_cancellable(self, work: Coroutine[Any, Any, T], raw_request: RawRequestProxy) -> T:
-        """Run `work` to completion, or cancel it and raise `ClientDisconnectedError`
-        if the client disconnects first.
-
-        Cancelling the task is often sufficient by itself — e.g. vLLM's
-        `AsyncLLM.generate()` aborts its own engine-side request when its
-        consuming task is cancelled, needing no extra cleanup here. Loaders
-        whose engine needs cleanup beyond task cancellation (freeing a
-        connection/slot, etc.) should override `on_generation_aborted`.
-        """
-        event = self._watch_disconnect(raw_request)
-        task = asyncio.ensure_future(work)
-        watch = asyncio.ensure_future(event.wait())
-        try:
-            done, _pending = await asyncio.wait({task, watch}, return_when=asyncio.FIRST_COMPLETED)
-            if task in done:
-                return task.result()
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-            await self.on_generation_aborted()
-            raise ClientDisconnectedError
-        finally:
-            # Unconditional, regardless of how the try exits — including this
-            # coroutine's own task being cancelled from outside (e.g. replica
-            # shutdown) while suspended in asyncio.wait above, which otherwise
-            # leaves `task` (the actual inference work) running unobserved.
-            watch.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watch
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-            self._unwatch_disconnect(raw_request)
-
-    async def run_cancellable_stream(
-        self, work: AsyncGenerator[T, None], raw_request: RawRequestProxy
-    ) -> AsyncGenerator[T, None]:
-        """Streaming counterpart of `run_cancellable`.
-
-        Races each pulled item against the same disconnect signal: cancelling
-        the in-flight `__anext__()` call delivers `CancelledError` straight into
-        `work`'s currently-suspended frame (and transitively into whatever it's
-        awaiting, e.g. an engine's own generator), the same way cancelling a
-        plain task does for `run_cancellable`. The `finally` block's `aclose()`
-        is what actually guarantees `work` is closed on every exit path —
-        including the consumer closing *this* generator early (`GeneratorExit`
-        propagating out of the `yield`), which the disconnect branch's own
-        `aclose()` above doesn't cover. It's a defensive no-op wherever `work`
-        already self-terminated.
-
-        `next_item` is tracked outside the loop so `finally` can reach it: if
-        this generator is torn down (cancelled or `aclose()`d) while suspended
-        in the `asyncio.wait` below rather than at the `yield`, `next_item`'s
-        `__anext__()` call is still in flight and still owns `work`'s frame —
-        calling `work.aclose()` before that settles raises `RuntimeError:
-        aclose(): asynchronous generator is already running`. It must be
-        cancelled and awaited first, same as the disconnect branch above does.
-        """
-        event = self._watch_disconnect(raw_request)
-        watch = asyncio.ensure_future(event.wait())
-        next_item: asyncio.Task[T] | None = None
-        try:
-            while True:
-                next_item = asyncio.ensure_future(work.__anext__())
-                done, _pending = await asyncio.wait({next_item, watch}, return_when=asyncio.FIRST_COMPLETED)
-                if next_item in done:
-                    try:
-                        item = next_item.result()
-                    except StopAsyncIteration:
-                        return
-                    yield item
-                    continue
-                next_item.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await next_item
-                await work.aclose()
-                await self.on_generation_aborted()
-                raise ClientDisconnectedError
-        finally:
-            watch.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watch
-            self._unwatch_disconnect(raw_request)
-            if next_item is not None and not next_item.done():
-                next_item.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await next_item
-            await work.aclose()
-
     async def _stream_responses(
         self,
         request: ResponsesRequest,
@@ -321,9 +214,6 @@ class BaseInfer[Prepared](ABC):
                 async for chunk in chunks:
                     for event in translator.process(chunk):
                         yield event
-            except ClientDisconnectedError:
-                logger.info("responses request %s aborted: client disconnected", request_id)
-                return
             except Exception as exc:
                 message, code = client_error(exc), INVALID_PROMPT
                 if message is None:
@@ -353,78 +243,6 @@ class BaseInfer[Prepared](ABC):
                 yield chunk
         finally:
             await chunks.aclose()
-
-    async def on_generation_aborted(self) -> None:
-        """Hook for loaders whose engine needs cleanup beyond task cancellation
-        when `run_cancellable` aborts a request on client disconnect. No-op by
-        default — most engines are naturally cleaned up by cancellation alone
-        (or, like a blocking call already running in a thread pool, can't be
-        interrupted early regardless of what happens here)."""
-        return None
-
-    def _watch_disconnect(self, raw_request: RawRequestProxy) -> asyncio.Event:
-        """Register `raw_request` with the shared per-replica disconnect pump and
-        return a local event that fires once it disconnects. Unwatchable proxies
-        (no registry/id — e.g. an internal warmup request) get an event that
-        simply never fires, matching `is_disconnected()`'s "always connected"
-        behavior for them.
-        """
-        event = asyncio.Event()
-        if not raw_request.is_watchable:
-            return event
-        assert raw_request.request_id is not None
-        self._watched[raw_request.request_id] = event
-        if self._pump_task is None or self._pump_task.done():
-            self._pump_task = asyncio.ensure_future(self._disconnect_pump())
-        return event
-
-    def _unwatch_disconnect(self, raw_request: RawRequestProxy) -> None:
-        """Drop `raw_request` from the pump's watch set. Stops the pump once
-        nothing is left to poll, rather than leaving it spinning idle. Mirrors
-        `_watch_disconnect`'s `is_watchable` guard — an unwatchable proxy was
-        never registered, so there's nothing to remove."""
-        if not raw_request.is_watchable:
-            return
-        assert raw_request.request_id is not None
-        self._watched.pop(raw_request.request_id, None)
-        if not self._watched and self._pump_task is not None:
-            self._pump_task.cancel()
-            self._pump_task = None
-
-    async def _disconnect_pump(self) -> None:
-        """One background poller per replica, shared by every in-flight request's
-        `run_cancellable`/`run_cancellable_stream` call. Batches what would
-        otherwise be one DisconnectRegistry RPC per request per poll interval
-        into a single `is_set_many` RPC per interval, fanning results out to
-        each request's local event.
-        """
-        while self._watched:
-            disconnected = await self._poll_disconnected_ids(list(self._watched))
-            for request_id in disconnected:
-                event = self._watched.get(request_id)
-                if event is not None:
-                    event.set()
-            await asyncio.sleep(_DISCONNECT_POLL_INTERVAL_S)
-
-    @staticmethod
-    async def _poll_disconnected_ids(request_ids: list[str]) -> list[str]:
-        """Injectable seam for `_disconnect_pump`: which of `request_ids` are
-        disconnected right now, per the shared DisconnectRegistry. Degrades to
-        "none disconnected" on any failure, not just a dead actor — this pump is
-        shared by every concurrent request on the replica, so letting an
-        unhandled exception escape would silently kill disconnect detection for
-        all of them at once (until a later request happens to restart the pump),
-        not just break one request's poll the way the old per-request loop did.
-        """
-        try:
-            return await infer_config.get_disconnect_registry().is_set_many.remote(request_ids)
-        except RayActorError:
-            logger.warning("Disconnect registry unavailable; assuming clients connected")
-            infer_config.reset_disconnect_registry()
-            return []
-        except Exception as exc:
-            logger.warning("Unexpected error polling disconnect registry; assuming clients connected: %r", exc)
-            return []
 
     def backend_died(self, reason: str) -> NoReturn:
         """Report the death to the deploy coordinator, then kill this replica.

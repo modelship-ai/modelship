@@ -19,7 +19,9 @@ from ray.serve.handle import DeploymentHandle
 
 from modelship.deploy.deploy_coordinator import find_coordinator
 from modelship.deploy.replica_reports import report_initialised, report_stopping
+from modelship.infer.callers import this_replica
 from modelship.infer.infer_config import CallContext
+from modelship.infer.scope import CallerDiedError, Scope
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import stamp_gateway
 from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
@@ -78,18 +80,24 @@ class McpDeployment:
         response_id: str | None = None,
     ):
         """Runs *request* against the model app *model_app* for *call* and streams its events, as
-        `stream_mcp_response` does."""
-        async for item in stream_mcp_response(
+        `stream_mcp_response` does. The response stops, its MCP and model calls with it, when a replica it came
+        through dies."""
+        events = stream_mcp_response(
             self._model(model_app),
             request,
-            call,
+            call.via(this_replica()),
             egress=self._egress,
             context=context,
             response_id=response_id,
             executor=LocalExecutor(self._credentials),
             configured=self._configured_for(request.model or ""),
-        ):
-            yield item
+        )
+        async with Scope(call.callers) as scope:
+            try:
+                async for item in scope.stream(events):
+                    yield item
+            except CallerDiedError as died:
+                logger.info("MCP response for request %s stopped: %s", call.request_id, died)
 
     async def list_tools(self, ref: ServerRef) -> ServerListing:
         """The tools the server *ref* names offers, listed as a Responses request lists them."""

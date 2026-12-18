@@ -49,7 +49,7 @@ def _conversation(turns: int) -> list[dict]:
 
 async def _prepare(infer: _Infer, **kwargs) -> ChatCompletionRequest | ErrorResponse:
     request = ResponsesRequest(model="m", input=_conversation(5), **kwargs)
-    return await infer._prepare_responses(request, RawRequestProxy(None, {}))
+    return await infer._prepare_responses(request, RawRequestProxy({}))
 
 
 class TestResponsesTruncation:
@@ -90,7 +90,7 @@ class TestRefusals:
         chat = ChatCompletionRequest(model="m", messages=_conversation(1))
 
         for prepared in (
-            await infer._prepare_chat(chat, RawRequestProxy(None, {})),
+            await infer._prepare_chat(chat, RawRequestProxy({})),
             await _prepare(infer),
         ):
             assert isinstance(prepared, ErrorResponse)
@@ -101,7 +101,7 @@ class TestRefusals:
         image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
         chat = ChatCompletionRequest(model="m", messages=[{"role": "user", "content": [image]}])
 
-        prepared = await _Infer()._prepare_chat(chat, RawRequestProxy(None, {}))
+        prepared = await _Infer()._prepare_chat(chat, RawRequestProxy({}))
 
         assert isinstance(prepared, ErrorResponse)
         assert prepared.error.type == "invalid_request_error"

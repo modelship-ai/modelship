@@ -22,7 +22,6 @@ import pytest
 
 from modelship.hardware import GPUInfo, HardwareProfile
 from modelship.infer import base_infer, engine_stats
-from modelship.infer.base_infer import BaseInfer
 from modelship.infer.infer_config import (
     LlamaServerConfig,
     ModelLoader,
@@ -239,7 +238,7 @@ class TestContext:
         truncate = AsyncMock(side_effect=lambda messages, budget, count: messages)
         with patch.object(base_infer, "truncate_messages_to_fit", truncate):
             await infer._prepare_responses(
-                _responses_request(truncation="auto", max_output_tokens=max_output_tokens), RawRequestProxy(None, {})
+                _responses_request(truncation="auto", max_output_tokens=max_output_tokens), RawRequestProxy({})
             )
         assert truncate.call_args.args[1] == budget
 
@@ -248,7 +247,7 @@ class TestContext:
         infer = _infer_with_client(lambda request: httpx.Response(500), preflight=False)
         truncate = AsyncMock()
         with patch.object(base_infer, "truncate_messages_to_fit", truncate):
-            await infer._prepare_responses(_responses_request(truncation="auto"), RawRequestProxy(None, {}))
+            await infer._prepare_responses(_responses_request(truncation="auto"), RawRequestProxy({}))
         truncate.assert_not_called()
 
 
@@ -572,28 +571,9 @@ def _request(**kwargs) -> ChatCompletionRequest:
     return ChatCompletionRequest(model="test-model", messages=[{"role": "user", "content": "hi"}], **kwargs)
 
 
-class _DisconnectingRawRequest:
-    """A RawRequestProxy stand-in whose is_disconnected() flips True after
-    `disconnect_after` seconds; self-registers by id for a patched _poll_disconnected_ids."""
-
-    _by_id: ClassVar[dict[str, _DisconnectingRawRequest]] = {}
-
-    def __init__(self, disconnect_after: float):
-        self._disconnect_after = disconnect_after
-        self._start = asyncio.get_event_loop().time()
-        self.request_id = "req-1"
-        self.is_watchable = True
-        self.received_at = 0.0
-        _DisconnectingRawRequest._by_id[self.request_id] = self
-
-    async def is_disconnected(self) -> bool:
-        return asyncio.get_event_loop().time() - self._start >= self._disconnect_after
-
-
-async def _poll_disconnected_via_fakes(request_ids: list[str]) -> list[str]:
-    """Test-only BaseInfer._poll_disconnected_ids replacement: consults
-    _DisconnectingRawRequest's self-registry instead of a real Ray actor."""
-    return [rid for rid in request_ids if await _DisconnectingRawRequest._by_id[rid].is_disconnected()]
+def _proxy() -> RawRequestProxy:
+    """A gateway call's proxy: it carries a request id, so its first token is observed."""
+    return RawRequestProxy({}, "req-1")
 
 
 class TestNonStreamingProjection:
@@ -629,7 +609,7 @@ class TestNonStreamingProjection:
             return httpx.Response(200, json=raw)
 
         infer = _infer_with_client(handler)
-        result = await infer.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(), RawRequestProxy({}))
 
         assert not isinstance(result, ErrorResponse)
         assert "timings" not in result.model_dump()
@@ -655,7 +635,7 @@ class TestNonStreamingProjection:
 
         infer = _infer_with_client(handler)
         await infer.create_chat_completion(
-            _request(tools=[{"type": "function", "function": {"name": "f"}}]), RawRequestProxy(None, {})
+            _request(tools=[{"type": "function", "function": {"name": "f"}}]), RawRequestProxy({})
         )
 
         assert captured["payload"]["model"] == "test-model"
@@ -682,7 +662,7 @@ class TestNonStreamingProjection:
                 {"role": "user", "content": "again"},
             ],
         )
-        await infer.create_chat_completion(request, RawRequestProxy(None, {}))
+        await infer.create_chat_completion(request, RawRequestProxy({}))
 
         assert captured["payload"]["messages"][1] == {
             "role": "assistant",
@@ -706,7 +686,7 @@ class TestNonStreamingProjection:
         infer = _infer_with_client(handler)
         await infer.create_chat_completion(
             _request(tools=[{"type": "function", "function": {"name": "f"}}], tool_choice="none"),
-            RawRequestProxy(None, {}),
+            RawRequestProxy({}),
         )
 
         assert "tools" not in captured["payload"]
@@ -728,7 +708,7 @@ class TestNonStreamingProjection:
             )
 
         infer = _infer_with_client(handler)
-        await infer.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        await infer.create_chat_completion(_request(), RawRequestProxy({}))
 
         assert "logprobs" not in captured["payload"]
         assert "top_logprobs" not in captured["payload"]
@@ -759,7 +739,7 @@ class TestNonStreamingProjection:
             )
 
         infer = _infer_with_client(handler, reasoning_budget=budget)
-        await infer.create_chat_completion(_request(**requested), RawRequestProxy(None, {}))
+        await infer.create_chat_completion(_request(**requested), RawRequestProxy({}))
 
         payload = captured["payload"]
         sent = {k: payload[k] for k in ("thinking_budget_tokens", "reasoning_budget_tokens") if k in payload}
@@ -793,7 +773,7 @@ class TestNonStreamingProjection:
             )
 
         infer = _infer_with_client(handler, reasoning_preserve=reasoning_preserve)
-        await infer.create_chat_completion(_request(**requested), RawRequestProxy(None, {}))
+        await infer.create_chat_completion(_request(**requested), RawRequestProxy({}))
 
         assert captured["payload"].get("chat_template_kwargs") == expected
 
@@ -802,7 +782,7 @@ class TestNonStreamingProjection:
         infer = _infer_with_client(lambda request: httpx.Response(500))
         request = _request()
         request.messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]
-        result = await infer.create_chat_completion(request, RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(request, RawRequestProxy({}))
         assert isinstance(result, ErrorResponse)
 
     @pytest.mark.asyncio
@@ -811,35 +791,38 @@ class TestNonStreamingProjection:
             return httpx.Response(400, json={"error": {"message": "bad request"}})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(), RawRequestProxy({}))
         assert isinstance(result, ErrorResponse)
         assert "bad request" in result.error.message
 
     @pytest.mark.asyncio
-    async def test_disconnect_aborts_inflight_request_without_waiting_for_response(self):
-        # A client disconnect cancels the in-flight httpx call to llama-server
-        # (freeing its GPU/CPU slot) rather than waiting for a response.
+    async def test_a_cancelled_call_aborts_the_inflight_request(self):
+        # Cancelling the call cancels the in-flight httpx call to llama-server,
+        # freeing its slot, rather than waiting for a response.
+        started = asyncio.Event()
         handler_finished = False
 
         async def handler(request: httpx.Request) -> httpx.Response:
             nonlocal handler_finished
+            started.set()
             await asyncio.sleep(10)
             handler_finished = True
             return httpx.Response(200, json={"choices": [], "usage": {}})
 
         infer = _infer_with_client(handler)
-        with patch.object(BaseInfer, "_poll_disconnected_ids", staticmethod(_poll_disconnected_via_fakes)):
-            result = await infer.create_chat_completion(_request(), _DisconnectingRawRequest(disconnect_after=0.05))
+        call = asyncio.ensure_future(infer.create_chat_completion(_request(), _proxy()))
+        await started.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
 
-        assert isinstance(result, ErrorResponse)
-        assert "disconnect" in result.error.message.lower()
         assert handler_finished is False
 
     @pytest.mark.asyncio
     async def test_no_client_falls_back_to_not_supported(self):
         infer = _infer_with_client(lambda request: httpx.Response(200))
         infer._client = None
-        result = await infer.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(), RawRequestProxy({}))
         assert isinstance(result, ErrorResponse)
 
 
@@ -861,7 +844,7 @@ class TestStreamingProjection:
             return httpx.Response(200, content=sse_body.encode(), headers={"content-type": "text/event-stream"})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
 
         chunks = [chunk async for chunk in result]
         assert chunks[-1] == "data: [DONE]\n\n"
@@ -896,7 +879,7 @@ class TestStreamingProjection:
             return httpx.Response(400, json={"error": {"message": "boom"}})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
 
         assert isinstance(result, ErrorResponse)
         assert result._http_status == 400
@@ -908,7 +891,7 @@ class TestStreamingProjection:
             raise httpx.ConnectError("connection refused")
 
         infer = _infer_with_client(handler)
-        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
 
         assert isinstance(result, ErrorResponse)
         assert result._http_status == 502
@@ -925,7 +908,7 @@ class TestStreamingProjection:
             return httpx.Response(200, stream=_DropsAfterOneChunk(), headers={"content-type": "text/event-stream"})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
         chunks = [chunk async for chunk in result]
 
         assert "Hel" in chunks[0]
@@ -982,7 +965,7 @@ class TestStreamingProjection:
         infer_client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
 
         req = EmbeddingRequest(model="test-model", input="hello")
-        res = await infer_client.create_embedding(req, RawRequestProxy(None, {}))
+        res = await infer_client.create_embedding(req, RawRequestProxy({}))
         assert isinstance(res, EmbeddingResponse)
         assert res.data[0].embedding == [0.1, 0.2, 0.3]
         assert "timings" not in res.model_dump()
@@ -1035,7 +1018,7 @@ class TestStreamingProjection:
                 }
             ],
         )
-        res = await infer_client.create_chat_completion(req, RawRequestProxy(None, {}))
+        res = await infer_client.create_chat_completion(req, RawRequestProxy({}))
         assert not isinstance(res, ErrorResponse)
         assert res.choices[0].message.content == "I see an image"
 
@@ -1103,7 +1086,7 @@ class TestStreamingProjection:
             logprobs=True,
             top_logprobs=2,
         )
-        res = await infer_client.create_chat_completion(req, RawRequestProxy(None, {}))
+        res = await infer_client.create_chat_completion(req, RawRequestProxy({}))
         assert not isinstance(res, ErrorResponse)
         assert res.choices[0].logprobs is not None
         assert res.choices[0].logprobs.content[0].token == "hello"
@@ -1126,7 +1109,7 @@ class TestStreamingProjection:
         infer_client = LlamaServerInfer(model_config)
         infer_client._client = httpx.AsyncClient(transport=httpx.MockTransport(chat_handler), base_url="http://test")
 
-        res = await infer_client.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        res = await infer_client.create_chat_completion(_request(), RawRequestProxy({}))
         assert isinstance(res, ErrorResponse)
         assert res.error.message == "inline chat error detail"
 
@@ -1148,7 +1131,7 @@ class TestStreamingProjection:
         )
 
         req = EmbeddingRequest(model="test-model", input="hello")
-        res_embed = await infer_client_embed.create_embedding(req, RawRequestProxy(None, {}))
+        res_embed = await infer_client_embed.create_embedding(req, RawRequestProxy({}))
         assert isinstance(res_embed, ErrorResponse)
         assert res_embed.error.message == "inline embedding error detail"
 
@@ -1164,7 +1147,7 @@ class TestStreamingProjection:
             return httpx.Response(200, content=sse_body.encode(), headers={"content-type": "text/event-stream"})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
 
         chunks = [chunk async for chunk in result]
         # First 2 are normal choices, then the error chunk, then [DONE]
@@ -1203,7 +1186,7 @@ class TestResponsesProjection:
         }
 
         infer = _infer_with_client(lambda request: httpx.Response(200, json=raw))
-        result = await infer.create_response(_responses_request(), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(), RawRequestProxy({}))
 
         assert not isinstance(result, ErrorResponse)
         assert result.object == "response"
@@ -1223,7 +1206,7 @@ class TestResponsesProjection:
             return httpx.Response(200, json={"choices": [], "usage": {}})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_response(_responses_request(background=True), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(background=True), RawRequestProxy({}))
 
         assert not isinstance(result, ErrorResponse)
         assert called is True
@@ -1233,7 +1216,7 @@ class TestResponsesProjection:
     async def test_no_client_falls_back_to_not_supported(self):
         infer = _infer_with_client(lambda request: httpx.Response(200))
         infer._client = None
-        result = await infer.create_response(_responses_request(), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(), RawRequestProxy({}))
         assert isinstance(result, ErrorResponse)
 
     @pytest.mark.asyncio
@@ -1255,7 +1238,7 @@ class TestResponsesProjection:
             return httpx.Response(200, content=sse_body.encode(), headers={"content-type": "text/event-stream"})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy({}))
         events = [chunk async for chunk in result]
         types = [e["type"] for e in events]
 
@@ -1277,7 +1260,7 @@ class TestResponsesProjection:
             return httpx.Response(200, content=sse_body.encode(), headers={"content-type": "text/event-stream"})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy({}))
         events = [chunk async for chunk in result]
         types = [e["type"] for e in events]
 
@@ -1299,7 +1282,7 @@ class TestResponsesProjection:
             return httpx.Response(200, content=sse_body.encode(), headers={"content-type": "text/event-stream"})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy({}))
         events = [chunk async for chunk in result]
 
         assert events[-1]["response"]["error"]["code"] == "server_error"
@@ -1311,27 +1294,27 @@ class TestResponsesProjection:
             return httpx.Response(400, json={"error": {"code": 400, "message": "reasoning_effort not supported"}})
 
         infer = _infer_with_client(handler)
-        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy({}))
 
         assert isinstance(result, ErrorResponse)
         assert result._http_status == 400
         assert result.error.message == "reasoning_effort not supported"
 
     @pytest.mark.asyncio
-    async def test_a_client_leaving_before_llama_server_answers_ends_without_hanging(self):
+    async def test_a_call_cancelled_before_llama_server_answers_ends_without_hanging(self):
+        started = asyncio.Event()
+
         async def handler(request: httpx.Request) -> httpx.Response:
+            started.set()
             await asyncio.sleep(10)
             return httpx.Response(200, content=b"data: [DONE]\n\n")  # pragma: no cover - never reached
 
         infer = _infer_with_client(handler)
-        with patch.object(BaseInfer, "_poll_disconnected_ids", staticmethod(_poll_disconnected_via_fakes)):
-            result = await asyncio.wait_for(
-                infer.create_response(_responses_request(stream=True), _DisconnectingRawRequest(disconnect_after=0.05)),
-                timeout=5,
-            )
-
-        assert isinstance(result, ErrorResponse)
-        assert "disconnect" in result.error.message.lower()
+        call = asyncio.ensure_future(infer.create_response(_responses_request(stream=True), _proxy()))
+        await started.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, timeout=5)
 
 
 class TestTimeToFirstToken:
@@ -1347,26 +1330,16 @@ class TestTimeToFirstToken:
 
     @pytest.mark.asyncio
     async def test_a_chat_stream_is_observed_once(self):
-        with (
-            patch.object(BaseInfer, "_poll_disconnected_ids", staticmethod(_poll_disconnected_via_fakes)),
-            patch.object(base_infer, "TIME_TO_FIRST_TOKEN_SECONDS") as histogram,
-        ):
-            result = await self._infer().create_chat_completion(
-                _request(stream=True), _DisconnectingRawRequest(disconnect_after=60)
-            )
+        with patch.object(base_infer, "TIME_TO_FIRST_TOKEN_SECONDS") as histogram:
+            result = await self._infer().create_chat_completion(_request(stream=True), _proxy())
             [chunk async for chunk in result]
 
         histogram.observe.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_a_response_stream_is_observed_once(self):
-        with (
-            patch.object(BaseInfer, "_poll_disconnected_ids", staticmethod(_poll_disconnected_via_fakes)),
-            patch.object(base_infer, "TIME_TO_FIRST_TOKEN_SECONDS") as histogram,
-        ):
-            result = await self._infer().create_response(
-                _responses_request(stream=True), _DisconnectingRawRequest(disconnect_after=60)
-            )
+        with patch.object(base_infer, "TIME_TO_FIRST_TOKEN_SECONDS") as histogram:
+            result = await self._infer().create_response(_responses_request(stream=True), _proxy())
             [event async for event in result]
 
         histogram.observe.assert_called_once()
@@ -1394,7 +1367,7 @@ class TestCachedTokens:
             }
         )
 
-        response = await self._infer(body).create_chat_completion(_request(), RawRequestProxy(None, {}))
+        response = await self._infer(body).create_chat_completion(_request(), RawRequestProxy({}))
 
         assert response.usage.prompt_tokens_details.cached_tokens == cached
 
@@ -1407,7 +1380,7 @@ class TestCachedTokens:
             "data: [DONE]\n\n"
         )
 
-        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
         chunks = [json.loads(c[len("data: ") :]) async for c in result if c.startswith("data: {")]
 
         assert chunks[-1]["usage"]["prompt_tokens_details"] == {"cached_tokens": 24}
@@ -1433,7 +1406,7 @@ class TestEngineTokens:
             "data: [DONE]\n\n"
         )
         with patch.object(engine_stats, "record_engine_tokens") as record:
-            result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+            result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
             [chunk async for chunk in result]
 
         record.assert_called_once_with("test-model", "llama_server", 32, 6)
@@ -1447,7 +1420,7 @@ class TestEngineTokens:
             "data: [DONE]\n\n"
         )
         with patch.object(engine_stats, "record_engine_tokens") as record:
-            result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
+            result = await infer.create_response(_responses_request(stream=True), RawRequestProxy({}))
             [event async for event in result]
 
         record.assert_called_once_with("test-model", "llama_server", 32, 6)
@@ -1456,7 +1429,7 @@ class TestEngineTokens:
     async def test_a_cancelled_stream_counts_nothing(self):
         infer = self._infer('data: {"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}\n\n')
         with patch.object(engine_stats, "record_engine_tokens") as record:
-            result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+            result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
             await anext(result)
             await result.aclose()
 
@@ -1472,7 +1445,7 @@ class TestEngineTokens:
             }
         )
         with patch.object(engine_stats, "record_engine_tokens") as record:
-            await self._infer(body).create_chat_completion(_request(), RawRequestProxy(None, {}))
+            await self._infer(body).create_chat_completion(_request(), RawRequestProxy({}))
 
         record.assert_called_once_with("test-model", "llama_server", 32, 6)
 
@@ -1485,7 +1458,7 @@ class TestEngineTokens:
             }
         )
         with caplog.at_level(logging.DEBUG, logger="modelship.infer.engine_stats"):
-            await self._infer(body).create_chat_completion(_request(), RawRequestProxy(None, {}))
+            await self._infer(body).create_chat_completion(_request(), RawRequestProxy({}))
 
         assert "prompt 32 tokens (24 cached, 8 read in 0.40s), generated 6 tokens in 0.30s" in caplog.text
 
@@ -1537,7 +1510,7 @@ class TestReasoningTokens:
     async def test_chat_counts_the_reasoning_text(self):
         tokenized = []
         infer = _infer_counting(_REASONED, tokenized)
-        result = await infer.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(), RawRequestProxy({}))
 
         assert tokenized == [["7 times 8"]]
         assert result.usage.completion_tokens_details.reasoning_tokens == 3
@@ -1546,7 +1519,7 @@ class TestReasoningTokens:
     async def test_chat_stream_counts_the_joined_reasoning_deltas(self):
         tokenized = []
         infer = _infer_counting(_REASONED_STREAM, tokenized)
-        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(stream=True), RawRequestProxy({}))
         chunks = [json.loads(chunk[len("data: ") :]) async for chunk in result if "[DONE]" not in chunk]
 
         assert tokenized == [["7 times 8"]]
@@ -1555,14 +1528,14 @@ class TestReasoningTokens:
     @pytest.mark.asyncio
     async def test_response_counts_the_reasoning_text(self):
         infer = _infer_counting(_REASONED, [])
-        result = await infer.create_response(_responses_request(), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(), RawRequestProxy({}))
 
         assert result.usage.output_tokens_details.reasoning_tokens == 3
 
     @pytest.mark.asyncio
     async def test_response_stream_counts_the_reasoning_text(self):
         infer = _infer_counting(_REASONED_STREAM, [])
-        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy(None, {}))
+        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy({}))
         events = [event async for event in result]
 
         assert events[-1]["response"]["usage"]["output_tokens_details"]["reasoning_tokens"] == 3
@@ -1572,7 +1545,7 @@ class TestReasoningTokens:
         tokenized = []
         body = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}], "usage": {}}
         infer = _infer_counting(body, tokenized)
-        result = await infer.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(), RawRequestProxy({}))
 
         assert tokenized == []
         assert result.usage.completion_tokens_details is None
@@ -1580,7 +1553,7 @@ class TestReasoningTokens:
     @pytest.mark.asyncio
     async def test_a_failed_count_leaves_the_usage_without_the_detail(self):
         infer = _infer_counting(_REASONED, [], tokenize_status=500)
-        result = await infer.create_chat_completion(_request(), RawRequestProxy(None, {}))
+        result = await infer.create_chat_completion(_request(), RawRequestProxy({}))
 
         assert result.usage.completion_tokens == 9
         assert result.usage.completion_tokens_details is None

@@ -26,17 +26,6 @@ _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
 
 
-@pytest.fixture(autouse=True)
-def _fake_disconnect_registry():
-    """`responses.background` imports `get_disconnect_registry` directly, so the
-    conftest-level patch on `infer_config`'s copy doesn't reach it — fake it here."""
-    registry = MagicMock()
-    registry.set.remote = AsyncMock()
-    registry.is_set.remote = AsyncMock(return_value=False)
-    with patch("modelship.openai.responses.background.get_disconnect_registry", return_value=registry):
-        yield registry
-
-
 class _FakeHeartbeatRegistry:
     """Stand-in for the HeartbeatRegistry actor handle, backed by a real
     _HeartbeatStore; `.remote()` mimics Ray actor-method dispatch."""
@@ -45,24 +34,19 @@ class _FakeHeartbeatRegistry:
         self._store = _HeartbeatStore(ttl_seconds=3600.0)
         self.heartbeat = self._Method(self._heartbeat)
         self.is_alive = self._Method(self._is_alive)
-        self.req_id = self._Method(self._req_id)
 
-    async def _heartbeat(self, key, req_id):
-        self._store.heartbeat(key, req_id)
+    async def _heartbeat(self, key):
+        self._store.heartbeat(key)
 
     async def _is_alive(self, key):
         return self._store.is_alive(key)
-
-    async def _req_id(self, key):
-        return self._store.req_id(key)
 
     def expire(self, identity: str, response_id: str) -> None:
         """Force this key's entry stale, simulating a dead worker's heartbeat aging
         out, without waiting out a real TTL."""
         key = f"responses/{identity}/{response_id}"
-        req_id = self._store.req_id(key)
-        if req_id is not None:
-            self._store._entries[key] = (req_id, -1.0)
+        if key in self._store._deadlines:
+            self._store._deadlines[key] = -1.0
 
     class _Method:
         def __init__(self, fn):
@@ -108,15 +92,13 @@ def _stored(
     api._state_store.set(f"responses/{identity}/{response_id}", {**record, **({"mcp": mcp} if mcp else {})})
 
 
-async def _stored_background(
-    api, response_id="resp_1", identity="unscoped", status="in_progress", req_id="req-1", output=None
-):
+async def _stored_background(api, response_id="resp_1", identity="unscoped", status="in_progress", output=None):
     if status not in ("queued", "in_progress"):
         _stored(api, response_id, identity, status, output, background=True)
         return
     response = {"id": response_id, "object": "response", "status": status, "background": True, "output": []}
     api._state_store.set(f"responses/{identity}/{response_id}", {"response": response, "parent": None, "input": []})
-    await responses_state.heartbeat(identity, response_id, req_id)
+    await responses_state.heartbeat(identity, response_id)
 
 
 def _wire(api, side_effect):
@@ -473,9 +455,7 @@ class TestGuards:
 
 class TestCancel:
     @pytest.mark.asyncio
-    async def test_cancel_in_progress_marks_cancelled_and_survives_abnormal_end(
-        self, api, _fake_disconnect_registry, request_outcomes
-    ):
+    async def test_cancel_in_progress_marks_cancelled_and_survives_abnormal_end(self, api, request_outcomes):
         started = asyncio.Event()
         release = asyncio.Event()
         _wire(api, _hanging_gen_factory(started, release))
@@ -489,7 +469,6 @@ class TestCancel:
         body = json.loads(bytes(cancel_result.body))
         assert body["status"] == "cancelled"
         assert body["completed_at"] is None
-        _fake_disconnect_registry.is_set.remote.return_value = True
 
         # Let the "generation" end abnormally (no terminal event) — the drain task's
         # fallback-failure write must not regress an already-cancelled status.
@@ -619,6 +598,64 @@ class TestDeleteImpliesCancel:
         await _drain_background_tasks(api)
 
         assert api._state_store.get(f"responses/unscoped/{response_id}") is None
+
+
+class TestARunStopsOnItsRecord:
+    """A background run stops by itself once its record says it was cancelled or is gone, whichever gateway replica
+    changed it: its heartbeat reads the record, and closing the model's stream cancels the call behind it."""
+
+    @pytest.fixture(autouse=True)
+    def _fast_heartbeat(self, monkeypatch):
+        monkeypatch.setattr(background, "_HEARTBEAT_INTERVAL_S", 0.01)
+
+    @staticmethod
+    async def _running(api) -> tuple[str, list[CancellableStream]]:
+        started, streams = asyncio.Event(), []
+        make = _hanging_gen_factory(started, asyncio.Event())  # never released: only a cancel ends it
+
+        def remote(*args, **kwargs):
+            streams.append(CancellableStream(make(*args, **kwargs)))
+            return streams[-1]
+
+        _wire(api, make).respond.options.return_value.remote.side_effect = remote
+        result = await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+        await started.wait()
+        return json.loads(bytes(result.body))["id"], streams
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_run_stops_its_model_call(self, api):
+        response_id, streams = await self._running(api)
+
+        await api.cancel_response(response_id, _raw_request())
+        await asyncio.wait_for(_drain_background_tasks(api), 2)
+
+        assert streams[0].cancelled
+        get_result = await api.get_response(response_id, _raw_request())
+        assert json.loads(bytes(get_result.body))["status"] == "cancelled"
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_run_stops_its_model_call(self, api):
+        response_id, streams = await self._running(api)
+
+        await api.delete_response(response_id, _raw_request())
+        await asyncio.wait_for(_drain_background_tasks(api), 2)
+
+        assert streams[0].cancelled
+        assert api._state_store.get(f"responses/unscoped/{response_id}") is None
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_cant_be_read_keeps_the_run_going(self, api, monkeypatch):
+        _, streams = await self._running(api)
+        cancelled = AsyncMock(side_effect=StateStoreUnavailableError("down"))
+        monkeypatch.setattr(background, "_cancelled", cancelled)
+
+        await asyncio.sleep(0.05)
+        assert cancelled.await_count > 1
+        assert not streams[0].cancelled
+
+        cancelled.side_effect, cancelled.return_value = None, True
+        await asyncio.wait_for(_drain_background_tasks(api), 2)
+        assert streams[0].cancelled
 
 
 class TestOrphanDetection:

@@ -7,15 +7,12 @@ model's stream gives the gateway's three transports (HTTP, background, WebSocket
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from collections.abc import AsyncGenerator, AsyncIterator
-from dataclasses import replace
 from http import HTTPStatus
 from typing import Any, cast
 
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
-from modelship.infer import infer_config
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.openai.mcp.loop import McpLoopContext, McpOutcome
@@ -64,37 +61,29 @@ async def run_on_mcp_app(
     call: CallContext,
     response_id: str | None = None,
 ) -> AsyncGenerator[Any, None]:
-    """Runs *request* on the MCP *app* against *model* and relays it. The model's calls carry *call*'s disconnect
-    registry (the shared one when it has none): when the app fails mid-response its model call has no caller left to
-    cancel it, so the request id is marked there and the model stops."""
-    if call.registry is None:
-        call = replace(call, registry=infer_config.get_disconnect_registry())
-    registry, req_id = call.registry, call.request_id
+    """Runs *request* on the MCP *app* against *model* and relays it. The app's model calls carry *call*'s callers,
+    so a model call stops when this gateway replica or the app replica dies."""
+    req_id = call.request_id
     stream = cast(
         "DeploymentResponseGenerator[Any]",
         app.respond.options(stream=True).remote(request, model.app_name, context, call, response_id),
     )
     # once the client has the response's end, the app's stream is left to run out
     answered = False
-    try:
-        async with RemoteStream(stream, ended=lambda: answered) as items:
-            try:
-                first = await asyncio.wait_for(anext(items), FIRST_ITEM_TIMEOUT_S)
-            except TimeoutError:
-                logger.warning("MCP app sent nothing in %d s for request %s", FIRST_ITEM_TIMEOUT_S, req_id)
-                # before the yield: a caller that stops at an error never resumes or closes this generator
-                items.cancel()
-                yield mcp_not_ready()
-                return
-            except StopAsyncIteration:
-                return
-            async for item in relay_events(_prepend(first, items), request, context):
-                answered = answered or ending(item) is not None
-                yield item
-    except Exception:
-        with contextlib.suppress(Exception):
-            await registry.set.remote(req_id)
-        raise
+    async with RemoteStream(stream, ended=lambda: answered) as items:
+        try:
+            first = await asyncio.wait_for(anext(items), FIRST_ITEM_TIMEOUT_S)
+        except TimeoutError:
+            logger.warning("MCP app sent nothing in %d s for request %s", FIRST_ITEM_TIMEOUT_S, req_id)
+            # before the yield: a caller that stops at an error never resumes or closes this generator
+            items.cancel()
+            yield mcp_not_ready()
+            return
+        except StopAsyncIteration:
+            return
+        async for item in relay_events(_prepend(first, items), request, context):
+            answered = answered or ending(item) is not None
+            yield item
 
 
 async def _prepend(first: Any, rest: AsyncIterator[Any]) -> AsyncGenerator[Any, None]:

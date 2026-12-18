@@ -256,7 +256,7 @@ class TestCreateSpeech:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts, sherpa_onnx_config={"default_voice": "af_bella"})
         req = SpeechRequest(input="hi", model="tts", voice="alloy")
-        result = await infer.create_speech(req, RawRequestProxy(None, {}))
+        result = await infer.create_speech(req, RawRequestProxy({}))
         assert isinstance(result, RawSpeechResponse)
         assert tts.generate_calls[0][1] == _ENTRY.voice_names.index("af_bella")
         assert infer.frontend.calls == [("hi", "af_bella")]
@@ -266,7 +266,7 @@ class TestCreateSpeech:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts)
         req = SpeechRequest(input="hi", model="tts")
-        result = await infer.create_speech(req, RawRequestProxy(None, {}))
+        result = await infer.create_speech(req, RawRequestProxy({}))
         assert isinstance(result, RawSpeechResponse)
         assert tts.generate_calls[0][1] == 0
 
@@ -275,7 +275,7 @@ class TestCreateSpeech:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts)
         req = SpeechRequest(input="hello world", model="tts", voice="af_bella", speed=1.5)
-        result = await infer.create_speech(req, RawRequestProxy(None, {}))
+        result = await infer.create_speech(req, RawRequestProxy({}))
         assert isinstance(result, RawSpeechResponse)
         with wave.open(io.BytesIO(result.audio)) as wav:
             assert wav.getnframes() == 3
@@ -291,7 +291,7 @@ class TestCreateSpeech:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts)
         req = SpeechRequest(input="hi", model="tts", voice="2")
-        result = await infer.create_speech(req, RawRequestProxy(None, {}))
+        result = await infer.create_speech(req, RawRequestProxy({}))
         assert isinstance(result, RawSpeechResponse)
         assert tts.generate_calls[0][1] == 2
         assert infer.frontend.calls == [("hi", _ENTRY.voice_names[2])]
@@ -300,7 +300,7 @@ class TestCreateSpeech:
     async def test_unknown_voice_streams_with_the_default_voice(self):
         infer = _infer(sherpa_onnx_config={"default_voice": "af_bella"})
         req = SpeechRequest(input="hi", model="tts", voice="alloy", stream_format="sse")
-        result = await infer.create_speech(req, RawRequestProxy(None, {}))
+        result = await infer.create_speech(req, RawRequestProxy({}))
         assert not isinstance(result, ErrorResponse)
         events = [e async for e in result]
         assert infer.frontend.calls == [("hi", "af_bella")]
@@ -314,7 +314,7 @@ class TestStreaming:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names), chunks=chunks)
         infer = _infer(tts=tts)
         req = SpeechRequest(input="hi there", model="tts", voice="af_bella", stream_format="sse")
-        result = await infer.create_speech(req, RawRequestProxy(None, {}))
+        result = await infer.create_speech(req, RawRequestProxy({}))
         events = [e async for e in result]
         assert len(events) == 3  # 2 deltas + 1 done
         assert '"type":"speech.audio.delta"' in events[0]
@@ -327,7 +327,7 @@ class TestStreaming:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names), chunks=chunks)
         infer = _infer(tts=tts)
         req = SpeechRequest(input="hi", model="tts", voice="af_bella", stream_format="sse")
-        result = await infer.create_speech(req, RawRequestProxy(None, {}))
+        result = await infer.create_speech(req, RawRequestProxy({}))
         await result.__anext__()  # first delta
         await result.aclose()
         await _until(lambda: tts.aborted_early)
@@ -340,7 +340,7 @@ class TestCancellation:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names), chunks=chunks)
         infer = _infer(tts=tts)
         req = SpeechRequest(input="hi", model="tts", voice="af_bella")
-        task = asyncio.ensure_future(infer.create_speech(req, RawRequestProxy(None, {})))
+        task = asyncio.ensure_future(infer.create_speech(req, RawRequestProxy({})))
         await asyncio.to_thread(tts.started.wait, 5)
         task.cancel()
         await _until(lambda: tts.aborted_early)
@@ -357,7 +357,7 @@ class TestCancellation:
         tts.generate = generate
         infer = _infer(tts=tts)
         req = SpeechRequest(input="hi", model="tts", voice="af_bella")
-        await asyncio.gather(*(infer.create_speech(req, RawRequestProxy(None, {})) for _ in range(2)))
+        await asyncio.gather(*(infer.create_speech(req, RawRequestProxy({})) for _ in range(2)))
 
 
 async def _until(condition) -> None:

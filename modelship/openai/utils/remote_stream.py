@@ -2,7 +2,7 @@
 `validation_error_of`, for the validation error a replica raised. Used by the gateway, its background runner, the MCP
 relay and loop, and a realtime session's model calls."""
 
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Callable
 from types import TracebackType
 from typing import Any
 
@@ -23,20 +23,17 @@ class RemoteStream:
     """*stream*'s items, read as ``async with RemoteStream(stream) as items: async for item in items``.
 
     Leaving the block before the stream's last item, by an error or by closing early, cancels the call behind it,
-    since cancelling the task that reads a stream doesn't reach the replica, then awaits *on_abandon* for a caller
-    that also tells the replica through the disconnect registry. A reader that has all it needs before the last item
-    (its terminal event) leaves the call to run out when *ended* says so."""
+    since cancelling the task that reads a stream doesn't reach the replica. A reader that has all it needs before
+    the last item (its terminal event) leaves the call to run out when *ended* says so."""
 
     def __init__(
         self,
         stream: "DeploymentResponseGenerator[Any]",
         *,
-        on_abandon: Callable[[], Awaitable[None]] | None = None,
         ended: Callable[[], bool] | None = None,
     ) -> None:
         self._stream = stream
         self._items = aiter(stream)
-        self._on_abandon = on_abandon
         self._ended = ended
         self._over = False
 
@@ -65,8 +62,6 @@ class RemoteStream:
         if self._over or (self._ended is not None and self._ended()):
             return
         self.cancel()
-        if self._on_abandon is not None:
-            await self._on_abandon()
 
 
 async def remote_items(stream: "DeploymentResponseGenerator[Any]") -> AsyncGenerator[Any, None]:

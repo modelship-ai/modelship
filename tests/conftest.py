@@ -19,7 +19,6 @@ import httpx
 import pytest
 import yaml
 
-import modelship.infer.infer_config as infer_config
 from modelship.deploy.serve_utils import local_ray_clusters
 from modelship.utils.loader_envs import OPTIONAL_LOADERS
 from modelship.utils.model_flags import GENERATED_MODEL_ARGS
@@ -49,12 +48,6 @@ def mship_home(monkeypatch, tmp_path_factory):
     """Every engine process has MSHIP_HOME, from the bootstrapper or the image; an integration run's own is kept."""
     if not os.environ.get("MSHIP_HOME"):
         monkeypatch.setenv("MSHIP_HOME", str(tmp_path_factory.getbasetemp() / "mship-home"))
-
-
-@pytest.fixture(autouse=True)
-def stub_disconnect_registry():
-    with patch.object(infer_config, "get_disconnect_registry", return_value=MagicMock()):
-        yield
 
 
 @pytest.fixture
@@ -91,7 +84,6 @@ def run_mcp_in_process(
     handle,
     request,
     headers,
-    registry,
     req_id,
     identity,
     *,
@@ -112,7 +104,7 @@ def run_mcp_in_process(
     stream = stream_mcp_response(
         handle,
         request,
-        CallContext(headers, registry, req_id, identity),
+        CallContext(headers, req_id, identity),
         egress=egress if egress is not None else EgressPolicy(),
         context=context,
         response_id=response_id,
@@ -141,7 +133,7 @@ class InProcessMcpApp:
         from modelship.openai.mcp.egress import EgressPolicy
         from modelship.openai.mcp.loop import stream_mcp_response
 
-        self.calls.append({"request": request, "model_app": model_app, "context": context, "registry": call.registry})
+        self.calls.append({"request": request, "model_app": model_app, "context": context, "call": call})
         return CancellableStream(
             stream_mcp_response(
                 self.model,

@@ -7,6 +7,8 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass, field
 
+from modelship.infer.callers import Caller
+
 # per session, the client frames a side holds before it stops taking more, so TCP slows the client down
 MAX_QUEUED_BYTES = 1024 * 1024
 # RFC 6455 internal error: the session or its replica failed
@@ -22,6 +24,8 @@ class RealtimeOpening:
     # the client's, for the session's model calls
     headers: dict[str, str] = field(default_factory=dict)
     identity: str = ""
+    # the replicas the session came through, the gateway's; the session ends when one dies
+    callers: tuple[Caller, ...] = ()
 
 
 @dataclass(frozen=True)

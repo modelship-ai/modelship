@@ -5,13 +5,11 @@ import base64
 import contextlib
 import io
 import time
-from collections.abc import Callable, Coroutine
 from typing import Any
 
 import httpx
 from PIL import Image
 
-from modelship.infer.base_infer import ClientDisconnectedError
 from modelship.infer.image_serving_common import (
     alpha_mask,
     build_response,
@@ -51,19 +49,16 @@ _POLL_INTERVAL_S = 0.1
 _MAX_BATCH_COUNT = 8
 _REQUEST_TIMEOUT_S = 10.0
 
-RunCancellable = Callable[[Coroutine[Any, Any, Any], RawRequestProxy], Coroutine[Any, Any, Any]]
-
 
 class OpenAIServingImage:
     """OpenAI images adapter over sd-server's job API (`/sdcpp/v1/img_gen`). One job serves each endpoint:
     txt2img (no init image), img2img edits (init image, optional mask) and variations (init image, empty prompt).
-    sd-server queues jobs and runs one at a time; a disconnect cancels the job, queued or running."""
+    sd-server queues jobs and runs one at a time; a cancelled call cancels its job, queued or running."""
 
     request_id_prefix = "img"
 
-    def __init__(self, client: httpx.AsyncClient, run_cancellable: RunCancellable):
+    def __init__(self, client: httpx.AsyncClient):
         self._client = client
-        self._run_cancellable = run_cancellable
 
     async def create_image_generation(
         self, request: ImageGenerationRequest, raw_request: RawRequestProxy
@@ -78,7 +73,7 @@ class OpenAIServingImage:
             return create_error_response(str(e))
 
         body = {"prompt": request.prompt, "width": width, "height": height, "batch_count": request.n}
-        return await self._generate(body, request_id, raw_request, request.prompt, request.output_format)
+        return await self._generate(body, request_id, request.prompt, request.output_format)
 
     async def create_image_edit(
         self,
@@ -124,7 +119,7 @@ class OpenAIServingImage:
         }
         if mask_b64 is not None:
             body["mask_image"] = mask_b64
-        return await self._generate(body, request_id, raw_request, request.prompt, request.output_format)
+        return await self._generate(body, request_id, request.prompt, request.output_format)
 
     async def create_image_variation(
         self, image_data: bytes, request: ImageVariationRequest, raw_request: RawRequestProxy
@@ -149,23 +144,16 @@ class OpenAIServingImage:
             "init_image": image_b64,
             "strength": request.strength if request.strength is not None else _DEFAULT_VARIATION_STRENGTH,
         }
-        return await self._generate(body, request_id, raw_request, None, request.output_format)
+        return await self._generate(body, request_id, None, request.output_format)
 
     async def _generate(
         self,
         body: dict[str, Any],
         request_id: str,
-        raw_request: RawRequestProxy,
         revised_prompt: str | None,
         output_format: str,
     ) -> ImageGenerationResponse | ErrorResponse:
-        try:
-            images = await self._run_cancellable(
-                self._run_jobs({**body, "seed": _RANDOM_SEED}, request_id), raw_request
-            )
-        except ClientDisconnectedError:
-            logger.info("image request %s aborted: client disconnected", request_id)
-            return create_error_response("Client disconnected")
+        images = await self._run_jobs({**body, "seed": _RANDOM_SEED}, request_id)
         if isinstance(images, ErrorResponse):
             return images
 

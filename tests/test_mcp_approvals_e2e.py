@@ -18,7 +18,7 @@ import json
 import threading
 from dataclasses import dataclass, field
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import uvicorn
@@ -319,14 +319,8 @@ class ScriptedModel:
 
 
 @pytest.fixture(autouse=True)
-def _background_registries():
-    registry = MagicMock()
-    registry.set.remote = AsyncMock()
-    registry.is_set.remote = AsyncMock(return_value=False)
-    with (
-        patch("modelship.openai.responses.background.get_disconnect_registry", return_value=registry),
-        patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()),
-    ):
+def _heartbeat_registry():
+    with patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()):
         yield
 
 
@@ -452,7 +446,7 @@ class WebSocket:
         start = len(self.sent)
         self._turns += 1
         frame = json.dumps({"type": "response.create", "model": "m", "store": False, **body})
-        await self.api._run_ws_turn(self, "unscoped", {}, frame, self.cache, MagicMock(), f"req-{self._turns}")
+        await self.api._run_ws_turn(self, "unscoped", {}, frame, self.cache, f"req-{self._turns}")
         events = [json.loads(sent) for sent in self.sent[start:]]
         errors = [event for event in events if event["type"] == "error"]
         if errors:

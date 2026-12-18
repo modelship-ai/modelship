@@ -69,7 +69,7 @@ async def _run(handle, request, executor, configured, context=None) -> list:
     return [
         e
         async for e in run_mcp_in_process(
-            handle, request, {}, None, "req_1", "unscoped", executor=executor, configured=configured, context=context
+            handle, request, {}, "req_1", "unscoped", executor=executor, configured=configured, context=context
         )
     ]
 
