@@ -1,7 +1,8 @@
 """The MCP app: one Serve deployment per gateway, `<gateway>.mcp`, which runs every `/v1/responses` request with `mcp`
 tools or to a model with `mcp_servers` (`openai/mcp/loop.py`): it lists and calls the MCP servers and calls the
 request's model, and the gateway relays its stream (`openai/mcp/relay.py`). A realtime session lists and calls
-through it one request at a time (`list_tools`, `call_tool`), naming each server by a `ServerRef`. Every gateway has
+through it one request at a time (`list_tools`, `call_tool`), naming each server by a `ServerRef` and passing the
+replicas the session came through, so a listing or a call stops once one dies. Every gateway has
 it; it autoscales from zero by default, so it holds no replica until an MCP request comes.
 
 The configured servers and each model's selection come with `user_config` (`McpAppConfig`), so a change reaches the
@@ -13,13 +14,14 @@ loading is stopped.
 """
 
 import asyncio
+from collections.abc import Awaitable
 
 from ray import serve
 from ray.serve.handle import DeploymentHandle
 
 from modelship.deploy.deploy_coordinator import find_coordinator
 from modelship.deploy.replica_reports import report_initialised, report_stopping
-from modelship.infer.callers import this_replica
+from modelship.infer.callers import Caller, this_replica
 from modelship.infer.infer_config import CallContext
 from modelship.infer.scope import CallerDiedError, Scope
 from modelship.logging import configure_logging, get_logger
@@ -99,26 +101,41 @@ class McpDeployment:
             except CallerDiedError as died:
                 logger.info("MCP response for request %s stopped: %s", call.request_id, died)
 
-    async def list_tools(self, ref: ServerRef) -> ServerListing:
-        """The tools the server *ref* names offers, listed as a Responses request lists them."""
+    async def list_tools(self, ref: ServerRef, callers: tuple[Caller, ...] = ()) -> ServerListing:
+        """The tools the server *ref* names offers, listed as a Responses request lists them; the listing stops,
+        failed, once a replica in *callers* dies."""
         server = self._server(ref)
         if isinstance(server, str):
             return ServerListing(ListOutcome(error=server), ToolPolicy())
-        listing = await list_offered(LocalExecutor(self._credentials), server)
+        try:
+            listing = await _while_callers_live(callers, list_offered(LocalExecutor(self._credentials), server))
+        except CallerDiedError as died:
+            logger.info("mcp server %r: listing stopped: %s", server.label, died)
+            return ServerListing(ListOutcome(error=str(died)), ToolPolicy())
         if listing.outcome.error is not None:
             logger.info("mcp server %r: listing failed: %s", server.label, listing.outcome.error)
         return listing
 
     async def call_tool(
-        self, ref: ServerRef, name: str, arguments: str, handshake: Handshake | None = None
+        self,
+        ref: ServerRef,
+        name: str,
+        arguments: str,
+        handshake: Handshake | None = None,
+        callers: tuple[Caller, ...] = (),
     ) -> CallOutcome:
         """Calls tool *name* of the server *ref* names with the JSON *arguments*; with the *handshake* its listing
-        returned, the call sends only ``tools/call``."""
+        returned, the call sends only ``tools/call``. The call stops, failed, once a replica in *callers* dies."""
         server = self._server(ref)
         if isinstance(server, str):
             return CallOutcome(error=server, failure=McpFailure("tool_execution_error", server))
         handshakes = {server.label: handshake} if handshake is not None else None
-        outcome = await LocalExecutor(self._credentials, handshakes=handshakes).call_tool(server, name, arguments)
+        executor = LocalExecutor(self._credentials, handshakes=handshakes)
+        try:
+            outcome = await _while_callers_live(callers, executor.call_tool(server, name, arguments))
+        except CallerDiedError as died:
+            logger.info("mcp server %r: call to %r stopped: %s", server.label, name, died)
+            return CallOutcome(error=str(died), failure=McpFailure("tool_execution_error", str(died)))
         if outcome.error is not None:
             logger.info("mcp server %r: %s", server.label, outcome.error)
         return outcome
@@ -171,6 +188,12 @@ def _configured_server(config: McpServerConfig) -> McpServer:
         configured=configured,
         description=config.description or None,
     )
+
+
+async def _while_callers_live[T](callers: tuple[Caller, ...], work: Awaitable[T]) -> T:
+    """*work*'s result; CallerDiedError, with *work* cancelled, once a replica in *callers* dies first."""
+    async with Scope(callers) as scope:
+        return await scope.run(work)
 
 
 async def _fetch_secret(name: str) -> str | None:

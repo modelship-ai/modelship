@@ -1,6 +1,7 @@
 """`AppMcpCalls`: a pipeline replica's :class:`~modelship.infer.pipelines.realtime.mcp.port.McpCalls`, over the
 gateway's MCP app."""
 
+from modelship.infer.callers import Caller
 from modelship.logging import get_logger
 from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
 from modelship.openai.mcp.executor import ServerListing
@@ -15,10 +16,12 @@ _UNREACHABLE = "the MCP app isn't reachable."
 
 class AppMcpCalls:
     """Lists and calls through the app *route* names; while it names none, or the app isn't ready, a listing or a call
-    fails with that reason."""
+    fails with that reason. Each carries *callers*, the replicas the session came through, so the app stops it once one
+    dies."""
 
-    def __init__(self, route: McpRoute):
+    def __init__(self, route: McpRoute, callers: tuple[Caller, ...] = ()):
         self._route = route
+        self._callers = callers
 
     def configured_servers(self, model: str) -> list[str]:
         return self._route.servers(model)
@@ -28,7 +31,7 @@ class AppMcpCalls:
         if handle is None:
             return ServerListing(ListOutcome(error=_UNREACHABLE), ToolPolicy())
         try:
-            return await handle.list_tools.remote(ref)
+            return await handle.list_tools.remote(ref, callers=self._callers)
         except Exception as e:
             logger.exception("Listing an MCP server through the MCP app failed")
             return ServerListing(ListOutcome(error=f"{type(e).__name__}: {e}"), ToolPolicy())
@@ -38,7 +41,7 @@ class AppMcpCalls:
         if handle is None:
             return CallOutcome(error=_UNREACHABLE, failure=McpFailure("tool_execution_error", _UNREACHABLE))
         try:
-            return await handle.call_tool.remote(ref, name, arguments, handshake)
+            return await handle.call_tool.remote(ref, name, arguments, handshake, callers=self._callers)
         except Exception as e:
             logger.exception("Calling an MCP tool through the MCP app failed")
             message = f"{type(e).__name__}: {e}"

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 
 from modelship.deploy.routes import GatewayRoutes
 from modelship.infer.base_pipeline import BasePipeline
-from modelship.infer.callers import starting_callers
+from modelship.infer.callers import Caller, starting_callers
 from modelship.infer.pipelines.realtime.calls import PipelineCalls
 from modelship.infer.pipelines.realtime.input.turns import VadStreamFactory
 from modelship.infer.pipelines.realtime.mcp.app_calls import AppMcpCalls
@@ -166,16 +166,20 @@ class RealtimePipeline(BasePipeline):
             await refuse(channel, error)
             return
         await serve_session(
-            channel, self.config, self._calls(opening), self._mcp(), self._vad_factory(), self._smart_turn
+            channel, self.config, self._calls(opening), self._mcp(opening), self._vad_factory(), self._smart_turn
         )
 
-    def _mcp(self) -> McpCalls:
-        """How a session reaches MCP servers: through the gateway's MCP app."""
-        return AppMcpCalls(self.routes.mcp)
+    def _mcp(self, opening: RealtimeOpening) -> McpCalls:
+        """How the session *opening* reaches MCP servers: through the gateway's MCP app."""
+        return AppMcpCalls(self.routes.mcp, self._callers(opening))
 
     def _calls(self, opening: RealtimeOpening) -> PipelineCalls:
         """How the session *opening* opens calls the pipeline's models."""
-        return ModelCalls(self.routes, opening.headers, opening.identity, (*opening.callers, *starting_callers()))
+        return ModelCalls(self.routes, opening.headers, opening.identity, self._callers(opening))
+
+    def _callers(self, opening: RealtimeOpening) -> tuple[Caller, ...]:
+        """The callers of the calls the session *opening* starts: the replicas it came through, then this one."""
+        return (*opening.callers, *starting_callers())
 
     async def _wind_down(self, session: asyncio.Future) -> None:
         """Lets *session* finish once its client left, cancelling it after a while."""

@@ -1,6 +1,6 @@
 """A call stops when a replica it came through dies: a model call (`ModelDeployment._serve`), an MCP response
-(`McpDeployment.respond`) and a realtime session (`RealtimePipeline.realtime`), each through its `Scope`; and the
-callers a call carries (`CallContext.via`)."""
+(`McpDeployment.respond`), an MCP listing or tool call (`McpDeployment.list_tools`, `call_tool`) and a realtime session
+(`RealtimePipeline.realtime`), each through its `Scope`; and the callers a call carries (`CallContext.via`)."""
 
 import asyncio
 from unittest.mock import MagicMock, patch
@@ -17,6 +17,7 @@ from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline
 from modelship.infer.pipelines.relay import RealtimeOpened, RealtimeOpening
 from modelship.openai.mcp.loop import McpLoopContext
+from modelship.openai.mcp.servers import ClientServerRef, ClientTarget
 from modelship.openai.protocol import ResponsesRequest
 from tests.test_mcp_app import _replica
 from tests.test_pipeline_replica import CHAT as _CHAT
@@ -175,6 +176,35 @@ class TestAnMcpResponse:
         assert forwarded[0].callers == (GATEWAY, PIPELINE)
 
 
+REF = ClientServerRef("home", ClientTarget("https://ha.example/mcp"))
+
+
+class TestAnMcpListingOrCall:
+    @pytest.mark.asyncio
+    async def test_a_dead_caller_stops_a_listing(self, pings, monkeypatch):
+        held = _Held()
+        monkeypatch.setattr(mcp_deployment, "list_offered", lambda *args: held.result())
+        listing = asyncio.ensure_future(_replica().list_tools(REF, callers=(GATEWAY, PIPELINE)))
+        await held.started.wait()
+        pings.dead.add("pipeline-handle")
+        assert (await asyncio.wait_for(listing, 2)).outcome.error == "its caller replica pipeline-replica died"
+        assert held.stopped.is_set()
+
+    @pytest.mark.asyncio
+    async def test_a_dead_caller_stops_a_tool_call(self, pings, monkeypatch):
+        held = _Held()
+        executor = MagicMock()
+        executor.return_value.call_tool = lambda *args: held.result()
+        monkeypatch.setattr(mcp_deployment, "LocalExecutor", executor)
+        outcome = asyncio.ensure_future(_replica().call_tool(REF, "roll", "{}", callers=(GATEWAY, PIPELINE)))
+        await held.started.wait()
+        pings.dead.add("gateway-handle")
+        done = await asyncio.wait_for(outcome, 2)
+        assert done.error == "its caller replica gateway-replica died"
+        assert done.failure is not None and done.failure.kind == "tool_execution_error"
+        assert held.stopped.is_set()
+
+
 class TestARealtimeSession:
     @pytest.mark.asyncio
     async def test_a_dead_gateway_replica_ends_the_session_as_its_client_leaving(self, pings, monkeypatch):
@@ -202,6 +232,19 @@ class TestARealtimeSession:
 
         async def serve(channel, config, calls, mcp, vad, classifiers) -> None:
             served.append(calls)
+
+        monkeypatch.setattr(realtime_pipeline, "serve_session", serve)
+        monkeypatch.setattr(realtime_pipeline, "starting_callers", lambda: (PIPELINE,))
+        pipeline = RealtimePipeline(_CHAT, _Routes())  # type: ignore[arg-type]
+        await _collect(pipeline.realtime(RealtimeOpening(key="k1", callers=(GATEWAY,))))
+        assert served[0]._callers == (GATEWAY, PIPELINE)
+
+    @pytest.mark.asyncio
+    async def test_its_mcp_calls_come_through_the_gateway_and_the_pipeline(self, pings, monkeypatch):
+        served: list = []
+
+        async def serve(channel, config, calls, mcp, vad, classifiers) -> None:
+            served.append(mcp)
 
         monkeypatch.setattr(realtime_pipeline, "serve_session", serve)
         monkeypatch.setattr(realtime_pipeline, "starting_callers", lambda: (PIPELINE,))
