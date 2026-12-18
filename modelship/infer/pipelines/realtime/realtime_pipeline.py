@@ -7,7 +7,8 @@ from collections.abc import AsyncIterator
 
 from modelship.deploy.routes import GatewayRoutes
 from modelship.infer.base_pipeline import BasePipeline
-from modelship.infer.callers import Caller, starting_callers
+from modelship.infer.caller_guard import CallerGuard
+from modelship.infer.callers import Caller, callers_from_here
 from modelship.infer.pipelines.realtime.calls import PipelineCalls
 from modelship.infer.pipelines.realtime.input.turns import VadStreamFactory
 from modelship.infer.pipelines.realtime.mcp.app_calls import AppMcpCalls
@@ -23,7 +24,6 @@ from modelship.infer.pipelines.relay import (
     RealtimeOpened,
     RealtimeOpening,
 )
-from modelship.infer.scope import Scope
 from modelship.logging import get_logger
 from modelship.openai.protocol.realtime import RealtimeError
 from modelship.utils.config_schema import RealtimePipelineConfig
@@ -139,8 +139,8 @@ class RealtimePipeline(BasePipeline):
         channel = RelayChannel()
         self._channels[opening.key] = channel
         session = asyncio.ensure_future(self._serve(channel, opening))
-        async with Scope(opening.callers) as scope:
-            gone = asyncio.ensure_future(self._leave_when_gone(scope, channel, opening.key))
+        with CallerGuard(opening.callers) as guard:
+            gone = asyncio.ensure_future(self._leave_when_a_caller_dies(guard, channel, opening.key))
             try:
                 yield RealtimeOpened()
                 async for frame in channel.frames(session):
@@ -153,11 +153,13 @@ class RealtimePipeline(BasePipeline):
                 channel.leave()
                 await self._wind_down(session)
 
-    async def _leave_when_gone(self, scope: Scope, channel: RelayChannel, key: str) -> None:
+    async def _leave_when_a_caller_dies(self, guard: CallerGuard, channel: RelayChannel, key: str) -> None:
         """Ends the session as when its client leaves, once a replica it came through dies: none is left to relay
         its frames, nor to tell it the client left."""
-        await scope.stopped.wait()
-        logger.info("Realtime session %s on pipeline %s: caller replica %s died", key, self.config.name, scope.died)
+        await guard.caller_died.wait()
+        logger.info(
+            "Realtime session %s on pipeline %s: caller replica %s died", key, self.config.name, guard.dead_caller
+        )
         channel.leave()
 
     async def _serve(self, channel: RelayChannel, opening: RealtimeOpening) -> None:
@@ -179,7 +181,7 @@ class RealtimePipeline(BasePipeline):
 
     def _callers(self, opening: RealtimeOpening) -> tuple[Caller, ...]:
         """The callers of the calls the session *opening* starts: the replicas it came through, then this one."""
-        return (*opening.callers, *starting_callers())
+        return (*opening.callers, *callers_from_here())
 
     async def _wind_down(self, session: asyncio.Future) -> None:
         """Lets *session* finish once its client left, cancelling it after a while."""

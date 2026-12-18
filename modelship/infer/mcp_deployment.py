@@ -21,9 +21,9 @@ from ray.serve.handle import DeploymentHandle
 
 from modelship.deploy.deploy_coordinator import find_coordinator
 from modelship.deploy.replica_reports import report_initialised, report_stopping
+from modelship.infer.caller_guard import CallerDiedError, CallerGuard
 from modelship.infer.callers import Caller, this_replica
 from modelship.infer.infer_config import CallContext
-from modelship.infer.scope import CallerDiedError, Scope
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import stamp_gateway
 from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
@@ -94,9 +94,9 @@ class McpDeployment:
             executor=LocalExecutor(self._credentials),
             configured=self._configured_for(request.model or ""),
         )
-        async with Scope(call.callers) as scope:
+        with CallerGuard(call.callers) as guard:
             try:
-                async for item in scope.stream(events):
+                async for item in guard.stream(events):
                     yield item
             except CallerDiedError as died:
                 logger.info("MCP response for request %s stopped: %s", call.request_id, died)
@@ -192,8 +192,8 @@ def _configured_server(config: McpServerConfig) -> McpServer:
 
 async def _while_callers_live[T](callers: tuple[Caller, ...], work: Awaitable[T]) -> T:
     """*work*'s result; CallerDiedError, with *work* cancelled, once a replica in *callers* dies first."""
-    async with Scope(callers) as scope:
-        return await scope.run(work)
+    with CallerGuard(callers) as guard:
+        return await guard.run(work)
 
 
 async def _fetch_secret(name: str) -> str | None:

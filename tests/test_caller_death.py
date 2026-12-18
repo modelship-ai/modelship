@@ -1,6 +1,6 @@
 """A call stops when a replica it came through dies: a model call (`ModelDeployment._serve`), an MCP response
 (`McpDeployment.respond`), an MCP listing or tool call (`McpDeployment.list_tools`, `call_tool`) and a realtime session
-(`RealtimePipeline.realtime`), each through its `Scope`; and the callers a call carries (`CallContext.via`)."""
+(`RealtimePipeline.realtime`), each through its `CallerGuard`; and the callers a call carries (`CallContext.via`)."""
 
 import asyncio
 from unittest.mock import MagicMock, patch
@@ -8,11 +8,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from ray.exceptions import ActorDiedError
 
-from modelship.infer import callers, mcp_deployment, scope
-from modelship.infer.callers import Caller, starting_callers
+from modelship.infer import caller_guard, callers, mcp_deployment
+from modelship.infer.caller_watch import CallerWatch
+from modelship.infer.callers import Caller, callers_from_here
 from modelship.infer.infer_config import CallContext
 from modelship.infer.model_deployment import ModelDeployment
-from modelship.infer.monitor import Monitor
 from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline
 from modelship.infer.pipelines.relay import RealtimeOpened, RealtimeOpening
@@ -42,9 +42,9 @@ class _Pings:
 
 @pytest.fixture
 def pings():
-    """The process monitor every Scope uses, pinging through a `_Pings`."""
+    """The caller watch every CallerGuard uses, pinging through a `_Pings`."""
     pings = _Pings()
-    with patch.object(scope, "process_monitor", return_value=Monitor(ping=pings, interval_s=TICK)):
+    with patch.object(caller_guard, "shared_caller_watch", return_value=CallerWatch(ping=pings, interval_s=TICK)):
         yield pings
 
 
@@ -83,7 +83,7 @@ class TestCallContext:
 
     def test_a_call_started_outside_a_replica_has_no_callers(self, monkeypatch):
         monkeypatch.setattr(callers, "_this", None)
-        assert starting_callers() == ()
+        assert callers_from_here() == ()
 
 
 def _deployment(infer):
@@ -234,7 +234,7 @@ class TestARealtimeSession:
             served.append(calls)
 
         monkeypatch.setattr(realtime_pipeline, "serve_session", serve)
-        monkeypatch.setattr(realtime_pipeline, "starting_callers", lambda: (PIPELINE,))
+        monkeypatch.setattr(realtime_pipeline, "callers_from_here", lambda: (PIPELINE,))
         pipeline = RealtimePipeline(_CHAT, _Routes())  # type: ignore[arg-type]
         await _collect(pipeline.realtime(RealtimeOpening(key="k1", callers=(GATEWAY,))))
         assert served[0]._callers == (GATEWAY, PIPELINE)
@@ -247,7 +247,7 @@ class TestARealtimeSession:
             served.append(mcp)
 
         monkeypatch.setattr(realtime_pipeline, "serve_session", serve)
-        monkeypatch.setattr(realtime_pipeline, "starting_callers", lambda: (PIPELINE,))
+        monkeypatch.setattr(realtime_pipeline, "callers_from_here", lambda: (PIPELINE,))
         pipeline = RealtimePipeline(_CHAT, _Routes())  # type: ignore[arg-type]
         await _collect(pipeline.realtime(RealtimeOpening(key="k1", callers=(GATEWAY,))))
         assert served[0]._callers == (GATEWAY, PIPELINE)

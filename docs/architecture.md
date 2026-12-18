@@ -17,7 +17,7 @@ Modelship is a **FastAPI gateway** exposing an OpenAI-compatible API, built on [
 2. The gateway identifies the target model from the request body and looks up the deployment serving it — `404` for a model the gateway doesn't have, `503` for a configured model with nothing serving yet
 3. The request is forwarded to the model's Ray Serve deployment via a `RawRequestProxy` (serializable headers)
 4. The deployment runs inference and streams the response back as JSON or SSE
-5. A client that leaves cancels the call through Serve. A gateway replica that dies can't, so each call carries the replicas it came through (`CallContext.callers`) and the model replica stops it once one of them dies: one monitor per process pings each caller with calls in flight once a second (`modelship/infer/monitor.py`, `modelship/infer/scope.py`)
+5. A client that leaves cancels the call through Serve. A gateway replica that dies can't, so each call carries the replicas it came through (`CallContext.callers`) and the model replica stops it once one of them dies: one caller watch per process pings each caller with calls in flight once a second (`modelship/infer/caller_watch.py`), and the call's guard stops it (`modelship/infer/caller_guard.py`)
 
 ## Model Deployments
 

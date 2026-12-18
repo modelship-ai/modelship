@@ -1,5 +1,5 @@
 """The replicas a call came through. Each replica that forwards a call adds itself (`CallContext.via`), so the callee
-knows every replica its call depends on and stops it when one dies (`scope.py`, `monitor.py`)."""
+knows every replica its call depends on and stops it when one dies (`caller_guard.py`, `caller_watch.py`)."""
 
 from dataclasses import dataclass
 
@@ -14,7 +14,7 @@ from ray.serve.exceptions import RayServeException
 class Caller:
     """A replica a call came through: Serve's replica id, and its actor handle, which a callee pings."""
 
-    replica: str
+    replica_id: str
     handle: ActorHandle
 
 
@@ -34,7 +34,7 @@ def this_replica() -> Caller | None:
     return _this
 
 
-def starting_callers() -> tuple[Caller, ...]:
+def callers_from_here() -> tuple[Caller, ...]:
     """The callers of a call this replica starts: itself, or none outside a replica."""
     caller = this_replica()
     return (caller,) if caller is not None else ()

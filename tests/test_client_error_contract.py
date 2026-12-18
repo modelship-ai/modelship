@@ -315,7 +315,7 @@ def test_a_background_failure_is_stored_without_its_text(gateway, result, caplog
 
 
 def test_a_background_dispatch_failure_is_stored_without_its_text(gateway, caplog):
-    with patch("modelship.openai.responses.background.starting_callers", side_effect=RuntimeError(MARKER)):
+    with patch("modelship.openai.responses.background.callers_from_here", side_effect=RuntimeError(MARKER)):
         record = _background_record(gateway.client)
 
     assert record.json()["error"]["code"] == "server_error"

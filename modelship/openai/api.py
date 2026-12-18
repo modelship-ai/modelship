@@ -19,7 +19,7 @@ from starlette.types import ASGIApp
 from starlette.websockets import WebSocketState
 
 from modelship.deploy.routes import GatewayRoutes
-from modelship.infer.callers import starting_callers
+from modelship.infer.callers import callers_from_here
 from modelship.infer.infer_config import CallContext
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
 from modelship.logging import TRACE, configure_logging, get_logger
@@ -554,7 +554,7 @@ class ModelshipAPI:
             )
             logger.log(TRACE, "chat_completion full request: %s", request.model_dump_json())
             response_gen = handle.generate.options(stream=True, session_id=affinity.chat_key(request, identity)).remote(
-                request, CallContext(headers, req_id, identity, starting_callers())
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -619,7 +619,7 @@ class ModelshipAPI:
                     )
                 return JSONResponse(content=response_dict, status_code=200)
 
-            response_gen = turn.events(handle, mcp_app, CallContext(headers, req_id, identity, starting_callers()))
+            response_gen = turn.events(handle, mcp_app, CallContext(headers, req_id, identity, callers_from_here()))
             if request.store is not False:
                 response_gen = turn.persisted(response_gen, self._state_store, identity)
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
@@ -757,7 +757,7 @@ class ModelshipAPI:
         left = False
         err: ErrorResponse | None = None
         try:
-            response_gen = turn.events(handle, mcp_app, CallContext(headers, req_id, identity, starting_callers()))
+            response_gen = turn.events(handle, mcp_app, CallContext(headers, req_id, identity, callers_from_here()))
             if request.store is not False:
                 # Same helper HTTP uses — persists before yielding, so a store
                 # failure can still flip the terminal event to response.failed.
@@ -899,7 +899,7 @@ class ModelshipAPI:
 
             response_gen = handle.generate.options(
                 stream=True, session_id=affinity.chat_key(chat_request, identity)
-            ).remote(chat_request, CallContext(headers, req_id, identity, starting_callers()))
+            ).remote(chat_request, CallContext(headers, req_id, identity, callers_from_here()))
             first, error_type = await self._await_first(response_gen, model)
             if isinstance(first, ErrorResponse):
                 logger.info(
@@ -935,7 +935,7 @@ class ModelshipAPI:
             headers = dict(raw_request.headers)
             logger.info("embeddings model=%s", model)
             response_gen = handle.embed.options(stream=True).remote(
-                request, CallContext(headers, req_id, identity, starting_callers())
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -970,7 +970,7 @@ class ModelshipAPI:
             dump["response_format"] = internal_format
             request_no_file = TranscriptionRequest.model_construct(**dump)
             response_gen = handle.transcribe.options(stream=True).remote(
-                audio_data, request_no_file, CallContext(headers, req_id, identity, starting_callers())
+                audio_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker, render=render)
 
@@ -1005,7 +1005,7 @@ class ModelshipAPI:
             dump["response_format"] = internal_format
             request_no_file = TranslationRequest.model_construct(**dump)
             response_gen = handle.translate.options(stream=True).remote(
-                audio_data, request_no_file, CallContext(headers, req_id, identity, starting_callers())
+                audio_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker, render=render)
 
@@ -1021,7 +1021,7 @@ class ModelshipAPI:
             handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             response_gen = handle.speak.options(stream=True).remote(
-                request, CallContext(headers, req_id, identity, starting_callers())
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1038,7 +1038,7 @@ class ModelshipAPI:
             handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             response_gen = handle.imagine.options(stream=True).remote(
-                request, CallContext(headers, req_id, identity, starting_callers())
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1073,7 +1073,7 @@ class ModelshipAPI:
                     await request.mask.close()
             request_no_file = ImageEditRequest.model_construct(**request.model_dump(exclude={"image", "mask"}))
             response_gen = handle.edit_image.options(stream=True).remote(
-                image_data, mask_data, request_no_file, CallContext(headers, req_id, identity, starting_callers())
+                image_data, mask_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1097,6 +1097,6 @@ class ModelshipAPI:
                 await request.image.close()
             request_no_file = ImageVariationRequest.model_construct(**request.model_dump(exclude={"image"}))
             response_gen = handle.vary_image.options(stream=True).remote(
-                image_data, request_no_file, CallContext(headers, req_id, identity, starting_callers())
+                image_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)

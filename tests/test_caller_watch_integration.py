@@ -1,4 +1,4 @@
-"""What the caller monitor (`modelship/infer/monitor.py`) relies on Ray for, on real Serve replicas: a replica's handle
+"""What the caller watch (`modelship/infer/caller_watch.py`) relies on Ray for, on real Serve replicas: a replica's handle
 from `this_replica()` answers `__ray_ready__` while the replica's event loop is blocked, a killed replica's handle
 raises `ActorDiedError`, and a model call stops once the replica that made it is killed. A Ray bump that changes any of
 these fails here."""
@@ -14,9 +14,9 @@ from ray import cloudpickle, serve
 from ray.exceptions import ActorDiedError
 
 from modelship.deploy.serve_utils import local_ray_clusters
-from modelship.infer.callers import Caller, starting_callers, this_replica
-from modelship.infer.monitor import _ray_ready
-from modelship.infer.scope import CallerDiedError, Scope
+from modelship.infer.caller_guard import CallerDiedError, CallerGuard
+from modelship.infer.caller_watch import _ping_actor
+from modelship.infer.callers import Caller, callers_from_here, this_replica
 
 pytestmark = [pytest.mark.integration, pytest.mark.own_head]
 
@@ -32,9 +32,9 @@ class _Model:
 
     async def hold(self, callers: tuple[Caller, ...]) -> None:
         self.holding += 1
-        async with Scope(callers) as scope:
+        with CallerGuard(callers) as guard:
             try:
-                await scope.run(asyncio.sleep(600))
+                await guard.run(asyncio.sleep(600))
             except CallerDiedError:
                 self.stopped += 1
 
@@ -55,7 +55,7 @@ class _Gateway:
         time.sleep(seconds)  # holds the replica's event loop
 
     async def start_hold(self) -> None:
-        self._held.append(self._model.hold.remote(starting_callers()))
+        self._held.append(self._model.hold.remote(callers_from_here()))
 
 
 @pytest.fixture(scope="module")
@@ -103,7 +103,7 @@ def test_a_replica_whose_event_loop_is_blocked_answers_its_ping(apps):
     time.sleep(0.5)
 
     start = time.monotonic()
-    asyncio.run(_ray_ready(caller.handle))
+    asyncio.run(_ping_actor(caller.handle))
 
     assert time.monotonic() - start < 1.0
     blocked.result(timeout_s=60)
@@ -120,4 +120,4 @@ def test_a_killed_replica_stops_the_model_call_it_made_and_its_ping_raises_actor
 
     assert _poll(lambda: model.counts.remote().result(timeout_s=60)[1] > stopped_before, _DEATH_SEEN_S)
     with pytest.raises(ActorDiedError):
-        asyncio.run(_ray_ready(caller.handle))
+        asyncio.run(_ping_actor(caller.handle))

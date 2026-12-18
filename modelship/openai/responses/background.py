@@ -9,7 +9,7 @@ import time
 
 from ray.serve.handle import DeploymentHandle
 
-from modelship.infer.callers import starting_callers
+from modelship.infer.callers import callers_from_here
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
@@ -220,7 +220,7 @@ async def run_background(
     buffer = _StreamBuffer(store, identity, response_id) if stream_buffer else None
     try:
         try:
-            call = CallContext(headers, req_id, identity, starting_callers())
+            call = CallContext(headers, req_id, identity, callers_from_here())
             events = turn.events(model, mcp_app, call, response_id)
         except Exception:
             logger.exception("background response %s: dispatch failed", response_id)
