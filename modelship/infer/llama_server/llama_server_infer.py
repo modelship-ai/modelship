@@ -12,7 +12,7 @@ from modelship.hardware import discover_hardware
 from modelship.hardware.budget import log_budget, memory_budget
 from modelship.hardware.devices import device_args
 from modelship.hardware.limits import llama_fit_margin_mib
-from modelship.infer.base_infer import BaseInfer, ClientDisconnectedError, ContentSupport, TokenCounter
+from modelship.infer.base_infer import BaseInfer, ContentSupport, TokenCounter
 from modelship.infer.engine_stats import EngineRequestStats
 from modelship.infer.infer_config import (
     LlamaServerConfig,
@@ -281,7 +281,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
                 model=self.model_config.name,
                 input="warmup",
             )
-            result = await self.create_embedding(request, RawRequestProxy(None, {}))
+            result = await self.create_embedding(request, RawRequestProxy({}))
             if isinstance(result, ErrorResponse):
                 logger.warning("warmup embedding failed for '%s': %s", self.model_config.name, result.error.message)
             else:
@@ -294,7 +294,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             messages=[{"role": "user", "content": "hi"}],
             max_tokens=1,
         )
-        result = await self.create_chat_completion(request, RawRequestProxy(None, {}))
+        result = await self.create_chat_completion(request, RawRequestProxy({}))
         if isinstance(result, ErrorResponse):
             logger.warning("warmup chat failed for '%s': %s", self.model_config.name, result.error.message)
         else:
@@ -312,11 +312,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         payload = request.model_dump(exclude_none=True, exclude={"model"})
         payload["model"] = self.model_config.name
 
-        try:
-            return await self.run_cancellable(self._send_embedding(payload, request_id), raw_request)
-        except ClientDisconnectedError:
-            logger.info("embedding request %s aborted: client disconnected", request_id)
-            return create_error_response("Client disconnected")
+        return await self._send_embedding(payload, request_id)
 
     async def _send_embedding(self, payload: dict[str, Any], request_id: str) -> ErrorResponse | EmbeddingResponse:
         assert self._client is not None
@@ -383,11 +379,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         self, request: ChatCompletionRequest, prepared: dict[str, Any], raw_request: RawRequestProxy
     ) -> ErrorResponse | ChatCompletionResponse:
         request_id = f"chat-{base_request_id(raw_request)}"
-        try:
-            return await self.run_cancellable(self._send_chat_completion(prepared, request_id), raw_request)
-        except ClientDisconnectedError:
-            logger.info("chat request %s aborted: client disconnected", request_id)
-            return create_error_response("Client disconnected")
+        return await self._send_chat_completion(prepared, request_id)
 
     async def _send_chat_completion(
         self, payload: dict[str, Any], request_id: str
@@ -401,11 +393,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         self, request: ResponsesRequest, prepared: dict[str, Any], raw_request: RawRequestProxy
     ) -> ErrorResponse | ResponseObject:
         request_id = f"resp-{base_request_id(raw_request)}"
-        try:
-            return await self.run_cancellable(self._send_response(prepared, request, request_id), raw_request)
-        except ClientDisconnectedError:
-            logger.info("responses request %s aborted: client disconnected", request_id)
-            return create_error_response("Client disconnected")
+        return await self._send_response(prepared, request, request_id)
 
     async def _send_response(
         self, payload: dict[str, Any], request: ResponsesRequest, request_id: str
@@ -449,46 +437,23 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         self, request: ChatCompletionRequest, prepared: dict[str, Any], raw_request: RawRequestProxy
     ) -> ErrorResponse | AsyncGenerator[str, None]:
         request_id = f"chat-{base_request_id(raw_request)}"
-        upstream = await self._open_stream(prepared, request_id, raw_request)
+        upstream = await self._open_stream(prepared, request_id)
         if isinstance(upstream, ErrorResponse):
             return upstream
-        return self._relay_chat_stream(upstream, request_id, raw_request)
+        return self._stream_chat_completion_body(upstream, request_id, raw_request)
 
-    async def _open_stream(
-        self, payload: dict[str, Any], request_id: str, raw_request: RawRequestProxy
-    ) -> ErrorResponse | httpx.Response:
+    async def _open_stream(self, payload: dict[str, Any], request_id: str) -> ErrorResponse | httpx.Response:
         """Send a streamed request and wait for llama-server's status, which it sends before reading the prompt.
         A request it refuses comes back as an `ErrorResponse`, so the client gets an HTTP error rather than a
         stream that fails at once."""
         assert self._client is not None
         try:
-            return await self.run_cancellable(_send_stream_request(self._client, payload, request_id), raw_request)
-        except ClientDisconnectedError:
-            logger.info("chat request %s aborted: client disconnected", request_id)
-            return create_error_response("Client disconnected")
+            return await _send_stream_request(self._client, payload, request_id)
         except _LlamaServerStreamError as e:
             return create_error_response(str(e), status_code=e.status_code)
         except httpx.HTTPError as e:
             logger.warning("chat request %s failed: %s", request_id, e)
             return create_error_response(f"llama-server request failed: {e}", err_type="api_error", status_code=502)
-
-    async def _relay_chat_stream(
-        self, upstream: httpx.Response, request_id: str, raw_request: RawRequestProxy
-    ) -> AsyncGenerator[str, None]:
-        """Race the llama-server SSE stream against the client's disconnect signal.
-
-        Ray Serve gives replicas no automatic disconnect propagation across the
-        process boundary, so without this a gone client would leave `_stream_chat_completion_body`
-        (and its `httpx` stream against llama-server) running to completion,
-        holding a `--parallel` slot until the response finishes on its own.
-        """
-        stream = self._stream_chat_completion_body(upstream, request_id, raw_request)
-        try:
-            async for chunk in self.run_cancellable_stream(stream, raw_request):
-                yield chunk
-        except ClientDisconnectedError:
-            logger.info("chat request %s aborted: client disconnected", request_id)
-            return
 
     async def _stream_chat_completion_body(
         self, upstream: httpx.Response, request_id: str, raw_request: RawRequestProxy
@@ -531,11 +496,10 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         uses — no chat SSE text round trip."""
         assert self._client is not None
         request_id = f"resp-{base_request_id(raw_request)}"
-        upstream = await self._open_stream(prepared, request_id, raw_request)
+        upstream = await self._open_stream(prepared, request_id)
         if isinstance(upstream, ErrorResponse):
             return upstream
-        stream = _raw_stream_chunks(self._client, upstream, model_name=self.model_config.name, request_id=request_id)
-        chunks = self.run_cancellable_stream(stream, raw_request)
+        chunks = _raw_stream_chunks(self._client, upstream, model_name=self.model_config.name, request_id=request_id)
         return self._stream_responses(
             request,
             chunks,

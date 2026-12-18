@@ -4,16 +4,11 @@ The models.yaml schemas live in modelship/utils/config_schema.py, re-exported be
 """
 
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
 
-import ray
-from ray.exceptions import RayActorError
 from starlette.datastructures import Headers, State
 
-from modelship.logging import get_logger
-from modelship.utils import head_node_options
+from modelship.infer.callers import Caller
 from modelship.utils.config_schema import (
     AutoscalingConfig,
     ChatTemplateContentFormatOption,
@@ -29,13 +24,11 @@ from modelship.utils.config_schema import (
     VllmEngineConfig,
     WhispercppConfig,
 )
-from modelship.utils.runtime_env import shared_actor_runtime_env
 
 __all__ = [
     "AutoscalingConfig",
     "ChatTemplateContentFormatOption",
     "DiffusersConfig",
-    "DisconnectRegistry",
     "LlamaServerConfig",
     "LlamaServerSpecConfig",
     "ModelLoader",
@@ -47,172 +40,39 @@ __all__ = [
     "StableDiffusionCppConfig",
     "VllmEngineConfig",
     "WhispercppConfig",
-    "get_disconnect_registry",
-    "reset_disconnect_registry",
 ]
-
-_logger = get_logger("config")
-
-
-# How long a recorded disconnect lingers before the registry evicts it. The
-# gateway no longer clears entries on request teardown — that clear ran in the
-# same finally the disconnect itself triggered, racing (and usually beating) the
-# model deployment's cross-process is_disconnected() poll, so the signal was
-# dropped before it was read. This TTL is now what bounds the set. It only needs
-# to outlast the deployment's poll interval, not the whole generation: the entry
-# is added at disconnect time, by which point the deployment is already polling.
-_DISCONNECT_TTL_SECONDS = 300.0
-
-
-class _DisconnectStore:
-    """Plain (non-actor) TTL set of disconnected request ids, factored out of
-    DisconnectRegistry so the eviction logic is unit-testable without a Ray
-    cluster. ``now`` is injectable for deterministic tests."""
-
-    def __init__(self, ttl_seconds: float, now: Callable[[], float] = time.monotonic):
-        self._ttl = ttl_seconds
-        self._now = now
-        # request_id -> monotonic deadline after which the entry is evicted.
-        self._deadlines: dict[str, float] = {}
-
-    def set(self, request_id: str) -> None:
-        now = self._now()
-        self._evict_expired(now)
-        self._deadlines[request_id] = now + self._ttl
-
-    def is_set(self, request_id: str) -> bool:
-        deadline = self._deadlines.get(request_id)
-        if deadline is None:
-            return False
-        if deadline <= self._now():
-            del self._deadlines[request_id]
-            return False
-        return True
-
-    def is_set_many(self, request_ids: list[str]) -> list[str]:
-        return [request_id for request_id in request_ids if self.is_set(request_id)]
-
-    def clear(self, request_id: str) -> None:
-        self._deadlines.pop(request_id, None)
-
-    def _evict_expired(self, now: float) -> None:
-        for request_id in [rid for rid, deadline in self._deadlines.items() if deadline <= now]:
-            del self._deadlines[request_id]
-
-
-@ray.remote(num_cpus=0)
-class DisconnectRegistry:
-    """One cluster-wide actor tracking client-disconnect per request id, replacing
-    the previous per-request DisconnectEvent actor. Async so concurrent polls don't
-    head-of-line block on the single-threaded actor.
-
-    Entries are TTL-evicted (``_DISCONNECT_TTL_SECONDS``) rather than cleared by the
-    gateway — see ``_DISCONNECT_TTL_SECONDS`` for why."""
-
-    def __init__(self, ttl_seconds: float = _DISCONNECT_TTL_SECONDS):
-        self._store = _DisconnectStore(ttl_seconds)
-
-    async def set(self, request_id: str) -> None:
-        self._store.set(request_id)
-
-    async def is_set(self, request_id: str) -> bool:
-        return self._store.is_set(request_id)
-
-    async def is_set_many(self, request_ids: list[str]) -> list[str]:
-        return self._store.is_set_many(request_ids)
-
-    async def clear(self, request_id: str) -> None:
-        self._store.clear(request_id)
-
-
-_disconnect_registry = None
-
-
-def get_disconnect_registry():
-    """Get-or-create the single detached, named DisconnectRegistry shared by every
-    gateway replica and model deployment. Cached to keep the lookup off the hot path."""
-    global _disconnect_registry
-    if _disconnect_registry is None:
-        _disconnect_registry = DisconnectRegistry.options(
-            name="modelship_disconnect_registry",
-            get_if_exists=True,
-            lifetime="detached",
-            namespace="modelship",
-            # Restarts with the same actor id, so handles cached across a head restart keep working.
-            max_restarts=-1,
-            runtime_env=shared_actor_runtime_env(),
-            **head_node_options(),
-        ).remote()
-    return _disconnect_registry
-
-
-def reset_disconnect_registry() -> None:
-    """Drop the cached handle so the next get_disconnect_registry() re-resolves the
-    named actor. Called after a RayActorError: the detached actor died (node
-    preemption, GCS restart) and the cached handle is now stale. get_if_exists makes
-    every process that re-resolves converge on the same recreated actor."""
-    global _disconnect_registry
-    _disconnect_registry = None
 
 
 class RawRequestProxy:
-    """
-    Stands in for a FastAPI Request inside model deployment actors.
+    """Stands in for a FastAPI Request inside a model replica, where the real one can't go: it holds a live socket
+    and ASGI callables that don't pickle. Built from a `CallContext`, it gives a loader the client's headers, the
+    gateway's request id, the caller's identity (`identity_key()`, resolved at the gateway) and when the replica got
+    the call."""
 
-    The real FastAPI Request cannot cross Ray process boundaries — it holds a live
-    TCP socket and ASGI callables that are not serializable. Instead, the gateway
-    extracts the serializable parts (headers as a plain dict, disconnect signal via
-    the shared DisconnectRegistry actor) and passes those to the model deployment.
-    RawRequestProxy reconstructs them into the interface that vllm expects:
-
-      - raw_request.headers.get(...)     → Starlette Headers built from the dict
-      - await raw_request.is_disconnected() → polls the DisconnectRegistry by id
-      - raw_request.identity             → the caller's identity_key(), resolved once at
-                                            the gateway (modelship/openai/auth.py)
-
-    Any additional attributes vllm reads from raw_request in future should be added here.
-    """
-
-    def __init__(self, registry, headers: dict, request_id: str | None = None, identity: str | None = None):
-        self._registry = registry
+    def __init__(self, headers: dict, request_id: str | None = None, identity: str | None = None):
         self.headers = Headers(headers=headers)
-        self.state = State()  # vllm writes per-request state here; lives in the actor process
+        self.state = State()  # per-request state a loader keeps in the replica
         self.request_id = request_id
         self.identity = identity
         self.received_at = time.monotonic()
 
-    @property
-    def is_watchable(self) -> bool:
-        return self._registry is not None and self.request_id is not None
-
-    async def is_disconnected(self) -> bool:
-        if self._registry is None:
-            # No real registry (e.g. an internal warmup request) — nothing to poll.
-            return False
-        try:
-            return await self._registry.is_set.remote(self.request_id)
-        except RayActorError:
-            # The shared registry actor died (node preemption, GCS restart). Disconnect
-            # propagation is best-effort, so degrade to "still connected" rather than
-            # failing a healthy in-flight request, and re-resolve the (recreated, via
-            # get_if_exists) actor so later polls in this request reconnect.
-            _logger.warning("Disconnect registry unavailable; assuming client connected")
-            reset_disconnect_registry()
-            self._registry = get_disconnect_registry()
-            return False
-
 
 @dataclass(frozen=True)
 class CallContext:
-    """Who a Responses call is for, as the gateway, a realtime session and the MCP app pass it to `respond`: the
-    client's headers, the disconnect registry that stops the call (None when nothing watches it), the gateway's
-    request id and the caller's identity."""
+    """Who a model call is for, as the gateway, a realtime session and the MCP app pass it: the client's headers, the
+    gateway's request id, the caller's identity, and the replicas the call came through, which the callee watches."""
 
     headers: dict[str, str]
-    registry: Any
     request_id: str
     identity: str
+    callers: tuple[Caller, ...] = ()
+
+    def via(self, caller: Caller | None) -> "CallContext":
+        """This call as *caller* forwards it; unchanged for None, outside a replica."""
+        if caller is None:
+            return self
+        return replace(self, callers=(*self.callers, caller))
 
     def proxy(self) -> RawRequestProxy:
         """The FastAPI request a loader reads, rebuilt in the replica."""
-        return RawRequestProxy(self.registry, self.headers, self.request_id, self.identity)
+        return RawRequestProxy(self.headers, self.request_id, self.identity)

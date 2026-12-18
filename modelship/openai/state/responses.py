@@ -87,40 +87,32 @@ def stale_seconds() -> float:
 
 
 class _HeartbeatStore:
-    """Plain (non-actor) TTL map of key -> (req_id, deadline), factored out of
-    HeartbeatRegistry so the eviction logic is unit-testable without a Ray cluster.
-    ``now`` is injectable for deterministic tests. Mirrors ``_DisconnectStore``
-    (``infer_config.py``) in shape."""
+    """Plain (non-actor) TTL set of live keys, factored out of HeartbeatRegistry so the eviction logic is
+    unit-testable without a Ray cluster. ``now`` is injectable for deterministic tests."""
 
     def __init__(self, ttl_seconds: float, now: Callable[[], float] = time.monotonic):
         self._ttl = ttl_seconds
         self._now = now
-        self._entries: dict[str, tuple[str, float]] = {}
+        # key -> monotonic deadline after which the key is no longer alive
+        self._deadlines: dict[str, float] = {}
 
-    def heartbeat(self, key: str, req_id: str) -> None:
+    def heartbeat(self, key: str) -> None:
         now = self._now()
         self._evict_expired(now)
-        self._entries[key] = (req_id, now + self._ttl)
+        self._deadlines[key] = now + self._ttl
 
     def is_alive(self, key: str) -> bool:
-        return self._live_entry(key) is not None
-
-    def req_id(self, key: str) -> str | None:
-        entry = self._live_entry(key)
-        return entry[0] if entry is not None else None
-
-    def _live_entry(self, key: str) -> tuple[str, float] | None:
-        entry = self._entries.get(key)
-        if entry is None:
-            return None
-        if entry[1] <= self._now():
-            del self._entries[key]
-            return None
-        return entry
+        deadline = self._deadlines.get(key)
+        if deadline is None:
+            return False
+        if deadline <= self._now():
+            del self._deadlines[key]
+            return False
+        return True
 
     def _evict_expired(self, now: float) -> None:
-        for key in [k for k, (_req_id, deadline) in self._entries.items() if deadline <= now]:
-            del self._entries[key]
+        for key in [k for k, deadline in self._deadlines.items() if deadline <= now]:
+            del self._deadlines[key]
 
 
 @ray.remote(num_cpus=0)
@@ -132,28 +124,21 @@ class HeartbeatRegistry:
     heartbeat tick race a terminal write (cancel/completion/staleness) and silently
     regress the response back out of its terminal status.
 
-    Also separate from ``DisconnectRegistry``: that actor's ``is_set`` is a sticky
-    one-way flag ("cancel requested"), while this one's entries decay and need
-    periodic renewal ("still alive") — different enough semantics to not share one
-    actor. Entries are TTL-evicted (matching ``stale_seconds()``) rather than
-    explicitly cleared on terminal transition, for the same reason
-    ``DisconnectRegistry`` doesn't clear on ``stop()``: an explicit clear can race a
-    still-in-flight heartbeat tick and resurrect the entry right after."""
+    Entries are TTL-evicted (matching ``stale_seconds()``) rather than explicitly
+    cleared on terminal transition: an explicit clear can race a still-in-flight
+    heartbeat tick and resurrect the entry right after."""
 
     def __init__(self, ttl_seconds: float):
         self._store = _HeartbeatStore(ttl_seconds)
         self._ttl = ttl_seconds
         self._started = time.monotonic()
 
-    async def heartbeat(self, key: str, req_id: str) -> None:
-        self._store.heartbeat(key, req_id)
+    async def heartbeat(self, key: str) -> None:
+        self._store.heartbeat(key)
 
     async def is_alive(self, key: str) -> bool:
         # Younger than the TTL, this registry may have restarted since the key's last heartbeat.
         return self._store.is_alive(key) or time.monotonic() - self._started < self._ttl
-
-    async def req_id(self, key: str) -> str | None:
-        return self._store.req_id(key)
 
 
 _heartbeat_registry = None
@@ -177,20 +162,14 @@ def get_heartbeat_registry():
     return _heartbeat_registry
 
 
-async def heartbeat(identity: str, response_id: str, req_id: str) -> None:
+async def heartbeat(identity: str, response_id: str) -> None:
     """Refresh (or create) the liveness entry for this background run."""
-    await get_heartbeat_registry().heartbeat.remote(_key(identity, response_id), req_id)
+    await get_heartbeat_registry().heartbeat.remote(_key(identity, response_id))
 
 
 async def is_alive(identity: str, response_id: str) -> bool:
     """Whether this background run has refreshed its heartbeat within ``stale_seconds()``."""
     return await get_heartbeat_registry().is_alive.remote(_key(identity, response_id))
-
-
-async def req_id_for(identity: str, response_id: str) -> str | None:
-    """The request id to signal in ``DisconnectRegistry`` to cancel this run's
-    in-flight inference, or ``None`` if it has no live heartbeat entry."""
-    return await get_heartbeat_registry().req_id.remote(_key(identity, response_id))
 
 
 def _key(identity: str, response_id: str) -> str:

@@ -128,7 +128,7 @@ class DiffusersInfer(BaseInfer):
         if self.serving_image is None:
             return
         logger.info("Warming up diffusers model: %s", self.model_config.name)
-        proxy = RawRequestProxy(None, {})
+        proxy = RawRequestProxy({})
         gen_request = ImageGenerationRequest(
             model=self.model_config.name,
             prompt="warmup",

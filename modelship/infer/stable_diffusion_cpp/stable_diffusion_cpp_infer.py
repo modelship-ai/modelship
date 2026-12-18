@@ -98,7 +98,7 @@ class StableDiffusionCppInfer(BaseInfer):
 
         self._server.watch()
         self._client = httpx.AsyncClient(base_url=base_url, timeout=httpx.Timeout(timeout=None, connect=10.0))
-        self.serving_image = OpenAIServingImage(self._client, self.run_cancellable)
+        self.serving_image = OpenAIServingImage(self._client)
 
     def _args(self, binary: str, model_path: str, base_url: str) -> list[str]:
         c = self.config
@@ -170,7 +170,7 @@ class StableDiffusionCppInfer(BaseInfer):
             return
         logger.info("Warming up stable-diffusion.cpp model: %s", self.model_config.name)
         request = ImageGenerationRequest(model=self.model_config.name, prompt="warmup", n=1, size="64x64")
-        result = await self.create_image_generation(request, RawRequestProxy(None, {}))
+        result = await self.create_image_generation(request, RawRequestProxy({}))
         if isinstance(result, ErrorResponse):
             logger.warning("warmup image generation failed for '%s': %s", self.model_config.name, result.error.message)
         else:

@@ -14,7 +14,7 @@ from modelship.openai.responses.turn import ResponsesTurn, TurnTally
 from modelship.openai.state.responses import History
 from tests.conftest import CancellableStream
 
-CALL = CallContext({"x": "1"}, None, "req_1", "alice")
+CALL = CallContext({"x": "1"}, "req_1", "alice")
 USER = {"type": "message", "role": "user", "content": "hi"}
 ASKED = {"type": "mcp_approval_request", "id": "mcpr_1", "name": "roll", "arguments": "{}", "server_label": "dice"}
 CREATED = {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_2"}}
@@ -141,8 +141,7 @@ class TestEvents:
         assert [item async for item in turn.events(model, app, CALL, "resp_2")] == [CREATED, COMPLETED]
         model.respond.options.assert_not_called()
         args = app.respond.options.return_value.remote.call_args.args
-        # the relay gives a call without a registry the shared one
-        assert (args[1], args[3].request_id, args[3].identity, args[4]) == ("gw.m-1", "req_1", "alice", "resp_2")
+        assert (args[1], args[3], args[4]) == ("gw.m-1", CALL, "resp_2")
 
 
 class TestAsParent:

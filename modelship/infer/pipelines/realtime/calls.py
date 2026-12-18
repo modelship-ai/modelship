@@ -1,5 +1,5 @@
 """How a session calls its pipeline's models. The pipeline replica implements it (`model_calls.py`), with the
-connection's headers, identity and disconnect registry bound, so a session never touches Ray."""
+connection's headers, identity and callers bound, so a session never touches Ray."""
 
 from collections.abc import AsyncGenerator
 from typing import Any, Protocol

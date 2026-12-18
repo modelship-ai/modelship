@@ -13,14 +13,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 from ray import serve
-from ray.exceptions import RayActorError
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 from starlette.websockets import WebSocketState
 
 from modelship.deploy.routes import GatewayRoutes
-from modelship.infer.infer_config import CallContext, get_disconnect_registry
+from modelship.infer.callers import callers_from_here
+from modelship.infer.infer_config import CallContext
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
 from modelship.logging import TRACE, configure_logging, get_logger
 from modelship.metrics import (
@@ -554,7 +554,7 @@ class ModelshipAPI:
             )
             logger.log(TRACE, "chat_completion full request: %s", request.model_dump_json())
             response_gen = handle.generate.options(stream=True, session_id=affinity.chat_key(request, identity)).remote(
-                request, CallContext(headers, None, req_id, identity)
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -595,7 +595,7 @@ class ModelshipAPI:
             if request.background:
                 # Captured before run_background forces request.stream=True.
                 wants_stream = bool(request.stream)
-                response_dict = await background.start_background(self._state_store, identity, turn, req_id)
+                response_dict = await background.start_background(self._state_store, identity, turn)
                 task = asyncio.ensure_future(
                     background.run_background(
                         turn,
@@ -619,7 +619,7 @@ class ModelshipAPI:
                     )
                 return JSONResponse(content=response_dict, status_code=200)
 
-            response_gen = turn.events(handle, mcp_app, CallContext(headers, None, req_id, identity))
+            response_gen = turn.events(handle, mcp_app, CallContext(headers, req_id, identity, callers_from_here()))
             if request.store is not False:
                 response_gen = turn.persisted(response_gen, self._state_store, identity)
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
@@ -635,7 +635,6 @@ class ModelshipAPI:
         identity = self._set_identity(websocket)
         headers = dict(websocket.headers)
         conn_cache: dict[str, responses_state.History] = {}
-        registry = get_disconnect_registry()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         current_req_id: str | None = None
         turn: asyncio.Future[None] | None = None
@@ -651,13 +650,7 @@ class ModelshipAPI:
                     await queue.put(raw)
             except WebSocketDisconnect:
                 client_left = True
-                if current_req_id is not None:
-                    try:
-                        await registry.set.remote(current_req_id)
-                    except RayActorError:
-                        logger.warning("Disconnect registry unavailable; lost WS disconnect for %s", current_req_id)
-                # The registry stops a model call; a turn waiting on anything else, an MCP tool call, stops only
-                # when cancelled.
+                # cancelling the turn closes its stream, which cancels the call behind it
                 if turn is not None:
                     turn.cancel()
                 await queue.put(None)
@@ -670,7 +663,7 @@ class ModelshipAPI:
                     return
                 current_req_id = random_uuid()
                 turn = asyncio.ensure_future(
-                    self._run_ws_turn(websocket, identity, headers, raw, conn_cache, registry, current_req_id)
+                    self._run_ws_turn(websocket, identity, headers, raw, conn_cache, current_req_id)
                 )
                 try:
                     await turn
@@ -692,7 +685,6 @@ class ModelshipAPI:
         headers: dict[str, str],
         raw: str,
         conn_cache: dict[str, responses_state.History],
-        registry: Any,
         req_id: str,
     ) -> None:
         """Run one `response.create` turn to completion. Never raises back into the
@@ -765,7 +757,7 @@ class ModelshipAPI:
         left = False
         err: ErrorResponse | None = None
         try:
-            response_gen = turn.events(handle, mcp_app, CallContext(headers, registry, req_id, identity))
+            response_gen = turn.events(handle, mcp_app, CallContext(headers, req_id, identity, callers_from_here()))
             if request.store is not False:
                 # Same helper HTTP uses — persists before yielding, so a store
                 # failure can still flip the terminal event to response.failed.
@@ -851,9 +843,8 @@ class ModelshipAPI:
         identity = self._set_identity(raw_request)
         # Read first: delete is idempotent by contract, so it alone can't tell an
         # unknown id from a real removal.
-        record = await persistence.load_record(self._state_store, identity, response_id)
-        # DELETE on an in-flight background run implies cancel.
-        await background.signal_background_cancel_if_in_progress(identity, response_id, record)
+        await persistence.load_record(self._state_store, identity, response_id)
+        # DELETE on an in-flight background run implies cancel: the run stops once it finds its record gone.
         await persistence.delete_record(self._state_store, identity, response_id)
         return JSONResponse(content={"id": response_id, "object": "response", "deleted": True})
 
@@ -908,7 +899,7 @@ class ModelshipAPI:
 
             response_gen = handle.generate.options(
                 stream=True, session_id=affinity.chat_key(chat_request, identity)
-            ).remote(chat_request, CallContext(headers, None, req_id, identity))
+            ).remote(chat_request, CallContext(headers, req_id, identity, callers_from_here()))
             first, error_type = await self._await_first(response_gen, model)
             if isinstance(first, ErrorResponse):
                 logger.info(
@@ -944,7 +935,7 @@ class ModelshipAPI:
             headers = dict(raw_request.headers)
             logger.info("embeddings model=%s", model)
             response_gen = handle.embed.options(stream=True).remote(
-                request, CallContext(headers, None, req_id, identity)
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -979,7 +970,7 @@ class ModelshipAPI:
             dump["response_format"] = internal_format
             request_no_file = TranscriptionRequest.model_construct(**dump)
             response_gen = handle.transcribe.options(stream=True).remote(
-                audio_data, request_no_file, CallContext(headers, None, req_id, identity)
+                audio_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker, render=render)
 
@@ -1014,7 +1005,7 @@ class ModelshipAPI:
             dump["response_format"] = internal_format
             request_no_file = TranslationRequest.model_construct(**dump)
             response_gen = handle.translate.options(stream=True).remote(
-                audio_data, request_no_file, CallContext(headers, None, req_id, identity)
+                audio_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker, render=render)
 
@@ -1030,7 +1021,7 @@ class ModelshipAPI:
             handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             response_gen = handle.speak.options(stream=True).remote(
-                request, CallContext(headers, None, req_id, identity)
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1047,7 +1038,7 @@ class ModelshipAPI:
             handle = await self._get_handle(request.model, tracker)
             headers = dict(raw_request.headers)
             response_gen = handle.imagine.options(stream=True).remote(
-                request, CallContext(headers, None, req_id, identity)
+                request, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1082,7 +1073,7 @@ class ModelshipAPI:
                     await request.mask.close()
             request_no_file = ImageEditRequest.model_construct(**request.model_dump(exclude={"image", "mask"}))
             response_gen = handle.edit_image.options(stream=True).remote(
-                image_data, mask_data, request_no_file, CallContext(headers, None, req_id, identity)
+                image_data, mask_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)
 
@@ -1106,6 +1097,6 @@ class ModelshipAPI:
                 await request.image.close()
             request_no_file = ImageVariationRequest.model_construct(**request.model_dump(exclude={"image"}))
             response_gen = handle.vary_image.options(stream=True).remote(
-                image_data, request_no_file, CallContext(headers, None, req_id, identity)
+                image_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
             )
             return await self._handle_response(response_gen, tracker)

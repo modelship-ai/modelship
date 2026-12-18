@@ -1,6 +1,7 @@
-"""A `/v1/responses` request to a model with a configured MCP server runs in the gateway's MCP app: a client that leaves stops the app's MCP
-call and its model call, and an app replica that dies mid-response fails the response, stops its model call through
-the disconnect registry and is replaced for the next request."""
+"""A `/v1/responses` request to a model with a configured MCP server runs in the gateway's MCP app: a client that
+leaves, or cancels a background response, stops the app's MCP call and its model call; a gateway replica that dies
+mid-response stops both too; and an app replica that dies mid-response fails the response, stops its model call and
+is replaced for the next request."""
 
 import asyncio
 import contextlib
@@ -13,7 +14,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from websockets.sync.client import connect
 
-from tests.conftest import OPENAI_API_BASE, serve_apps
+from tests.conftest import GATEWAY_APP, OPENAI_API_BASE, kill_replicas, serve_apps, wait_replaced
 from tests.test_client_disconnect_integration import LLAMA, MAX_TOKENS, PROMPT, _llama_processing
 from tests.test_cluster_join import _poll
 from tests.test_mcp_integration import serve_mcp
@@ -22,6 +23,8 @@ _PORT = 8935
 # well under the MCP client's own CALL_TOOL_TIMEOUT_S, which would also end the call
 _CALL_ENDS_WITHIN_S = 15
 _MODEL_STOPS_WITHIN_S = 10
+# what a test waits for a call nothing stopped to end by itself, so the next one starts clean: the tool sleeps 300 s
+_LEFTOVERS_END_S = 600
 
 
 class _SlowServer:
@@ -88,6 +91,16 @@ def _websocket(body: dict):
         yield
 
 
+@contextlib.contextmanager
+def _background(body: dict):
+    resp = httpx.post(f"{OPENAI_API_BASE}/responses", json={**body, "background": True}, timeout=60)
+    assert resp.status_code == 200, resp.text
+    try:
+        yield
+    finally:
+        httpx.post(f"{OPENAI_API_BASE}/responses/{resp.json()['id']}/cancel", timeout=30).raise_for_status()
+
+
 def _mcp_replica() -> dict:
     """The MCP app's one running replica."""
     (deployment,) = serve_apps()["modelship.mcp"]["deployments"].values()
@@ -103,7 +116,12 @@ class TestAnMcpResponseStops:
         server = {"name": "slow", "url": slow_server.url, "require_approval": "never"}
         model_deployer.deploy_document([{**LLAMA, "mcp_servers": ["slow"]}], {"servers": [server]}, slug="slow")
 
-    @pytest.mark.parametrize("drop", [_stream, _websocket], ids=["stream", "websocket"])
+    @pytest.fixture(autouse=True)
+    def _clean_after(self, slow_server):
+        yield
+        _poll(lambda: slow_server.open_calls() == 0 and _llama_processing() == 0, _LEFTOVERS_END_S)
+
+    @pytest.mark.parametrize("drop", [_stream, _websocket, _background], ids=["stream", "websocket", "background"])
     def test_a_client_that_leaves_stops_the_mcp_call(self, slow_server, drop):
         slow_server.started.clear()
         with drop(_calling(slow_server)):
@@ -111,11 +129,34 @@ class TestAnMcpResponseStops:
             assert slow_server.open_calls() >= 1
         assert _poll(lambda: slow_server.open_calls() == 0, _CALL_ENDS_WITHIN_S), "the MCP app kept the call open"
 
-    @pytest.mark.parametrize("drop", [_stream, _websocket], ids=["stream", "websocket"])
+    @pytest.mark.parametrize("drop", [_stream, _websocket, _background], ids=["stream", "websocket", "background"])
     def test_a_client_that_leaves_stops_the_model_call(self, slow_server, drop):
         with drop(_generating(slow_server)):
             assert _poll(lambda: _llama_processing() >= 1, 60), "the request never reached the engine"
         assert _poll(lambda: _llama_processing() == 0, _MODEL_STOPS_WITHIN_S), "the engine kept generating"
+
+    def test_a_dead_gateway_replica_stops_the_mcp_call(self, slow_server):
+        slow_server.started.clear()
+        killed: set[str] = set()
+        try:
+            with _stream(_calling(slow_server)):
+                assert slow_server.started.wait(60), "the model never called the tool"
+                killed = kill_replicas(GATEWAY_APP)
+                closed = _poll(lambda: slow_server.open_calls() == 0, _CALL_ENDS_WITHIN_S)
+        finally:
+            wait_replaced(GATEWAY_APP, killed, 2)
+        assert closed, "the MCP app kept the call open for a dead gateway replica"
+
+    def test_a_dead_gateway_replica_stops_the_model_call(self, slow_server):
+        killed: set[str] = set()
+        try:
+            with _stream(_generating(slow_server)):
+                assert _poll(lambda: _llama_processing() >= 1, 60), "the request never reached the engine"
+                killed = kill_replicas(GATEWAY_APP)
+                stopped = _poll(lambda: _llama_processing() == 0, _MODEL_STOPS_WITHIN_S)
+        finally:
+            wait_replaced(GATEWAY_APP, killed, 2)
+        assert stopped, "the engine kept generating for a dead gateway replica"
 
     def test_a_killed_mcp_replica_fails_the_response_stops_the_model_and_is_replaced(self, slow_server):
         body = {**_generating(slow_server), "stream": True}

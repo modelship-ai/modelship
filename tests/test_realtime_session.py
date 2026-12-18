@@ -326,7 +326,7 @@ class _Pipeline(RealtimePipeline):
     def _calls(self, opening: RealtimeOpening):
         return self.calls
 
-    def _mcp(self):
+    def _mcp(self, opening: RealtimeOpening):
         return self.mcp
 
     def _vad_factory(self):

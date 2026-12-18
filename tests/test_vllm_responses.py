@@ -25,16 +25,11 @@ from modelship.openai.protocol import (
 
 
 class _FakeRawRequest:
-    """Never disconnects — is_watchable=False keeps it out of BaseInfer's
-    disconnect pump, so no real DisconnectRegistry actor is needed."""
+    """The request proxy fields create_response reads."""
 
     request_id = "req-1"
-    is_watchable = False
     identity = None
     received_at = 0.0
-
-    async def is_disconnected(self) -> bool:
-        return False
 
 
 def _make_infer() -> VllmInfer:

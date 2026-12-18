@@ -1,8 +1,6 @@
 """`RemoteStream` cancels a Serve call its reader leaves before the end, and `validation_error_of` reads a replica's
 validation error across Ray."""
 
-from unittest.mock import AsyncMock
-
 import pytest
 from ray.exceptions import RayTaskError
 
@@ -23,30 +21,27 @@ def _stream(*items, fail: Exception | None = None) -> CancellableStream:
 class TestRemoteStream:
     @pytest.mark.asyncio
     async def test_a_stream_read_to_its_end_is_left_alone(self):
-        stream, abandon = _stream(1, 2), AsyncMock()
-        async with RemoteStream(stream, on_abandon=abandon) as items:
+        stream = _stream(1, 2)
+        async with RemoteStream(stream) as items:
             assert [item async for item in items] == [1, 2]
         assert not stream.cancelled
-        abandon.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_reader_that_leaves_early_cancels_the_call(self):
-        stream, abandon = _stream(1, 2), AsyncMock()
-        async with RemoteStream(stream, on_abandon=abandon) as items:
+        stream = _stream(1, 2)
+        async with RemoteStream(stream) as items:
             async for _ in items:
                 break
         assert stream.cancelled
-        abandon.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_failed_stream_is_cancelled(self):
-        stream, abandon = _stream(1, fail=RuntimeError("died")), AsyncMock()
+        stream = _stream(1, fail=RuntimeError("died"))
         with pytest.raises(RuntimeError):
-            async with RemoteStream(stream, on_abandon=abandon) as items:
+            async with RemoteStream(stream) as items:
                 async for _ in items:
                     pass
         assert stream.cancelled
-        abandon.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_reader_that_saw_the_end_leaves_the_call_to_run_out(self):
@@ -57,12 +52,11 @@ class TestRemoteStream:
         assert not stream.cancelled
 
     @pytest.mark.asyncio
-    async def test_a_call_cancelled_by_its_reader_is_not_abandoned_again(self):
-        stream, abandon = _stream(1, 2), AsyncMock()
-        async with RemoteStream(stream, on_abandon=abandon) as items:
+    async def test_a_call_its_reader_cancels_is_cancelled(self):
+        stream = _stream(1, 2)
+        async with RemoteStream(stream) as items:
             items.cancel()
         assert stream.cancelled
-        abandon.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_closing_remote_items_early_cancels_the_call(self):

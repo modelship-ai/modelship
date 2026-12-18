@@ -12,6 +12,7 @@ from modelship.deploy.deploy_leases import DeployLeaseError, wait_for_deploy_lea
 from modelship.deploy.replica_reports import report_initialised, report_load_failure, report_stopping
 from modelship.deploy.request_router import AffinityRouter, Routing, StickyRouter
 from modelship.infer.base_infer import BaseInfer
+from modelship.infer.caller_guard import CallerDiedError, CallerGuard
 from modelship.infer.deployment_base import DeploymentBase
 from modelship.infer.infer_config import (
     CallContext,
@@ -173,22 +174,26 @@ class ModelDeployment(DeploymentBase):
     async def _serve(self, call: CallContext, run: Callable[[RawRequestProxy], Awaitable[Any]], duration: Any):
         """One handle call for *call*: *run* calls the loader with the client's request rebuilt in this replica, and
         its result is streamed back, a single result as one item. *duration* records how long the call took once
-        its result is fully sent, a streamed one included."""
+        its result is fully sent, a streamed one included. The call stops when a replica it came through dies, as
+        it does when its caller cancels it."""
         self._set_request_id(call.request_id)
         self._set_identity(call.identity)
         start = time.monotonic()
-        with replica_errors():
-            result = await run(call.proxy())
-            if not isinstance(result, AsyncGenerator):
-                # recorded before the yield: a caller that has its one item needn't resume this generator
-                duration.observe(time.monotonic() - start, tags={"model": self.config.name})
-                yield client_safe(result)
-                return
+        with CallerGuard(call.callers) as guard, replica_errors():
             try:
-                async for chunk in result:
-                    yield client_safe(chunk)
-            finally:
-                duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+                result = await guard.run(run(call.proxy()))
+                if not isinstance(result, AsyncGenerator):
+                    # recorded before the yield: a caller that has its one item needn't resume this generator
+                    duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+                    yield client_safe(result)
+                    return
+                try:
+                    async for chunk in guard.stream(result):
+                        yield client_safe(chunk)
+                finally:
+                    duration.observe(time.monotonic() - start, tags={"model": self.config.name})
+            except CallerDiedError as died:
+                logger.info("request %s stopped: %s", call.request_id, died)
 
     async def generate(self, request: ChatCompletionRequest, call: CallContext):
         run = partial(self.infer.create_chat_completion, request)

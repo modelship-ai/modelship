@@ -24,7 +24,7 @@ async def _prepared(tool_choice: str) -> ChatCompletionRequest:
     request = ChatCompletionRequest(
         model="m", messages=[{"role": "user", "content": "hi"}], tools=[_TOOL], tool_choice=tool_choice
     )
-    await infer.create_chat_completion(request, RawRequestProxy(None, {}))
+    await infer.create_chat_completion(request, RawRequestProxy({}))
     return infer.prepared
 
 

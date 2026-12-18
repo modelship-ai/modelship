@@ -10,7 +10,7 @@ from modelship.infer.model_deployment import ModelDeployment
 
 # Bypass the @serve.deployment wrapper.
 _ModelDeployment = ModelDeployment.func_or_class
-CALL = CallContext({}, MagicMock(), "rid", "anon")
+CALL = CallContext({}, "rid", "anon")
 
 
 def _patch_metric(mock, name: str = "GENERATION_DURATION_SECONDS"):

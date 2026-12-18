@@ -58,7 +58,7 @@ class TestMissingChatTemplate:
         await infer.init_serving_chat()
         result = await infer._prepare_chat(
             ChatCompletionRequest(model="base-model", messages=[{"role": "user", "content": "hi"}]),
-            RawRequestProxy(None, {}),
+            RawRequestProxy({}),
         )
         assert isinstance(result, ErrorResponse)
         assert result._http_status == 404

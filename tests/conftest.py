@@ -19,7 +19,6 @@ import httpx
 import pytest
 import yaml
 
-import modelship.infer.infer_config as infer_config
 from modelship.deploy.serve_utils import local_ray_clusters
 from modelship.utils.loader_envs import OPTIONAL_LOADERS
 from modelship.utils.model_flags import GENERATED_MODEL_ARGS
@@ -49,12 +48,6 @@ def mship_home(monkeypatch, tmp_path_factory):
     """Every engine process has MSHIP_HOME, from the bootstrapper or the image; an integration run's own is kept."""
     if not os.environ.get("MSHIP_HOME"):
         monkeypatch.setenv("MSHIP_HOME", str(tmp_path_factory.getbasetemp() / "mship-home"))
-
-
-@pytest.fixture(autouse=True)
-def stub_disconnect_registry():
-    with patch.object(infer_config, "get_disconnect_registry", return_value=MagicMock()):
-        yield
 
 
 @pytest.fixture
@@ -91,7 +84,6 @@ def run_mcp_in_process(
     handle,
     request,
     headers,
-    registry,
     req_id,
     identity,
     *,
@@ -112,7 +104,7 @@ def run_mcp_in_process(
     stream = stream_mcp_response(
         handle,
         request,
-        CallContext(headers, registry, req_id, identity),
+        CallContext(headers, req_id, identity),
         egress=egress if egress is not None else EgressPolicy(),
         context=context,
         response_id=response_id,
@@ -141,7 +133,7 @@ class InProcessMcpApp:
         from modelship.openai.mcp.egress import EgressPolicy
         from modelship.openai.mcp.loop import stream_mcp_response
 
-        self.calls.append({"request": request, "model_app": model_app, "context": context, "registry": call.registry})
+        self.calls.append({"request": request, "model_app": model_app, "context": context, "call": call})
         return CancellableStream(
             stream_mcp_response(
                 self.model,
@@ -333,6 +325,42 @@ def serve_apps() -> dict[str, dict]:
     resp = httpx.get(SERVE_STATUS_URL, headers={"Authorization": f"Bearer {CLUSTER_TOKEN}"}, timeout=10)
     resp.raise_for_status()
     return resp.json().get("applications", {})
+
+
+GATEWAY_APP = "modelship"
+
+
+def running_replicas(app: str) -> list[dict]:
+    """The RUNNING replicas of Serve app *app*'s one deployment."""
+    (deployment,) = serve_apps()[app]["deployments"].values()
+    return [replica for replica in deployment["replicas"] if replica["state"] == "RUNNING"]
+
+
+def kill_replicas(app: str) -> set[str]:
+    """SIGKILLs every running replica of *app*, as a crash or the OOM killer would; their replica ids."""
+    replicas = running_replicas(app)
+    for replica in replicas:
+        os.kill(replica["pid"], signal.SIGKILL)
+    return {replica["replica_id"] for replica in replicas}
+
+
+def wait_replaced(app: str, killed: set[str], count: int, deadline_s: float = 180) -> None:
+    """Waits until *app* runs *count* replicas, none of them one in *killed*; the gateway also answers its health
+    check."""
+    end = time.time() + deadline_s
+    while time.time() < end:
+        fresh = [replica for replica in running_replicas(app) if replica["replica_id"] not in killed]
+        if len(fresh) >= count and (app != GATEWAY_APP or _healthy()):
+            return
+        time.sleep(1)
+    raise TimeoutError(f"{app} wasn't replaced in {deadline_s:.0f} s")
+
+
+def _healthy() -> bool:
+    try:
+        return httpx.get(HEALTH_URL, timeout=10).status_code == 200
+    except httpx.HTTPError:
+        return False
 
 
 def run_on_cluster(code: str) -> str:

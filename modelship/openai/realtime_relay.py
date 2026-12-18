@@ -12,6 +12,7 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from modelship.infer.base_pipeline import CLOSE_REFUSED
+from modelship.infer.callers import callers_from_here
 from modelship.infer.pipelines.relay import (
     CLOSE_FAILED,
     FrameQueue,
@@ -99,7 +100,8 @@ async def serve_relay(
         await _refuse(websocket, refusal)
         return
     assert found is not None
-    await _Relay(websocket, found, RealtimeOpening(key=random_uuid(), headers=headers, identity=identity)).run()
+    opening = RealtimeOpening(key=random_uuid(), headers=headers, identity=identity, callers=callers_from_here())
+    await _Relay(websocket, found, opening).run()
 
 
 class _Relay:
