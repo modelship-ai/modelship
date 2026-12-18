@@ -19,7 +19,8 @@ _DASHBOARD_PORT = 6581
 _API_PORT = 6582
 _GATEWAY = f"http://127.0.0.1:{_API_PORT}/modelship"
 
-_MODEL = MODEL_CONFIGS["chat-llama-server-plain"]
+# The joiner offers 2 CPUs.
+_MODEL = {**MODEL_CONFIGS["chat-llama-server-plain"], "num_cpus": 2}
 
 pytestmark = [pytest.mark.integration, pytest.mark.llama_server, pytest.mark.own_head]
 

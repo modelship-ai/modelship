@@ -94,7 +94,7 @@ def _kill_llama_server(gguf: str, spared: set[int], deadline_s: float = 30) -> i
 @pytest.mark.llama_server
 class TestRepeatedBackendDeaths:
     MODEL = "chat-llama-server-plain"
-    GGUF = "Qwen2.5-0.5B-Instruct"
+    GGUF = "Qwen3.5-4B"
 
     def test_a_committed_deployment_whose_backend_keeps_dying_is_kept(self, client, model_deployer):
         model_deployer.deploy(self.MODEL)

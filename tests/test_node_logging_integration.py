@@ -29,7 +29,8 @@ _DASHBOARD_PORT = 6491
 _API_PORT = 6492
 _DASHBOARD = f"http://127.0.0.1:{_DASHBOARD_PORT}"
 
-_MODEL = MODEL_CONFIGS["chat-llama-server-plain"]
+# The joiner offers 2 CPUs.
+_MODEL = {**MODEL_CONFIGS["chat-llama-server-plain"], "num_cpus": 2}
 
 # Unset in both processes, so the replica's values can only come from the flags.
 _LOGGING_ENV = (
