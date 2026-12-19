@@ -15,14 +15,14 @@ from .errors import BootstrapError
 from .fetch import FetchError, fetch_and_extract_archive
 
 # The repo's `required-version`; tests/test_uv_pin.py checks they match.
-_UV_VERSION = "0.12.23"
+_UV_VERSION = "0.14.0"
 _UV_RELEASE_URL = f"https://github.com/astral-sh/uv/releases/download/{_UV_VERSION}"
 
 # Update all four together with _UV_VERSION.
-_SHA256_UV_LINUX_X64 = "9167d72b3319674b6303c4cbe071854bba13ebdf3d76b1a7cbdc175471fb66d6"
-_SHA256_UV_LINUX_ARM64 = "6524bd338177ed50d035d39354e12545e993bbeba2ecbddf0480c5b3a81d313f"
-_SHA256_UV_MACOS_ARM64 = "50487ae565ccd96e499056b4674d438f4c53170202617b4c759defe0c6a1b544"
-_SHA256_UV_MACOS_X64 = "960da44cb4b73685206ddd250b19e0a117fa41095710c1038f081f5cb613efb4"
+_SHA256_UV_LINUX_X64 = "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+_SHA256_UV_LINUX_ARM64 = "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
+_SHA256_UV_MACOS_ARM64 = "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
+_SHA256_UV_MACOS_X64 = "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45"
 
 _UV_TARGETS: dict[tuple[str, str], tuple[str, str]] = {
     ("Linux", "x86_64"): ("x86_64-unknown-linux-gnu", _SHA256_UV_LINUX_X64),

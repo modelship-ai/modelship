@@ -122,6 +122,16 @@ class TestProvision:
             engine._run(["/usr/bin/uv", "venv"], "create it")
         assert run.call_args.kwargs["cwd"] == paths.home()
 
+    def test_prunes_uvs_cache(self, home):
+        with patch.object(engine, "_run") as run:
+            engine.prune_cache("/usr/bin/uv")
+        assert run.call_args[0][0] == ["/usr/bin/uv", "cache", "prune"]
+
+    def test_a_failed_prune_only_warns(self, home, capsys):
+        with patch.object(engine, "_run", side_effect=engine.EngineError("error: failed to prune uv's cache")):
+            engine.prune_cache("/usr/bin/uv")
+        assert "warning: error: failed to prune uv's cache" in capsys.readouterr().err
+
     @pytest.mark.parametrize("name", sorted(VARIANTS))
     def test_local_version_pins_have_an_index_to_come_from(self, name, home):
         """A `+cu132`/`+cpu` pin is absent from PyPI, so its index must be passed."""
