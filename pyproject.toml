@@ -29,7 +29,7 @@ dependencies = [
     "pydantic>=2.12.0",
     "pydantic-yaml>=1.6.0",
     "python-multipart>=0.0.20",
-    "ray[data,default,serve-grpc]>=2.60.1,<2.61.0",
+    "ray[default,serve-grpc]>=2.60.1,<2.61.0",
     # For /v1/realtime's slow clients: the default WebSocket implementation before 0.50 closes one that pings with 1011,
     # and 0.50 to 0.52.0 queue everything for one that reads nothing.
     "uvicorn>=0.52.1",
