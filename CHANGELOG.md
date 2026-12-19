@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.15.0] - 2026-12-19
+
+### Added
+- a call stops when a replica it came through dies
+- send an error event before response.failed, as OpenAI does
+- leave links, HTML, hashtags, emoji and arrows out of what tts speaks
+- mship info reports every provisioned component and the stale environment
+
+### Fixed
+- a realtime session's MCP listings and tool calls stop when a replica it came through dies
+- a tail that began without a cursor always gets the error event of a failure
+- a fresh tail of a failed background response gets the error event
+- a resumed background stream never repeats the error event
+- count each frame of a failed WebSocket turn
+- answer every request FastAPI refuses as OpenAI does
+- answer a tagged union's bad or missing type in OpenAI's words
+- take a link's whole address, parentheses included, as its text's tail
+
+### Changed
+- reconcile MCP test documents with stop_start and sample the json_schema checks greedily
+- fit the shared llama_server model to the 2-CPU joiners and kill its Qwen3.5 backend
+- CallerWatch and CallerGuard replace Monitor and Scope, and a death calls back each guard
+- a client whose gateway replica died sees its connection dropped without a close frame
+- integration coverage for stopped calls: dropped, cancelled and dead-caller cases
+- build the error event with create_error_response and name the failure codes once
+- check the gateway answers a refused request as OpenAI does, on a real cluster
+- share a few models across the integration suites
+- sample the llama_server capital-of-France checks greedily
+- cover the extensible KV cache switch and the otel handler setup
+- take the cpu vllm env's torchcodec from the cpu index
+- bump vllm to 0.35.0
+- move the cuda variant to CUDA 13.2
+
 ## [0.14.0] - 2026-12-14
 
 ### Breaking
