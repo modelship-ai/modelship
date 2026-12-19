@@ -77,6 +77,7 @@ def _bootstrap(variant, rest: list[str]) -> None:
 
     uv = uv_binary.ensure_uv()
     engine.provision(variant, uv, __version__, loaders)
+    engine.prune_cache(uv)
     if variant.serves_models:
         for component in _COMPONENTS:
             component.provision(variant)

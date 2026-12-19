@@ -194,6 +194,15 @@ def describe_staleness(variant: Variant, version: str) -> str:
     return f"error: {stale_problem(variant, version)}.{fix}"
 
 
+def prune_cache(uv: str) -> None:
+    """Runs `uv cache prune`, which frees the wheels uv 0.12 cached: uv 0.14's cache can't reuse them.
+    Only the release that moved to uv 0.14 calls it; remove it in the next. A failure only warns."""
+    try:
+        _run([uv, "cache", "prune"], "prune uv's cache")
+    except EngineError as e:
+        print(f"warning: {e}", file=sys.stderr)
+
+
 def _run(cmd: list[str], what: str) -> None:
     """Runs uv from MSHIP_HOME: from inside a project, uv would read its settings, a `required-version` among them,
     which refuses any other uv."""

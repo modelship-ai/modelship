@@ -39,6 +39,7 @@ def provisioned(tmp_path, monkeypatch):
         patch.object(cli.gates, "check_toolchain"),
         patch.object(cli.uv_binary, "ensure_uv", return_value="/usr/bin/uv"),
         patch.object(cli.engine, "provision", return_value="/env/bin/python"),
+        patch.object(cli.engine, "prune_cache"),
         patch.object(cli.engine, "is_current", return_value=True),
         patch.object(
             cli,
@@ -292,6 +293,10 @@ class TestBootstrap:
         cli.main(["bootstrap", "--cpu"])
         cli.engine.provision.assert_called_once()
         assert not provisioned.called
+
+    def test_prunes_uvs_cache_with_the_uv_it_provisioned_with(self, provisioned):
+        cli.main(["bootstrap", "--cpu"])
+        cli.engine.prune_cache.assert_called_once_with("/usr/bin/uv")
 
     def test_records_the_variant(self, provisioned, tmp_path):
         cli.main(["bootstrap", "--metal"])
