@@ -177,6 +177,7 @@ class TestChatCapable:
                 "json_schema": {"name": "location", "schema": schema, "strict": True},
             },
             max_tokens=256,
+            temperature=0,
         )
         content = completion.choices[0].message.content
         assert content
@@ -201,6 +202,7 @@ class TestChatCapable:
                 "json_schema": {"name": "answer", "schema": schema, "strict": True},
             },
             max_tokens=256,
+            temperature=0,
             stream=True,
         )
         chunks = []
