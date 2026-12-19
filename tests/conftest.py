@@ -861,7 +861,13 @@ class _Deployer:
         with open(config_path, "w") as f:
             yaml.dump({"models": models, "mcp": mcp}, f)
         return self.run(
-            "--config", str(config_path), "--reconcile", log_name=f"document-{slug}", expect_code=expect_code
+            "--config",
+            str(config_path),
+            "--reconcile",
+            "--replace-strategy",
+            "stop_start",
+            log_name=f"document-{slug}",
+            expect_code=expect_code,
         )
 
     def deploy_cli(self, *flags: str) -> None:
