@@ -12,7 +12,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from modelship.openai.mcp import client
-from modelship.openai.mcp.client import McpFailure
+from modelship.openai.mcp.outcomes import McpFailure
 from modelship.openai.mcp.servers import ClientTarget
 from tests.test_mcp_e2e import _serve
 

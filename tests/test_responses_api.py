@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from modelship.openai.api import ModelshipAPI, _error_response
-from modelship.openai.mcp.loop import McpOutcome
+from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses import ResponseObject, ResponseOutputMessage, ResponseOutputText, ResponseUsage
 from modelship.openai.responses.errors import ResponsesApiError

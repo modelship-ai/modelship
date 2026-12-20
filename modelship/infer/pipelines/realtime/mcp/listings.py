@@ -10,8 +10,8 @@ from modelship.infer.pipelines.realtime.conversation import Conversation
 from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
-from modelship.openai.mcp.client import Handshake
 from modelship.openai.mcp.offer import McpOffer
+from modelship.openai.mcp.outcomes import Handshake
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import (
     ClientServerRef,

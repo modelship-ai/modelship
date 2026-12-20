@@ -9,10 +9,10 @@ from mcp.server.mcpserver import MCPServer
 from modelship.infer import mcp_deployment
 from modelship.infer.infer_config import CallContext
 from modelship.infer.mcp_deployment import McpDeployment
-from modelship.openai.mcp.client import McpFailure
+from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.credentials import Credentials
 from modelship.openai.mcp.egress import EgressPolicy
-from modelship.openai.mcp.loop import McpLoopContext
+from modelship.openai.mcp.outcomes import McpFailure
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ClientTarget, ConfiguredServerRef
 from modelship.openai.protocol import ErrorResponse, ResponsesRequest

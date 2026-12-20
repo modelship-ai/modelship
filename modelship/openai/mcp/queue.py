@@ -12,9 +12,9 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from modelship.openai.mcp.client import CallOutcome
 from modelship.openai.mcp.executor import McpExecutor
 from modelship.openai.mcp.offer import Ask, CutOff, ForClient, McpOffer, Run
+from modelship.openai.mcp.outcomes import CallOutcome
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.mcp.stitch import ModelCall

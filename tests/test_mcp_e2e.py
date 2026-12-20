@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import CallToolResult, ListToolsResult, TextContent, Tool
 
 from modelship.openai.mcp import client as mcp_client
-from modelship.openai.mcp import loop as mcp_loop
+from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.servers import ClientTarget
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from tests.conftest import run_mcp_in_process
@@ -409,9 +409,9 @@ def _stored(server_url: str, overrides: dict | None = None) -> dict[str, dict]:
     return {"dice": {"fingerprint": fingerprint, "allowed_tools": None, "tools": tools, **(overrides or {})}}
 
 
-def _context(server_url: str, overrides: dict | None = None) -> mcp_loop.McpLoopContext:
+def _context(server_url: str, overrides: dict | None = None) -> McpLoopContext:
     """A McpLoopContext whose stored MCP tool listings are what *server_url*'s turn produced."""
-    return mcp_loop.McpLoopContext(mcp_listings=_stored(server_url, overrides))
+    return McpLoopContext(mcp_listings=_stored(server_url, overrides))
 
 
 async def _output(handle: FakeHandle, request: ResponsesRequest, **kwargs) -> list[dict]:

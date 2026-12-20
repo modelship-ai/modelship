@@ -5,9 +5,9 @@ from unittest import mock
 
 import pytest
 
-from modelship.openai.mcp.client import CallOutcome, ListOutcome
 from modelship.openai.mcp.credentials import Credentials
 from modelship.openai.mcp.executor import LocalExecutor
+from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.mcp.servers import ClientTarget, Configured, McpServer
 
 pytestmark = pytest.mark.asyncio

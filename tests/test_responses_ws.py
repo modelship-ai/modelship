@@ -17,8 +17,8 @@ from ray.exceptions import RayTaskError
 from starlette.websockets import WebSocketState
 
 from modelship.openai.api import ModelshipAPI
-from modelship.openai.mcp.client import CallOutcome, ListOutcome
-from modelship.openai.mcp.loop import McpOutcome
+from modelship.openai.mcp.context import McpOutcome
+from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.protocol import create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.state import MemoryStoreActor

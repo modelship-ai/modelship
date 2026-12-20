@@ -6,14 +6,13 @@ and calls through an :class:`McpExecutor` and never reaches a server itself;
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Protocol, TypeVar
 
 from modelship.logging import get_logger
 from modelship.openai.mcp import client
-from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome
 from modelship.openai.mcp.credentials import Credentials
-from modelship.openai.mcp.policy import ToolPolicy
+from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, ServerListing
 from modelship.openai.mcp.servers import ClientTarget, McpServer
 
 logger = get_logger("mcp")
@@ -27,18 +26,6 @@ class McpExecutor(Protocol):
     async def list_tools(self, server: McpServer) -> ListOutcome: ...
 
     async def call_tool(self, server: McpServer, name: str, arguments: str) -> CallOutcome: ...
-
-
-@dataclass(frozen=True)
-class ServerListing:
-    """One listing of *server*: the tools it offers a response (its policy's allowed ones, less a configured
-    server's declined ones) and the policy that decides which of them ask for approval; or why it couldn't be
-    listed, in ``outcome``. ``description`` is the server's, which a caller outside the MCP app can't know for a
-    configured server."""
-
-    outcome: ListOutcome
-    policy: ToolPolicy
-    description: str | None = None
 
 
 async def list_offered(executor: McpExecutor, server: McpServer) -> ServerListing:
@@ -109,4 +96,4 @@ def _with_bearer(target: ClientTarget, token: str | None) -> ClientTarget:
     return replace(target, headers={**target.headers, "Authorization": f"Bearer {token}"})
 
 
-__all__ = ["LocalExecutor", "McpExecutor", "ServerListing", "list_offered"]
+__all__ = ["LocalExecutor", "McpExecutor", "list_offered"]

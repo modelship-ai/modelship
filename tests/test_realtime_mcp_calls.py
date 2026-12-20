@@ -2,7 +2,7 @@
 response offers, a call's events and when it runs, what the model reads of it in the next response, and a forced
 `tool_choice`. The model and the MCP app are fakes."""
 
-from modelship.openai.mcp.client import CallOutcome, McpFailure
+from modelship.openai.mcp.outcomes import CallOutcome, McpFailure
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef
 from modelship.openai.protocol import DeltaFunctionCall, DeltaMessage, DeltaToolCall

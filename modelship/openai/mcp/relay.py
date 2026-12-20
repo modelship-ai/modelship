@@ -15,7 +15,7 @@ from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
-from modelship.openai.mcp.loop import McpLoopContext, McpOutcome
+from modelship.openai.mcp.context import McpLoopContext, McpOutcome
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.responses.schemas import ResponseObject, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending

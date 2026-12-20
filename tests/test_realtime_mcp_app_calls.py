@@ -6,8 +6,7 @@ import pytest
 
 from modelship.infer.callers import Caller
 from modelship.infer.pipelines.realtime.mcp.app_calls import AppMcpCalls
-from modelship.openai.mcp.client import CallOutcome, ListOutcome
-from modelship.openai.mcp.executor import ServerListing
+from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome, ServerListing
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.route import McpRoute
 from modelship.openai.mcp.servers import ClientServerRef, ClientTarget, ConfiguredServerRef

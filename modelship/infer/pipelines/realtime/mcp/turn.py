@@ -4,8 +4,8 @@ import json
 
 from modelship.infer.pipelines.realtime.mcp.calls import PendingCall
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
-from modelship.openai.mcp.client import McpFailure
 from modelship.openai.mcp.offer import Ask, CutOff, ForClient, Run
+from modelship.openai.mcp.outcomes import McpFailure
 from modelship.openai.protocol.realtime import McpApprovalRequest, McpCall, RealtimeError, ToolChoiceMcp
 from modelship.openai.protocol.responses.adapter import mcp_function_name
 

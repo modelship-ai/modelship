@@ -4,9 +4,9 @@ kind of server that asked."""
 
 import pytest
 
-from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.approvals import Approval, McpState
-from modelship.openai.mcp.client import CallOutcome, ListOutcome
+from modelship.openai.mcp.context import McpLoopContext
+from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientTarget, Configured, McpServer
 from modelship.openai.protocol import ErrorResponse
@@ -172,9 +172,9 @@ class TestFailures:
 
 
 class TestReuse:
-    def _context(self, fingerprint: str) -> mcp_loop.McpLoopContext:
+    def _context(self, fingerprint: str) -> McpLoopContext:
         listing = {"fingerprint": fingerprint, "tools": [t.model_dump(mode="json") for t in _listed("turn_on")]}
-        return mcp_loop.McpLoopContext(mcp_listings={"home": listing})
+        return McpLoopContext(mcp_listings={"home": listing})
 
     async def test_a_stored_listing_with_the_servers_fingerprint_is_reused(self):
         handle = FakeHandle([_answer_turn("ok")])
@@ -194,12 +194,12 @@ class TestReuse:
         handle = FakeHandle([_answer_turn("ok")])
         executor = _Executor({"home": _listed("turn_on")})
         listing = {"fingerprint": ClientTarget(HOME_URL).fingerprint(), "allowed_tools": None, "tools": []}
-        await _run(handle, _req(), executor, [_home()], mcp_loop.McpLoopContext(mcp_listings={"home": listing}))
+        await _run(handle, _req(), executor, [_home()], McpLoopContext(mcp_listings={"home": listing}))
         assert executor.listed == ["home"]
 
     async def test_the_response_records_its_configured_servers(self):
         handle = FakeHandle([_answer_turn("ok")])
-        context = mcp_loop.McpLoopContext()
+        context = McpLoopContext()
         await _run(handle, _req(), _Executor({"home": _listed("turn_on")}), [_home()], context)
         assert (context.servers, context.configured) == ({"home": "fp1"}, ["home"])
         state = context.next_state()
@@ -216,7 +216,7 @@ class TestServerInstructions:
     async def test_a_listing_brings_the_servers_instructions_to_the_model_and_the_state(self):
         handle = FakeHandle([_answer_turn("ok")])
         executor = _Executor({"home": _listed("turn_on")}, instructions_of={"home": "Look up a name first."})
-        context = mcp_loop.McpLoopContext()
+        context = McpLoopContext()
         await _run(handle, _req(instructions="Be brief."), executor, [_home()], context)
         assert self._told(handle) == (
             "Be brief.\n\nAbout the MCP servers whose tools you can call:\n\n"
@@ -232,7 +232,7 @@ class TestServerInstructions:
             "tools": [t.model_dump(mode="json") for t in _listed("turn_on")],
             "instructions": "Look up a name first.",
         }
-        context = mcp_loop.McpLoopContext(mcp_listings={"home": listing})
+        context = McpLoopContext(mcp_listings={"home": listing})
         await _run(handle, _req(), executor, [_home()], context)
         assert executor.listed == []
         assert self._told(handle) is not None and "Look up a name first." in self._told(handle)
@@ -242,7 +242,7 @@ class TestServerInstructions:
         handle = FakeHandle([_answer_turn("ok")])
         executor = _Executor({"home": _listed("turn_on")})
         listing = {"fingerprint": "fp0", "tools": [], "instructions": "Look up a name first."}
-        context = mcp_loop.McpLoopContext(mcp_listings={"home": listing})
+        context = McpLoopContext(mcp_listings={"home": listing})
         await _run(handle, _req(), executor, [_home()], context)
         assert self._told(handle) is None
         assert context.next_state().instructions == {}
@@ -261,14 +261,14 @@ class TestApprovals:
     async def test_an_approval_a_configured_server_asked_for_runs_there(self):
         handle = FakeHandle([_answer_turn("done")])
         executor = _Executor({"home": _listed("turn_on")})
-        context = mcp_loop.McpLoopContext(approvals=[self._approval(configured=True)])
+        context = McpLoopContext(approvals=[self._approval(configured=True)])
         await _run(handle, _req(previous_response_id="resp_1"), executor, [_home()], context)
         assert executor.called == [("home", "turn_on")]
 
     async def test_an_approval_a_client_server_asked_for_never_runs_on_a_configured_one(self):
         handle = FakeHandle([_answer_turn("done")])
         executor = _Executor({"home": _listed("turn_on")})
-        context = mcp_loop.McpLoopContext(approvals=[self._approval(configured=False)])
+        context = McpLoopContext(approvals=[self._approval(configured=False)])
         result = await _run(handle, _req(previous_response_id="resp_1"), executor, [_home()], context)
         assert executor.called == []
         call = next(o for o in _output(result) if o["type"] == "mcp_call")
