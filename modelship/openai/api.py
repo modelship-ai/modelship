@@ -1,27 +1,21 @@
 import asyncio
 import contextlib
 import json
-import os
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from http import HTTPStatus
-from typing import Annotated, Any, cast
+from typing import Annotated
 
-from fastapi import FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from fastapi import Form, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 from ray import serve
-from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.types import ASGIApp
+from ray.serve.handle import DeploymentHandle
 from starlette.websockets import WebSocketState
 
 from modelship.deploy.routes import GatewayRoutes
 from modelship.infer.callers import callers_from_here
 from modelship.infer.infer_config import CallContext
-from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
 from modelship.logging import TRACE, configure_logging, get_logger
 from modelship.metrics import (
     GATEWAY_RECONCILES_TOTAL,
@@ -30,55 +24,41 @@ from modelship.metrics import (
     RequestTracker,
     stamp_gateway,
 )
-from modelship.openai.auth import resolve_identity
+from modelship.openai.app import app, max_body_bytes
+from modelship.openai.gateway_call import GatewayCall, GatewayError, bind_identity, bind_request_id, recorded
 from modelship.openai.mcp.spec import mcp_labels, wants_mcp
 from modelship.openai.protocol import (
-    ERROR_SSE_PREFIX,
-    TERMINAL_EVENT_TYPES,
     ChatCompletionRequest,
     ChatCompletionResponse,
     CompactRequest,
     EmbeddingRequest,
-    EmbeddingResponse,
     ErrorResponse,
     ImageEditRequest,
     ImageGenerationRequest,
-    ImageGenerationResponse,
     ImageVariationRequest,
-    RawSpeechResponse,
-    ResponseObject,
+    OpenAiModelCard,
+    OpenaiModelList,
     ResponsesRequest,
     SpeechRequest,
     TranscriptionRequest,
-    TranscriptionResponse,
-    TranscriptionResponseVerbose,
     TranslationRequest,
-    TranslationResponse,
-    TranslationResponseVerbose,
     create_error_response,
-    encode_error_sse,
-    encode_sse_event,
     error_ws_frame,
-    failure_event_from_frames,
     frame_sse,
     server_error,
 )
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError
-from modelship.openai.protocol.responses.streaming import (
-    RESPONSE_FAILED_SSE_PREFIX,
-    ending,
-    with_error_event,
-    with_error_events,
-)
-from modelship.openai.realtime_relay import serve_relay
+from modelship.openai.protocol.responses.streaming import ending, with_error_event, with_error_events
+from modelship.openai.realtime_relay import HandleLink, serve_relay
+from modelship.openai.replies import as_error_response, reply, responses_failure_frames
 from modelship.openai.responses import background, persistence
 from modelship.openai.responses.errors import ResponsesApiError, background_store_false_error
 from modelship.openai.responses.history import CachedHistory, StoreHistory, as_input_items, resolve_previous
 from modelship.openai.responses.turn import ResponsesTurn, TurnTally
 from modelship.openai.state import responses as responses_state
+from modelship.openai.uploads import read_uploads
 from modelship.openai.utils import affinity
 from modelship.openai.utils.audio import transcript_render_plan
-from modelship.openai.utils.openai_errors import first_problem
 from modelship.openai.utils.remote_stream import validation_error_of
 from modelship.openai.utils.responses import (
     build_compaction,
@@ -90,166 +70,30 @@ from modelship.utils import random_uuid
 
 logger = get_logger("api")
 
-_DEFAULT_MAX_BODY_BYTES = 50 * 1024 * 1024  # 50 MB
 # Cap on a WS connection's local store:false turn cache; oldest entry evicted first.
 _WS_CONN_CACHE_MAX = 16
+# Transcript formats that are whole documents, which a stream can't carry.
+_UNSTREAMABLE_TRANSCRIPT_FORMATS = ("srt", "vtt", "verbose_json")
 
 
-class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app: ASGIApp, max_bytes: int = _DEFAULT_MAX_BODY_BYTES):
-        super().__init__(app)
-        self.max_bytes = max_bytes
-
-    async def dispatch(self, request: Request, call_next):
-        content_length = request.headers.get("content-length")
-        if content_length is not None and int(content_length) > self.max_bytes:
-            return JSONResponse(
-                status_code=413,
-                content={"detail": f"Request body too large (limit: {self.max_bytes} bytes)"},
-            )
-        return await call_next(request)
-
-
-def build_app():
-    # Runs at import time in both the driver process (binding the deployment) and
-    # each replica process — before ModelshipAPI.__init__'s configure_logging() call
-    # — so it must stay logging-free; ModelshipAPI.__init__ logs the outcome below instead.
-    app = FastAPI()
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
-    max_body_bytes = int(os.environ.get("MSHIP_MAX_REQUEST_BODY_BYTES", _DEFAULT_MAX_BODY_BYTES))
-    app.add_middleware(PayloadSizeLimitMiddleware, max_bytes=max_body_bytes)
-
-    @app.exception_handler(RequestValidationError)
-    async def log_validation_error(request: Request, exc: RequestValidationError):
-        found = first_problem(exc.errors(), drop=1)
-        logger.warning("%s %s -> 400: %s", request.method, request.url.path, found.message)
-        return _error_response(
-            create_error_response(found.message, status_code=HTTPStatus.BAD_REQUEST, param=found.param, code=found.code)
+def _refuse_unstreamable(request: TranscriptionRequest | TranslationRequest) -> None:
+    """Refuses a streamed transcript in a whole-document format."""
+    if request.stream and request.response_format in _UNSTREAMABLE_TRANSCRIPT_FORMATS:
+        raise GatewayError.from_error(
+            create_error_response(
+                f"response_format `{request.response_format}` cannot be streamed; "
+                "drop `stream` to receive the document body",
+                err_type="invalid_request_error",
+            ),
+            "http_400",
         )
 
-    @app.exception_handler(ResponsesApiError)
-    async def log_responses_api_error(request: Request, exc: ResponsesApiError):
-        # MRO-based lookup means this wins over the plain-HTTPException handler
-        # below, rendering the full OpenAI error envelope instead of {"detail": ...}.
-        logger.warning("%s %s -> %s: %s", request.method, request.url.path, exc.err._http_status, exc.err.error.message)
-        return _error_response(exc.err)
 
-    @app.exception_handler(HTTPException)
-    async def log_http_exception(request: Request, exc: HTTPException):
-        logger.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
-
-    @app.exception_handler(Exception)
-    async def log_unhandled_exception(request: Request, exc: Exception):
-        from modelship.logging import request_id_var
-
-        request_id_var.set(request_id_var.get() or random_uuid())
-        logger.exception("%s %s -> 500: %s", request.method, request.url.path, exc)
-        return _error_response(server_error())
-
-    return app
-
-
-app = build_app()
-
-
-class OpenAiModelCard(BaseModel):
-    id: str
-    object: str = "model"
-    created: int = Field(default_factory=lambda: int(time.time()))
-    owned_by: str = "modelship"
-
-
-class OpenaiModelList(BaseModel):
-    object: str = "list"
-    data: list[OpenAiModelCard] = []
-
-
-def _error_response(result: ErrorResponse) -> JSONResponse:
-    return JSONResponse(content=result.model_dump(mode="json"), status_code=result._http_status)
-
-
-def _as_error_response(exc: HTTPException) -> ErrorResponse:
-    """*exc* in OpenAI's error shape, for a transport that sends errors as frames."""
-    if isinstance(exc, ResponsesApiError):
-        return exc.err
-    return create_error_response(
-        str(exc.detail),
-        err_type="invalid_request_error" if exc.status_code < 500 else "api_error",
-        status_code=exc.status_code,
-    )
-
-
-def _stream_error_chunks(endpoint: str, model: str, created_frame: Any, last_frame: Any) -> list[str]:
-    """SSE-encode a failure between chunks, after headers are already committed to 200
-    — raising would just abort the connection with no body. Message is generic; details
-    go to the server log instead. /v1/responses needs a typed terminal event rebuilt from
-    the frames already sent, after its ``error`` event, each its own chunk; every other endpoint takes the bare
-    `data:` error object."""
-    error = server_error()
-    if endpoint == "create_response":
-        failed = failure_event_from_frames(created_frame, last_frame, error.error.message, model=model)
-        return [encode_sse_event(event) for event in with_error_event(failed)]
-    return [encode_error_sse(error)]
-
-
-def _is_failure_chunk(chunk: Any) -> bool:
-    return isinstance(chunk, str) and chunk.startswith((ERROR_SSE_PREFIX, RESPONSE_FAILED_SSE_PREFIX))
-
-
-_FINAL_SSE_PREFIXES = ("data: [DONE]", *(f"event: {kind}\n" for kind in TERMINAL_EVENT_TYPES))
-
-
-def _is_final_chunk(chunk: Any) -> bool:
-    return isinstance(chunk, str) and chunk.startswith(_FINAL_SSE_PREFIXES)
-
-
-@contextlib.contextmanager
-def _recorded(tracker: RequestTracker):
-    try:
-        yield
-    except HTTPException as exc:
-        tracker.finish("error", f"http_{exc.status_code}")
-        raise
-    except asyncio.CancelledError as exc:
-        tracker.finish("cancelled", cause=exc)
-        raise
-    except BaseException as exc:
-        tracker.finish("error", "unhandled", cause=exc)
-        raise
-
-
-class _HandleLink:
-    """A realtime session's calls to its pipeline's app, every one routed on the session's key, so `StickyRouter`
-    keeps them on the replica that took the first."""
-
-    def __init__(self, handle: DeploymentHandle):
-        self._handle = handle
-        self._stream: DeploymentResponseGenerator | None = None
-
-    def open(self, opening: RealtimeOpening) -> AsyncIterator[RealtimeFrame]:
-        self._stream = cast(
-            "DeploymentResponseGenerator[Any]",
-            self._handle.realtime.options(stream=True, session_id=opening.key).remote(opening),
-        )
-        return self._stream
-
-    async def send(self, key: str, frames: list[str | bytes]) -> bool:
-        return await self._handle.realtime_event.options(session_id=key).remote(key, frames)
-
-    async def leave(self, key: str) -> None:
-        await self._handle.realtime_close.options(session_id=key).remote(key)
-
-    async def stop(self) -> None:
-        if self._stream is not None:
-            self._stream.cancel()
+def _compaction(response: ChatCompletionResponse) -> JSONResponse:
+    """The compaction resource for the summary *response* holds."""
+    summary_items = [{"type": "message", "role": "assistant", "content": response.choices[0].message.content or ""}]
+    resource = build_compaction(summary_items=summary_items, usage=response.usage)
+    return JSONResponse(content=resource.model_dump(mode="json"))
 
 
 class _GatewayRoutingMetrics:
@@ -269,8 +113,7 @@ class ModelshipAPI:
         # Set up modelship-formatted application loggers at the driver's level;
         # MSHIP_LOG_* are forwarded to this replica via runtime_env (see serve_utils).
         configure_logging()
-        max_body_bytes = int(os.environ.get("MSHIP_MAX_REQUEST_BODY_BYTES", _DEFAULT_MAX_BODY_BYTES))
-        logger.info("Request body limit: %.4g MiB", max_body_bytes / 1024**2)
+        logger.info("Request body limit: %.4g MiB", max_body_bytes() / 1024**2)
         self._started_at = time.time()
         self._gateway_name = gateway_name
         # /v1/responses conversation state. Construction is inert (no Ray call, no
@@ -295,34 +138,33 @@ class ModelshipAPI:
             logger.info("gateway: waiting for %d background response(s) before this replica stops", len(background))
             await asyncio.gather(*background, return_exceptions=True)
 
-    @staticmethod
-    def _set_request_id(request_id: str) -> None:
-        from modelship.logging import request_id_var
-
-        request_id_var.set(request_id)
-
-    @staticmethod
-    def _set_identity(raw_request: Request | WebSocket) -> str:
-        from modelship.logging import identity_tier_var, identity_var
-
-        identity, tier = resolve_identity(raw_request)
-        identity_var.set(identity)
-        identity_tier_var.set(tier)
-        return identity
+    @contextlib.asynccontextmanager
+    async def _gateway_call(
+        self, model: str | None, operation: str, raw_request: Request
+    ) -> AsyncIterator[GatewayCall]:
+        """Opens *operation*'s request for *model*: binds its request id and identity, finds the model's handle, and
+        records the request's outcome when the block raises."""
+        req_id = random_uuid()
+        bind_request_id(req_id)
+        identity = bind_identity(raw_request)
+        tracker = RequestTracker(model or "", operation)
+        with recorded(tracker):
+            handle = await self._get_handle(model, tracker)
+            context = CallContext(dict(raw_request.headers), req_id, identity, callers_from_here())
+            yield GatewayCall(handle, context, tracker)
 
     async def _get_handle(self, model_name: str | None, tracker: RequestTracker) -> DeploymentHandle:
         """*model_name*'s handle; before this replica's first table a request waits a while for it, and a model the
-        gateway expects but nothing serves yet, or any model while there is no table, is 503."""
+        gateway expects but nothing serves yet, or any model while there is no table, is 503. An unknown model's
+        name is dropped from *tracker*, so its metrics don't keep it."""
         ready = await self.routes.ready()
         if model_name is not None:
             if (handle := self.routes.handle(model_name)) is not None:
                 return handle
             if not ready or self.routes.state(model_name) == "starting":
-                tracker.finish("error", "model_not_ready")
-                raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="model not ready")
+                raise GatewayError(HTTPStatus.SERVICE_UNAVAILABLE, "model not ready", "model_not_ready")
         tracker.model = ""
-        tracker.finish("error", "model_not_found")
-        raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
+        raise GatewayError(HTTPStatus.NOT_FOUND, "model not found", "model_not_found")
 
     def _configured_mcp(self, model: str | None) -> list[str]:
         """The configured MCP servers *model* selects, from the routing version."""
@@ -336,126 +178,18 @@ class ModelshipAPI:
         """The MCP servers an approval in *request* may answer for: the client's and its model's configured ones."""
         return mcp_labels(request) | set(self._configured_mcp(request.model))
 
-    def _turn_mcp_app(self, request: ResponsesRequest, tracker: RequestTracker) -> DeploymentHandle | None:
+    def _turn_mcp_app(self, request: ResponsesRequest) -> DeploymentHandle | None:
         """The MCP app's handle when it runs *request*, else None. Called after every check of the request itself,
         so the MCP app's readiness never hides a request error."""
-        return self._mcp_app(tracker) if self._runs_on_mcp_app(request) else None
+        return self._mcp_app() if self._runs_on_mcp_app(request) else None
 
-    def _mcp_app(self, tracker: RequestTracker) -> DeploymentHandle:
+    def _mcp_app(self) -> DeploymentHandle:
         """The handle of the gateway's MCP app, which runs every request with `mcp` tools; 503 while it isn't
         ready. Ready at zero replicas too: the request then waits for one to start."""
         handle = self.routes.mcp.handle()
         if handle is None:
-            tracker.finish("error", "mcp_not_ready")
-            raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="mcp not ready")
+            raise GatewayError(HTTPStatus.SERVICE_UNAVAILABLE, "mcp not ready", "mcp_not_ready")
         return handle
-
-    async def _await_first(self, response_gen, model: str) -> tuple[Any, str | None]:
-        """Await *response_gen*'s first item, translating a Ray-boundary failure into
-        a clean 4xx/5xx ``JSONResponse``. Shared by ``_handle_response`` and
-        ``compact_response``."""
-        try:
-            return await response_gen.__anext__(), None
-        except Exception as e:
-            # also a failure creating the generator or before its first item
-            error = validation_error_of(e)
-            if error is not None:
-                logger.info("Validation error for model=%s: %s", model, error.error.message)
-                return _error_response(error), "validation_error"
-            logger.exception("Initial response generation failed for model=%s", model)
-            return _error_response(server_error()), "unhandled"
-
-    async def _handle_response(
-        self,
-        response_gen,
-        tracker: RequestTracker,
-        stream_media_type: str = "text/event-stream",
-        render: Callable[..., Response | ErrorResponse] | None = None,
-    ):
-        model, endpoint = tracker.model, tracker.operation
-        first, error_type = await self._await_first(response_gen, model)
-        if error_type is not None:
-            tracker.finish("error", error_type)
-            return first
-
-        if isinstance(first, ErrorResponse):
-            tracker.finish("error", "inference_error")
-            logger.info(
-                "Inference error endpoint=%s model=%s type=%s code=%s param=%s message=%.200s",
-                endpoint,
-                model,
-                first.error.type,
-                first.error.code,
-                first.error.param,
-                first.error.message,
-            )
-            return _error_response(first)
-
-        if isinstance(first, Response):
-            tracker.finish("ok")
-            return first
-
-        if isinstance(first, RawSpeechResponse):
-            tracker.finish("ok")
-            return Response(content=first.audio, media_type=first.media_type)
-
-        if isinstance(
-            first,
-            ChatCompletionResponse
-            | ResponseObject
-            | EmbeddingResponse
-            | TranscriptionResponse
-            | TranscriptionResponseVerbose
-            | TranslationResponse
-            | TranslationResponseVerbose
-            | ImageGenerationResponse,
-        ):
-            if render is not None:
-                rendered = render(first)
-                if isinstance(rendered, ErrorResponse):
-                    tracker.finish("error", "invalid_request")
-                    return _error_response(rendered)
-                tracker.finish("ok")
-                return rendered
-            tracker.finish("ok")
-            return JSONResponse(content=first.model_dump(mode="json"))
-
-        # streaming — first chunk already consumed, chain it back
-        async def _stream():
-            # Held for _stream_error_chunks: opening frame carries the Responses
-            # envelope, last one the sequence number. Parsed only on the error path.
-            last = first
-            status, error_type, cause = "ok", None, None
-            try:
-                STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
-                if _is_failure_chunk(first):
-                    status, error_type = "error", "stream_error"
-                tracker.chunk_sent(_is_final_chunk(first))
-                yield first
-                async for chunk in response_gen:
-                    STREAM_CHUNKS_TOTAL.inc(tags={"model": model})
-                    if _is_failure_chunk(chunk):
-                        status, error_type = "error", "stream_error"
-                    last = chunk
-                    tracker.chunk_sent(_is_final_chunk(chunk))
-                    yield chunk
-            except Exception as exc:
-                status, error_type, cause = "error", "stream_error", exc
-                logger.exception("stream failed mid-response endpoint=%s model=%s", endpoint, model)
-                for error_chunk in _stream_error_chunks(endpoint, model, first, last):
-                    tracker.chunk_sent(_is_final_chunk(error_chunk))
-                    yield error_chunk
-                tracker.chunk_sent(final=True)
-                yield "data: [DONE]\n\n"
-            except BaseException as exc:
-                cause = exc
-                if status == "ok":
-                    status, error_type = "cancelled", None
-                raise
-            finally:
-                tracker.finish(status, error_type, cause)
-
-        return StreamingResponse(content=_stream(), media_type=stream_media_type)
 
     @app.get("/health")
     async def health(self):
@@ -518,24 +252,17 @@ class ModelshipAPI:
         """OpenAI Realtime over WebSocket, relayed to a realtime pipeline: `/v1/realtime?model=<pipeline>`.
         Experimental."""
         await self.routes.ready()
-        identity = self._set_identity(websocket)
+        identity = bind_identity(websocket)
         await serve_relay(websocket, self.routes.pipelines, self._pipeline_link, dict(websocket.headers), identity)
 
-    def _pipeline_link(self, pipeline: str) -> _HandleLink | None:
+    def _pipeline_link(self, pipeline: str) -> HandleLink | None:
         """A session's link to *pipeline*'s app, while the routing table has it ready."""
         handle = self.routes.pipeline_handle(pipeline)
-        return _HandleLink(handle) if handle is not None else None
+        return HandleLink(handle) if handle is not None else None
 
     @app.post("/v1/chat/completions")
     async def create_chat_completion(self, request: ChatCompletionRequest, raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        model = request.model or ""
-        tracker = RequestTracker(model, "create_chat_completion")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
+        async with self._gateway_call(request.model, "create_chat_completion", raw_request) as call:
             # Materialize any lazy pydantic ValidatorIterators (from Iterable-typed fields
             # like tool_calls) in place — they can't be pickled across the Ray boundary.
             # Do NOT re-validate via model_validate/model_validate_json as pydantic will
@@ -547,28 +274,19 @@ class ModelshipAPI:
                         msg["tool_calls"] = list(tc)  # type: ignore[arg-type]
             logger.info(
                 "chat_completion model=%s messages=%d stream=%s max_tokens=%s",
-                model,
+                request.model,
                 len(request.messages),
                 request.stream,
                 request.max_tokens,
             )
             logger.log(TRACE, "chat_completion full request: %s", request.model_dump_json())
-            response_gen = handle.generate.options(stream=True, session_id=affinity.chat_key(request, identity)).remote(
-                request, CallContext(headers, req_id, identity, callers_from_here())
-            )
-            return await self._handle_response(response_gen, tracker)
+            session = affinity.chat_key(request, call.identity)
+            stream = call.handle.generate.options(stream=True, session_id=session).remote(request, call.context)
+            return await reply(stream, call.tracker)
 
     @app.post("/v1/responses")
     async def create_response(self, request: ResponsesRequest, raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        model = request.model or ""
-        tracker = RequestTracker(model, "create_response")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-
+        async with self._gateway_call(request.model, "create_response", raw_request) as call:
             if request.background and request.store is False:
                 raise background_store_false_error()
 
@@ -576,14 +294,14 @@ class ModelshipAPI:
             # sees a flat `input`, and a store outage fails the request before any GPU
             # work starts. Costs nothing when previous_response_id is unset.
             turn = await ResponsesTurn.prepare(
-                request, StoreHistory(self._state_store, identity), self._mcp_labels(request)
+                request, StoreHistory(self._state_store, call.identity), self._mcp_labels(request)
             )
-            mcp_app = self._turn_mcp_app(request, tracker)
+            mcp_app = self._turn_mcp_app(request)
 
             logger.info(
                 "responses model=%s input_items=%s max_output_tokens=%s stream=%s store=%s previous_response_id=%s"
                 " background=%s",
-                model,
+                request.model,
                 1 if isinstance(request.input, str) else len(request.input),
                 request.max_output_tokens,
                 bool(request.stream),
@@ -595,35 +313,34 @@ class ModelshipAPI:
             if request.background:
                 # Captured before run_background forces request.stream=True.
                 wants_stream = bool(request.stream)
-                response_dict = await background.start_background(self._state_store, identity, turn)
+                response_dict = await background.start_background(self._state_store, call.identity, turn)
                 task = asyncio.ensure_future(
                     background.run_background(
                         turn,
-                        handle,
+                        call.handle,
                         mcp_app,
-                        headers,
-                        req_id,
-                        identity,
+                        call.context.headers,
+                        call.context.request_id,
+                        call.identity,
                         store=self._state_store,
                         response_id=response_dict["id"],
-                        tracker=tracker,
+                        tracker=call.tracker,
                         stream_buffer=wants_stream,
                     )
                 )
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
                 if wants_stream:
-                    return StreamingResponse(
-                        frame_sse(background.tail_background_events(self._state_store, identity, response_dict["id"])),
-                        media_type="text/event-stream",
-                    )
+                    tail = background.tail_background_events(self._state_store, call.identity, response_dict["id"])
+                    return StreamingResponse(frame_sse(tail), media_type="text/event-stream")
                 return JSONResponse(content=response_dict, status_code=200)
 
-            response_gen = turn.events(handle, mcp_app, CallContext(headers, req_id, identity, callers_from_here()))
+            response_gen = turn.events(call.handle, mcp_app, call.context)
             if request.store is not False:
-                response_gen = turn.persisted(response_gen, self._state_store, identity)
+                response_gen = turn.persisted(response_gen, self._state_store, call.identity)
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
-            return await self._handle_response(frame_sse(with_error_events(response_gen)), tracker)
+            framed = frame_sse(with_error_events(response_gen))
+            return await reply(framed, call.tracker, failure=responses_failure_frames)
 
     @app.websocket("/v1/responses")
     async def responses_ws(self, websocket: WebSocket):
@@ -632,7 +349,7 @@ class ModelshipAPI:
         frame out is one raw event dict (`json.dumps`d, no SSE framing, no `[DONE]`).
         """
         await websocket.accept()
-        identity = self._set_identity(websocket)
+        identity = bind_identity(websocket)
         headers = dict(websocket.headers)
         conn_cache: dict[str, responses_state.History] = {}
         queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -690,7 +407,7 @@ class ModelshipAPI:
         """Run one `response.create` turn to completion. Never raises back into the
         socket loop — any failure is sent as an error frame instead, so one bad turn
         never kills the connection."""
-        self._set_request_id(req_id)
+        bind_request_id(req_id)
         tracker = RequestTracker("", "create_response_ws")
 
         try:
@@ -731,8 +448,9 @@ class ModelshipAPI:
 
         try:
             handle = await self._get_handle(request.model, tracker)
-        except HTTPException as exc:
-            await websocket.send_text(error_ws_frame(_as_error_response(exc)))
+        except GatewayError as exc:
+            tracker.finish("error", exc.error_type)
+            await websocket.send_text(error_ws_frame(as_error_response(exc)))
             return
 
         prev_id = request.previous_response_id
@@ -743,14 +461,15 @@ class ModelshipAPI:
                 self._mcp_labels(request),
             )
         except ResponsesApiError as exc:
-            tracker.finish("error", f"http_{exc.status_code}")
+            tracker.finish("error", exc.error_type)
             await websocket.send_text(error_ws_frame(exc.err))
             return
         # after every check of the request itself, so the MCP app's readiness never hides a request error
         try:
-            mcp_app = self._turn_mcp_app(request, tracker)
-        except HTTPException as exc:
-            await websocket.send_text(error_ws_frame(_as_error_response(exc)))
+            mcp_app = self._turn_mcp_app(request)
+        except GatewayError as exc:
+            tracker.finish("error", exc.error_type)
+            await websocket.send_text(error_ws_frame(as_error_response(exc)))
             return
 
         tally = TurnTally()
@@ -812,8 +531,8 @@ class ModelshipAPI:
     async def get_response(
         self, response_id: str, raw_request: Request, stream: bool = False, starting_after: int = -1
     ):
-        self._set_request_id(random_uuid())
-        identity = self._set_identity(raw_request)
+        bind_request_id(random_uuid())
+        identity = bind_identity(raw_request)
         # Confirms existence/ownership up front, so an unknown id still 404s cleanly —
         # once a StreamingResponse starts, an in-loop miss can only end the stream quietly.
         record = await persistence.load_record(self._state_store, identity, response_id)
@@ -832,15 +551,15 @@ class ModelshipAPI:
 
     @app.post("/v1/responses/{response_id}/cancel")
     async def cancel_response(self, response_id: str, raw_request: Request):
-        self._set_request_id(random_uuid())
-        identity = self._set_identity(raw_request)
+        bind_request_id(random_uuid())
+        identity = bind_identity(raw_request)
         response = await background.cancel_background(self._state_store, identity, response_id)
         return JSONResponse(content=response)
 
     @app.delete("/v1/responses/{response_id}")
     async def delete_response(self, response_id: str, raw_request: Request):
-        self._set_request_id(random_uuid())
-        identity = self._set_identity(raw_request)
+        bind_request_id(random_uuid())
+        identity = bind_identity(raw_request)
         # Read first: delete is idempotent by contract, so it alone can't tell an
         # unknown id from a real removal.
         await persistence.load_record(self._state_store, identity, response_id)
@@ -850,8 +569,8 @@ class ModelshipAPI:
 
     @app.get("/v1/responses/{response_id}/input_items")
     async def get_response_input_items(self, response_id: str, raw_request: Request):
-        self._set_request_id(random_uuid())
-        identity = self._set_identity(raw_request)
+        bind_request_id(random_uuid())
+        identity = bind_identity(raw_request)
         # Chronological; OpenAI defaults to order=desc, which we don't support yet.
         items = await persistence.load_input_items(self._state_store, identity, response_id)
         return JSONResponse(
@@ -866,18 +585,10 @@ class ModelshipAPI:
 
     @app.post("/v1/responses/compact")
     async def compact_response(self, request: CompactRequest, raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        model = request.model
-        tracker = RequestTracker(model, "compact_response")
-        with _recorded(tracker):
-            handle = await self._get_handle(model, tracker)
-            headers = dict(raw_request.headers)
-
+        async with self._gateway_call(request.model, "compact_response", raw_request) as call:
             items = as_input_items(request.input) if request.input is not None else []
             if request.previous_response_id is not None:
-                history = await resolve_previous(self._state_store, identity, request.previous_response_id)
+                history = await resolve_previous(self._state_store, call.identity, request.previous_response_id)
                 items = [*history.items, *items]
             if not items:
                 raise HTTPException(
@@ -886,217 +597,89 @@ class ModelshipAPI:
 
             logger.info(
                 "compact_response model=%s previous_response_id=%s items=%d",
-                model,
+                request.model,
                 request.previous_response_id,
                 len(items),
             )
 
             try:
-                chat_request = build_summarization_request(model, items, request.instructions)
+                chat_request = build_summarization_request(request.model, items, request.instructions)
             except UnsupportedResponsesFeatureError as e:
-                tracker.finish("error", "validation_error")
-                return _error_response(create_error_response(str(e), err_type="invalid_request_error"))
+                raise GatewayError.from_error(
+                    create_error_response(str(e), err_type="invalid_request_error"), "validation_error"
+                ) from None
 
-            response_gen = handle.generate.options(
-                stream=True, session_id=affinity.chat_key(chat_request, identity)
-            ).remote(chat_request, CallContext(headers, req_id, identity, callers_from_here()))
-            first, error_type = await self._await_first(response_gen, model)
-            if isinstance(first, ErrorResponse):
-                logger.info(
-                    "Inference error endpoint=%s model=%s type=%s code=%s param=%s message=%.200s",
-                    tracker.operation,
-                    model,
-                    first.error.type,
-                    first.error.code,
-                    first.error.param,
-                    first.error.message,
-                )
-                first, error_type = _error_response(first), "inference_error"
-            if isinstance(first, JSONResponse):
-                tracker.finish("error", error_type)
-                return first
-
-            assert isinstance(first, ChatCompletionResponse)
-            summary_text = first.choices[0].message.content or ""
-            summary_items = [{"type": "message", "role": "assistant", "content": summary_text}]
-            resource = build_compaction(summary_items=summary_items, usage=first.usage)
-            tracker.finish("ok")
-            return JSONResponse(content=resource.model_dump(mode="json"))
+            session = affinity.chat_key(chat_request, call.identity)
+            stream = call.handle.generate.options(stream=True, session_id=session).remote(chat_request, call.context)
+            return await reply(stream, call.tracker, render=_compaction)
 
     @app.post("/v1/embeddings")
     async def create_embeddings(self, request: EmbeddingRequest, raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        model = request.model or ""
-        tracker = RequestTracker(model, "create_embeddings")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-            logger.info("embeddings model=%s", model)
-            response_gen = handle.embed.options(stream=True).remote(
-                request, CallContext(headers, req_id, identity, callers_from_here())
-            )
-            return await self._handle_response(response_gen, tracker)
+        async with self._gateway_call(request.model, "create_embeddings", raw_request) as call:
+            logger.info("embeddings model=%s", request.model)
+            stream = call.handle.embed.options(stream=True).remote(request, call.context)
+            return await reply(stream, call.tracker)
 
     @app.post("/v1/audio/transcriptions")
     async def create_transcriptions(self, request: Annotated[TranscriptionRequest, Form()], raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        model = request.model or ""
-        tracker = RequestTracker(model, "create_transcriptions")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-            logger.info("transcription model=%s", model)
-            if request.stream and request.response_format in ("srt", "vtt", "verbose_json"):
-                tracker.finish("error", "http_400")
-                return _error_response(
-                    create_error_response(
-                        f"response_format `{request.response_format}` cannot be streamed; "
-                        "drop `stream` to receive the document body",
-                        err_type="invalid_request_error",
-                    )
-                )
-            internal_format, render = transcript_render_plan(request.response_format, model)
-            # Read audio bytes before crossing process boundary — UploadFile is not serializable.
-            # The bytes are passed separately; the request is reconstructed without the file field.
-            try:
-                audio_data = await request.file.read()
-            finally:
-                await request.file.close()
-            dump = request.model_dump(exclude={"file"})
-            dump["response_format"] = internal_format
-            request_no_file = TranscriptionRequest.model_construct(**dump)
-            response_gen = handle.transcribe.options(stream=True).remote(
-                audio_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
-            )
-            return await self._handle_response(response_gen, tracker, render=render)
+        async with self._gateway_call(request.model, "create_transcriptions", raw_request) as call:
+            logger.info("transcription model=%s", request.model)
+            _refuse_unstreamable(request)
+            response_format, render = transcript_render_plan(request.response_format, request.model or "")
+            (audio,), bare = await read_uploads(request, "file", response_format=response_format)
+            stream = call.handle.transcribe.options(stream=True).remote(audio, bare, call.context)
+            return await reply(stream, call.tracker, render=render)
 
     @app.post("/v1/audio/translations")
     async def create_translations(self, request: Annotated[TranslationRequest, Form()], raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        model = request.model or ""
-        tracker = RequestTracker(model, "create_translations")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-            logger.info("translation model=%s", model)
-            if request.stream and request.response_format in ("srt", "vtt", "verbose_json"):
-                tracker.finish("error", "http_400")
-                return _error_response(
-                    create_error_response(
-                        f"response_format `{request.response_format}` cannot be streamed; "
-                        "drop `stream` to receive the document body",
-                        err_type="invalid_request_error",
-                    )
-                )
-            internal_format, render = transcript_render_plan(request.response_format, model)
-            # Read audio bytes before crossing process boundary — UploadFile is not serializable.
-            # The bytes are passed separately; the request is reconstructed without the file field.
-            try:
-                audio_data = await request.file.read()
-            finally:
-                await request.file.close()
-            dump = request.model_dump(exclude={"file"})
-            dump["response_format"] = internal_format
-            request_no_file = TranslationRequest.model_construct(**dump)
-            response_gen = handle.translate.options(stream=True).remote(
-                audio_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
-            )
-            return await self._handle_response(response_gen, tracker, render=render)
+        async with self._gateway_call(request.model, "create_translations", raw_request) as call:
+            logger.info("translation model=%s", request.model)
+            _refuse_unstreamable(request)
+            response_format, render = transcript_render_plan(request.response_format, request.model or "")
+            (audio,), bare = await read_uploads(request, "file", response_format=response_format)
+            stream = call.handle.translate.options(stream=True).remote(audio, bare, call.context)
+            return await reply(stream, call.tracker, render=render)
 
     @app.post("/v1/audio/speech")
     async def create_speech(self, request: SpeechRequest, raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        logger.info("speech model=%s voice=%s format=%s", request.model, request.voice, request.response_format)
-        logger.log(TRACE, "speech full request: %s", request.model_dump_json())
-        tracker = RequestTracker(request.model, "create_speech")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-            response_gen = handle.speak.options(stream=True).remote(
-                request, CallContext(headers, req_id, identity, callers_from_here())
-            )
-            return await self._handle_response(response_gen, tracker)
+        async with self._gateway_call(request.model, "create_speech", raw_request) as call:
+            logger.info("speech model=%s voice=%s format=%s", request.model, request.voice, request.response_format)
+            logger.log(TRACE, "speech full request: %s", request.model_dump_json())
+            stream = call.handle.speak.options(stream=True).remote(request, call.context)
+            return await reply(stream, call.tracker)
 
     @app.post("/v1/images/generations")
     async def create_image(self, request: ImageGenerationRequest, raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        logger.info(
-            "image_generation model=%s prompt=%r n=%d size=%s", request.model, request.prompt, request.n, request.size
-        )
-        tracker = RequestTracker(request.model, "create_image")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-            response_gen = handle.imagine.options(stream=True).remote(
-                request, CallContext(headers, req_id, identity, callers_from_here())
+        async with self._gateway_call(request.model, "create_image", raw_request) as call:
+            logger.info(
+                "image_generation model=%s prompt=%r n=%d size=%s",
+                request.model,
+                request.prompt,
+                request.n,
+                request.size,
             )
-            return await self._handle_response(response_gen, tracker)
+            stream = call.handle.imagine.options(stream=True).remote(request, call.context)
+            return await reply(stream, call.tracker)
 
     @app.post("/v1/images/edits")
     async def create_image_edit(self, request: Annotated[ImageEditRequest, Form()], raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        logger.info(
-            "image_edit model=%s prompt=%r n=%d size=%s mask=%s",
-            request.model,
-            request.prompt,
-            request.n,
-            request.size,
-            request.mask is not None,
-        )
-        tracker = RequestTracker(request.model, "create_image_edit")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-            # Read image bytes before crossing the process boundary — UploadFile is not serializable.
-            # The bytes are passed separately; the request is reconstructed without the file fields.
-            # `image` is Optional on the model (to accept the `image[]` alias) but the validator
-            # guarantees it is set post-validation.
-            assert request.image is not None
-            try:
-                image_data = await request.image.read()
-                mask_data = await request.mask.read() if request.mask is not None else None
-            finally:
-                await request.image.close()
-                if request.mask is not None:
-                    await request.mask.close()
-            request_no_file = ImageEditRequest.model_construct(**request.model_dump(exclude={"image", "mask"}))
-            response_gen = handle.edit_image.options(stream=True).remote(
-                image_data, mask_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
+        async with self._gateway_call(request.model, "create_image_edit", raw_request) as call:
+            logger.info(
+                "image_edit model=%s prompt=%r n=%d size=%s mask=%s",
+                request.model,
+                request.prompt,
+                request.n,
+                request.size,
+                request.mask is not None,
             )
-            return await self._handle_response(response_gen, tracker)
+            (image, mask), bare = await read_uploads(request, "image", "mask")
+            stream = call.handle.edit_image.options(stream=True).remote(image, mask, bare, call.context)
+            return await reply(stream, call.tracker)
 
     @app.post("/v1/images/variations")
     async def create_image_variation(self, request: Annotated[ImageVariationRequest, Form()], raw_request: Request):
-        req_id = random_uuid()
-        self._set_request_id(req_id)
-        identity = self._set_identity(raw_request)
-        logger.info("image_variation model=%s n=%d size=%s", request.model, request.n, request.size)
-        tracker = RequestTracker(request.model, "create_image_variation")
-        with _recorded(tracker):
-            handle = await self._get_handle(request.model, tracker)
-            headers = dict(raw_request.headers)
-            # Read image bytes before crossing the process boundary — UploadFile is not serializable.
-            # `image` is Optional on the model (to accept the `image[]` alias) but the validator
-            # guarantees it is set post-validation.
-            assert request.image is not None
-            try:
-                image_data = await request.image.read()
-            finally:
-                await request.image.close()
-            request_no_file = ImageVariationRequest.model_construct(**request.model_dump(exclude={"image"}))
-            response_gen = handle.vary_image.options(stream=True).remote(
-                image_data, request_no_file, CallContext(headers, req_id, identity, callers_from_here())
-            )
-            return await self._handle_response(response_gen, tracker)
+        async with self._gateway_call(request.model, "create_image_variation", raw_request) as call:
+            logger.info("image_variation model=%s n=%d size=%s", request.model, request.n, request.size)
+            (image,), bare = await read_uploads(request, "image")
+            stream = call.handle.vary_image.options(stream=True).remote(image, bare, call.context)
+            return await reply(stream, call.tracker)

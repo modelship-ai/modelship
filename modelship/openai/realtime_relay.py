@@ -6,9 +6,10 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 from fastapi import WebSocket
+from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 from starlette.websockets import WebSocketDisconnect
 
 from modelship.infer.base_pipeline import CLOSE_REFUSED
@@ -52,6 +53,32 @@ class PipelineLink(Protocol):
     async def stop(self) -> None:
         """Stops the session's stream."""
         ...
+
+
+class HandleLink:
+    """A :class:`PipelineLink` over the pipeline app's handle: every call is routed on the session's key, so
+    `StickyRouter` keeps them on the replica that took the first."""
+
+    def __init__(self, handle: DeploymentHandle):
+        self._handle = handle
+        self._stream: DeploymentResponseGenerator | None = None
+
+    def open(self, opening: RealtimeOpening) -> AsyncIterator[RealtimeFrame]:
+        self._stream = cast(
+            "DeploymentResponseGenerator[Any]",
+            self._handle.realtime.options(stream=True, session_id=opening.key).remote(opening),
+        )
+        return self._stream
+
+    async def send(self, key: str, frames: list[str | bytes]) -> bool:
+        return await self._handle.realtime_event.options(session_id=key).remote(key, frames)
+
+    async def leave(self, key: str) -> None:
+        await self._handle.realtime_close.options(session_id=key).remote(key)
+
+    async def stop(self) -> None:
+        if self._stream is not None:
+            self._stream.cancel()
 
 
 def _refusal(name: str | None, pipelines: Mapping[str, dict]) -> RealtimeError | None:

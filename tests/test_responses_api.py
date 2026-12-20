@@ -17,10 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from modelship.openai.api import ModelshipAPI, _error_response
+from modelship.openai.api import ModelshipAPI
 from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses import ResponseObject, ResponseOutputMessage, ResponseOutputText, ResponseUsage
+from modelship.openai.replies import error_reply
 from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
 from tests.conftest import build_gateway, route_models, wire_mcp_app
@@ -38,7 +39,7 @@ def api():
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
         # See test_api.py's api fixture: stub configure_logging (via the cloudpickled
         # class's globals) so gateway instantiation doesn't leak global logging state.
-        patch.dict(_ModelshipAPI._handle_response.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         inst = build_gateway("test-gateway")
@@ -88,7 +89,8 @@ class TestResponsesRoute:
 
         request = ResponsesRequest(model="m", input="hi", instructions="be terse")
 
-        with patch.object(api, "_handle_response", new=AsyncMock(return_value="OK")) as hr:
+        hr = AsyncMock(return_value="OK")
+        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": hr}):
             result = await api.create_response(request, _raw_request())
 
         assert result == "OK"
@@ -376,7 +378,7 @@ class TestPreviousResponseIdResolution:
         handle = _wire(api, _response_gen())
 
         request = ResponsesRequest(model="m", input="what is my name?", previous_response_id="resp_1")
-        with patch.object(api, "_handle_response", new=AsyncMock(return_value="OK")):
+        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": AsyncMock(return_value="OK")}):
             await api.create_response(request, _raw_request())
 
         dispatched = handle.respond.options.return_value.remote.call_args.args[0]
@@ -399,7 +401,7 @@ class TestPreviousResponseIdResolution:
         assert isinstance(exc.value, ResponsesApiError)
         assert exc.value.err.error.code == "previous_response_not_found"
         assert exc.value.err.error.param == "previous_response_id"
-        body = json.loads(bytes(_error_response(exc.value.err).body))
+        body = json.loads(bytes(error_reply(exc.value.err).body))
         assert body["error"]["code"] == "previous_response_not_found"
 
     @pytest.mark.asyncio
@@ -456,7 +458,7 @@ class TestPreviousResponseIdResolution:
         _wire(api, _response_gen())
 
         request = ResponsesRequest(model="m", input="hi")
-        with patch.object(api, "_handle_response", new=AsyncMock(return_value="OK")):
+        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": AsyncMock(return_value="OK")}):
             await api.create_response(request, _raw_request())
 
 

@@ -75,6 +75,7 @@ from modelship.openai.protocol.images import (
     ImageObject,
     ImageVariationRequest,
 )
+from modelship.openai.protocol.models import OpenAiModelCard, OpenaiModelList
 from modelship.openai.protocol.responses import (
     TERMINAL_EVENT_TYPES,
     CompactionItem,
@@ -144,6 +145,8 @@ __all__ = [
     "McpListToolsItem",
     "McpListToolsTool",
     "OpenAIBaseModel",
+    "OpenAiModelCard",
+    "OpenaiModelList",
     "PromptTokenUsageInfo",
     "RawSpeechResponse",
     "ResponseFunctionToolCall",

@@ -9,7 +9,10 @@ from fastapi import HTTPException
 from modelship import metrics
 from modelship.infer.pipelines.relay import RealtimeOpening
 from modelship.metrics import RequestTracker
-from modelship.openai.api import ModelshipAPI, _HandleLink
+from modelship.openai.api import ModelshipAPI
+from modelship.openai.gateway_call import recorded
+from modelship.openai.realtime_relay import HandleLink
+from modelship.openai.replies import reply, responses_failure_frames
 from tests.conftest import build_gateway, route_models
 
 # Access the underlying class, bypassing the @serve.deployment wrapper.
@@ -23,7 +26,7 @@ def api():
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
         # Stubs configure_logging() so instantiating the gateway doesn't mutate the
         # global "modelship" logger and leak into other tests' caplog assertions.
-        patch.dict(_ModelshipAPI._handle_response.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         mock_ctx.return_value.replica_id.unique_id = "test-replica"
@@ -38,7 +41,7 @@ class TestRoutingStart:
 
         with (
             patch("modelship.openai.api.serve.get_replica_context") as ctx,
-            patch.dict(_ModelshipAPI._handle_response.__globals__, {"configure_logging": lambda: None}),
+            patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
             patch.object(GatewayRoutes, "start") as start,
         ):
             ctx.return_value.replica_id.unique_id = "r1"
@@ -58,8 +61,9 @@ class TestGetHandle:
     @pytest.mark.asyncio
     async def test_unknown_model_is_404(self, api, request_outcomes):
         route_models(api, {}, expected=["qwen"])
-        with pytest.raises(HTTPException) as exc_info:
-            await api._get_handle("nonexistent", RequestTracker("nonexistent", "create_chat_completion"))
+        tracker = RequestTracker("nonexistent", "create_chat_completion")
+        with pytest.raises(HTTPException) as exc_info, recorded(tracker):
+            await api._get_handle("nonexistent", tracker)
         assert exc_info.value.status_code == 404
         assert request_outcomes() == [("", "create_chat_completion", "error", "model_not_found")]
 
@@ -72,8 +76,9 @@ class TestGetHandle:
     @pytest.mark.asyncio
     async def test_an_expected_model_with_nothing_routed_is_503(self, api, request_outcomes):
         route_models(api, {}, expected=["qwen"])
-        with pytest.raises(HTTPException) as exc_info:
-            await api._get_handle("qwen", RequestTracker("qwen", "create_chat_completion"))
+        tracker = RequestTracker("qwen", "create_chat_completion")
+        with pytest.raises(HTTPException) as exc_info, recorded(tracker):
+            await api._get_handle("qwen", tracker)
         assert exc_info.value.status_code == 503
         assert request_outcomes() == [("qwen", "create_chat_completion", "error", "model_not_ready")]
 
@@ -132,7 +137,8 @@ class TestImageEditRoutes:
         raw_request = MagicMock()
         raw_request.headers = {}
 
-        with patch.object(api, "_handle_response", new=AsyncMock(return_value="OK")) as handle_response:
+        reply_mock = AsyncMock(return_value="OK")
+        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": reply_mock}):
             result = await api.create_image_edit(request, raw_request)
 
         assert result == "OK"
@@ -147,7 +153,7 @@ class TestImageEditRoutes:
         assert dumped.get("image") is None
         assert dumped.get("mask") is None
         assert "image[]" not in dumped and "image_array" not in dumped
-        handle_response.assert_awaited_once()
+        reply_mock.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_variation_reads_upload_and_omits_mask(self, api):
@@ -168,7 +174,7 @@ class TestImageEditRoutes:
         raw_request = MagicMock()
         raw_request.headers = {}
 
-        with patch.object(api, "_handle_response", new=AsyncMock(return_value="OK")):
+        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": AsyncMock(return_value="OK")}):
             await api.create_image_variation(request, raw_request)
 
         args, _ = remote.call_args
@@ -259,7 +265,7 @@ class TestHandleResponse:
         async def mock_gen():
             yield JSONResponse(content={"data": "test"})
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "test-endpoint"))
+        result = await reply(mock_gen(), RequestTracker("test-model", "test-endpoint"))
 
         assert isinstance(result, JSONResponse)
         assert result.status_code == 200
@@ -280,7 +286,7 @@ class TestHandleResponse:
         async def mock_gen():
             yield resp
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "test-endpoint"))
+        result = await reply(mock_gen(), RequestTracker("test-model", "test-endpoint"))
 
         assert isinstance(result, JSONResponse)
         assert b'"model":"test"' in result.body
@@ -296,7 +302,7 @@ class TestHandleResponse:
         async def mock_gen():
             yield resp
 
-        result = await api._handle_response(
+        result = await reply(
             mock_gen(),
             RequestTracker("m", "create_transcriptions"),
             render=lambda r: Response(content=r.text, media_type="text/plain; charset=utf-8"),
@@ -320,7 +326,7 @@ class TestHandleResponse:
         async def mock_gen():
             yield resp
 
-        result = await api._handle_response(
+        result = await reply(
             mock_gen(),
             RequestTracker("m", "create_transcriptions"),
             render=lambda r: create_error_response("no segments", err_type="invalid_request_error"),
@@ -338,14 +344,14 @@ class TestHandleResponse:
             yield "data: chunk2\n\n"
             yield "data: [DONE]\n\n"
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "test-endpoint"))
+        result = await reply(mock_gen(), RequestTracker("test-model", "test-endpoint"))
 
         assert isinstance(result, StreamingResponse)
 
     @pytest.mark.asyncio
     async def test_streaming_duration_observed_after_stream_drains(self, api):
         """Records REQUEST_DURATION_SECONDS only after the stream fully drains, not when
-        _handle_response returns the StreamingResponse."""
+        reply returns the StreamingResponse."""
         import asyncio
 
         from fastapi.responses import StreamingResponse
@@ -358,7 +364,7 @@ class TestHandleResponse:
                 yield f"data: chunk{i}\n\n"
 
         with patch.object(metrics, "REQUEST_DURATION_SECONDS") as dur:
-            result = await api._handle_response(mock_gen(), RequestTracker("test-model", "test-endpoint"))
+            result = await reply(mock_gen(), RequestTracker("test-model", "test-endpoint"))
             assert isinstance(result, StreamingResponse)
 
             # Returning the StreamingResponse must not have timed the request yet.
@@ -381,7 +387,7 @@ class TestHandleResponse:
             yield JSONResponse(content={"data": "test"})
 
         with patch.object(metrics, "REQUEST_DURATION_SECONDS") as dur:
-            result = await api._handle_response(mock_gen(), RequestTracker("test-model", "test-endpoint"))
+            result = await reply(mock_gen(), RequestTracker("test-model", "test-endpoint"))
             assert isinstance(result, JSONResponse)
             dur.observe.assert_called_once()
 
@@ -407,7 +413,7 @@ class TestHandleResponse:
                 yield  # pragma: no cover — make this an async generator
             raise err
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "test-endpoint"))
+        result = await reply(mock_gen(), RequestTracker("test-model", "test-endpoint"))
 
         assert isinstance(result, JSONResponse)
         assert result.status_code == 400
@@ -429,7 +435,7 @@ class TestHandleResponse:
                 yield  # pragma: no cover
             raise err
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "test-endpoint"))
+        result = await reply(mock_gen(), RequestTracker("test-model", "test-endpoint"))
 
         assert isinstance(result, JSONResponse)
         assert result.status_code == 500
@@ -447,7 +453,7 @@ class TestHandleResponse:
             raise RuntimeError("boundary dropped")
             yield  # pragma: no cover — unreachable, keeps this an async generator
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "create_chat_completion"))
+        result = await reply(mock_gen(), RequestTracker("test-model", "create_chat_completion"))
         assert isinstance(result, StreamingResponse)
 
         chunks = [chunk async for chunk in result.body_iterator]
@@ -466,7 +472,7 @@ class TestHandleResponse:
             yield "data: chunk1\n\n"
             yield "data: [DONE]\n\n"
 
-        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        result = await reply(mock_gen(), RequestTracker("m", "create_chat_completion"))
         body = result.body_iterator
         assert [await anext(body), await anext(body)] == ["data: chunk1\n\n", "data: [DONE]\n\n"]
 
@@ -486,7 +492,7 @@ class TestHandleResponse:
             raise RuntimeError("boundary dropped")
             yield  # pragma: no cover — unreachable, keeps this an async generator
 
-        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        result = await reply(mock_gen(), RequestTracker("m", "create_chat_completion"))
         with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
             chunks = [chunk async for chunk in result.body_iterator]
 
@@ -516,7 +522,9 @@ class TestHandleResponse:
             raise RuntimeError("boundary dropped")
             yield  # pragma: no cover — unreachable, keeps this an async generator
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "create_response"))
+        result = await reply(
+            mock_gen(), RequestTracker("test-model", "create_response"), failure=responses_failure_frames
+        )
         assert isinstance(result, StreamingResponse)
 
         chunks = [chunk async for chunk in result.body_iterator]
@@ -547,7 +555,9 @@ class TestHandleResponse:
             raise RuntimeError("boundary dropped")
             yield  # pragma: no cover — unreachable, keeps this an async generator
 
-        result = await api._handle_response(mock_gen(), RequestTracker("test-model", "create_response"))
+        result = await reply(
+            mock_gen(), RequestTracker("test-model", "create_response"), failure=responses_failure_frames
+        )
         assert isinstance(result, StreamingResponse)
 
         chunks = [chunk async for chunk in result.body_iterator]
@@ -567,7 +577,7 @@ class TestRequestOutcomes:
             yield "data: chunk1\n\n"
             yield "data: chunk2\n\n"
 
-        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        result = await reply(mock_gen(), RequestTracker("m", "create_chat_completion"))
         body = result.body_iterator
         await anext(body)
         await body.aclose()
@@ -584,7 +594,7 @@ class TestRequestOutcomes:
             waiting.set()
             await asyncio.Event().wait()  # the model replica hasn't ended its stream yet
 
-        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        result = await reply(mock_gen(), RequestTracker("m", "create_chat_completion"))
 
         async def consume():
             async for _ in result.body_iterator:
@@ -607,7 +617,7 @@ class TestRequestOutcomes:
             yield encode_error_sse(create_error_response("engine died", err_type="api_error", status_code=500))
             yield "data: [DONE]\n\n"
 
-        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        result = await reply(mock_gen(), RequestTracker("m", "create_chat_completion"))
         [chunk async for chunk in result.body_iterator]
 
         assert request_outcomes() == [("m", "create_chat_completion", "error", "stream_error")]
@@ -620,7 +630,7 @@ class TestRequestOutcomes:
             yield encode_error_sse(create_error_response("engine died", err_type="api_error", status_code=500))
             yield "data: [DONE]\n\n"
 
-        result = await api._handle_response(mock_gen(), RequestTracker("m", "create_chat_completion"))
+        result = await reply(mock_gen(), RequestTracker("m", "create_chat_completion"))
         body = result.body_iterator
         await anext(body)
         await body.aclose()
@@ -701,9 +711,10 @@ class TestPipelines:
         websocket = MagicMock()
         websocket.headers = {"x-device": "kitchen"}
         relay = AsyncMock()
+        set_identity = MagicMock(return_value="caller")
         with (
             patch.dict(_ModelshipAPI.realtime_ws.__globals__, {"serve_relay": relay}),
-            patch.object(api, "_set_identity", return_value="caller") as set_identity,
+            patch.dict(_ModelshipAPI.realtime_ws.__globals__, {"bind_identity": set_identity}),
         ):
             await api.realtime_ws(websocket)
         set_identity.assert_called_once_with(websocket)
@@ -736,7 +747,7 @@ class TestPipelines:
         handle = MagicMock()
         handle.realtime_event.options.return_value.remote = AsyncMock(return_value=True)
         handle.realtime_close.options.return_value.remote = AsyncMock()
-        link = _HandleLink(handle)
+        link = HandleLink(handle)
         opening = RealtimeOpening(key="k1")
         stream = link.open(opening)
         handle.realtime.options.assert_called_once_with(stream=True, session_id="k1")
@@ -761,7 +772,7 @@ class TestRequestValidationErrors:
         from fastapi import Form
         from fastapi.testclient import TestClient
 
-        from modelship.openai.api import build_app
+        from modelship.openai.app import build_app
         from modelship.openai.protocol import ChatCompletionRequest, ImageEditRequest
 
         app = build_app()
