@@ -26,11 +26,12 @@ from modelship.infer.callers import Caller, this_replica
 from modelship.infer.infer_config import CallContext
 from modelship.logging import configure_logging, get_logger
 from modelship.metrics import stamp_gateway
-from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
+from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.credentials import Credentials
 from modelship.openai.mcp.egress import EgressPolicy
-from modelship.openai.mcp.executor import LocalExecutor, ServerListing, list_offered
-from modelship.openai.mcp.loop import McpLoopContext, stream_mcp_response
+from modelship.openai.mcp.executor import LocalExecutor, list_offered
+from modelship.openai.mcp.loop import stream_mcp_response
+from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, McpFailure, ServerListing
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import (
     ClientTarget,

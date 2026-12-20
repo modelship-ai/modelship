@@ -11,7 +11,7 @@ from modelship.infer.pipelines.realtime.mcp.approvals import Decision, McpApprov
 from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
-from modelship.openai.mcp.client import CallOutcome, Handshake, McpFailure
+from modelship.openai.mcp.outcomes import CallOutcome, Handshake, McpFailure
 from modelship.openai.mcp.servers import ServerRef
 from modelship.openai.protocol.realtime import McpApprovalRequest, McpCall, server_event
 

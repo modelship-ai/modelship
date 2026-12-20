@@ -13,7 +13,8 @@ import pytest
 
 from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.approvals import Approval
-from modelship.openai.mcp.client import CallOutcome, ListOutcome
+from modelship.openai.mcp.context import McpLoopContext
+from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import ErrorResponse, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool, ResponseObject, ResponsesRequest
@@ -237,9 +238,9 @@ def _denied(request: dict, reason: str | None = None) -> Approval:
     return Approval(request=request, approve=False, reason=reason)
 
 
-def _resume(*approvals: Approval) -> mcp_loop.McpLoopContext:
+def _resume(*approvals: Approval) -> McpLoopContext:
     """McpLoopContext for a request whose approvals the gateway already resolved."""
-    return mcp_loop.McpLoopContext(approvals=list(approvals))
+    return McpLoopContext(approvals=list(approvals))
 
 
 def _answer_turn(text: str) -> list:
@@ -621,7 +622,7 @@ class TestTurnEndsAtTheClient:
     @pytest.mark.asyncio
     async def test_calls_after_an_approval_are_dropped_and_the_turn_cancelled(self, executor, _two_servers):
         handle = FakeHandle([_calls_turn("mcp_ask__gated", "mcp_auto__free", "mcp_ask__gated_too")])
-        context = mcp_loop.McpLoopContext()
+        context = McpLoopContext()
         result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
 
         executor.call_tool.assert_not_called()
@@ -638,7 +639,7 @@ class TestTurnEndsAtTheClient:
     @pytest.mark.asyncio
     async def test_a_free_call_before_the_approval_runs_first(self, executor, _two_servers):
         handle = FakeHandle([_calls_turn("mcp_auto__free", "mcp_ask__gated")])
-        context = mcp_loop.McpLoopContext()
+        context = McpLoopContext()
         executor.call_tool.return_value = CallOutcome(output="ok")
         result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
 
@@ -660,7 +661,7 @@ class TestTurnEndsAtTheClient:
     @pytest.mark.asyncio
     async def test_a_turn_that_ends_without_asking_leaves_nothing_pending(self, _two_servers):
         handle = FakeHandle([_answer_turn("hello")])
-        context = mcp_loop.McpLoopContext()
+        context = McpLoopContext()
 
         await _run(handle, _req(tools=_TWO_SERVERS), context=context)
 

@@ -9,7 +9,7 @@ from modelship.infer.pipelines.realtime.conversation import CALL_PENDING, Conver
 from modelship.infer.pipelines.realtime.mcp.approvals import McpApprovals
 from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner, PendingCall
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
-from modelship.openai.mcp.client import CallOutcome, McpFailure
+from modelship.openai.mcp.outcomes import CallOutcome, McpFailure
 from modelship.openai.mcp.servers import ConfiguredServerRef
 from modelship.openai.protocol.realtime import McpApprovalRequest, McpApprovalResponse, McpCall
 from tests.fake_mcp_app import FakeMcpApp

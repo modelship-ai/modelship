@@ -7,7 +7,7 @@ import pytest
 
 from modelship.infer.infer_config import CallContext
 from modelship.openai.mcp import relay
-from modelship.openai.mcp.loop import McpLoopContext, McpOutcome
+from modelship.openai.mcp.context import McpLoopContext, McpOutcome
 from modelship.openai.protocol import ErrorResponse, ResponseObject, ResponsesRequest, create_error_response
 
 ASKED = {"type": "mcp_approval_request", "id": "mcpr_1", "name": "roll", "arguments": "{}", "server_label": "d"}

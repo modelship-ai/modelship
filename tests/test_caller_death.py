@@ -16,7 +16,7 @@ from modelship.infer.model_deployment import ModelDeployment
 from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline
 from modelship.infer.pipelines.relay import RealtimeOpened, RealtimeOpening
-from modelship.openai.mcp.loop import McpLoopContext
+from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.servers import ClientServerRef, ClientTarget
 from modelship.openai.protocol import ResponsesRequest
 from tests.test_mcp_app import _replica

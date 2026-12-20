@@ -13,16 +13,16 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 import httpx2
-from mcp_types import CallToolRequest, CallToolRequestParams, CallToolResult, DiscoverResult
+from mcp_types import CallToolRequest, CallToolRequestParams, CallToolResult
 
 from mcp.client.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from modelship.logging import get_logger
+from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, McpFailure
 from modelship.openai.mcp.servers import ClientTarget
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 
@@ -38,59 +38,6 @@ _MAX_ERROR_BODY_CHARS = 1024
 _TIMEOUT_MESSAGE = "Timed out waiting for MCP server response"
 # what the SDK raises for a non-2xx answer without a JSON-RPC error in its body
 _SDK_HTTP_FAILURE = "Server returned an error response"
-
-McpFailureKind = Literal["tool_execution_error", "protocol_error", "http_error"]
-
-
-@dataclass(frozen=True)
-class Handshake:
-    """What a server answered when first reached: the protocol version agreed and
-    its ``server/discover`` result, which later connections adopt without a probe.
-    ``discover`` is None for a server on the older protocol, which then gets the
-    ``initialize`` handshake on every connection."""
-
-    version: str
-    discover: DiscoverResult | None
-
-    @property
-    def mode(self) -> str:
-        """The SDK ``Client`` mode that reconnects on this handshake."""
-        return "legacy" if self.discover is None else self.version
-
-
-@dataclass
-class ListOutcome:
-    """A server's tools, every page of them, its handshake and the ``instructions`` it gave when connected to (None
-    when it gave none, or only blanks); or why the tools couldn't be listed, and whether the server refused the
-    credentials."""
-
-    tools: list[McpListToolsTool] = field(default_factory=list)
-    handshake: Handshake | None = None
-    error: str | None = None
-    unauthorized: bool = False
-    instructions: str | None = None
-
-
-@dataclass(frozen=True)
-class McpFailure:
-    """Why a tool call failed, in the shape OpenAI's Realtime API reports it on an ``mcp_call`` item."""
-
-    kind: McpFailureKind
-    message: str
-    code: int | None = None
-
-
-@dataclass
-class CallOutcome:
-    """A tool call's flattened output, or why it failed (``error`` as text, ``failure``
-    typed), whether the server refused the credentials, and the handshake the call
-    made when it was given none."""
-
-    output: str = ""
-    handshake: Handshake | None = None
-    error: str | None = None
-    failure: McpFailure | None = None
-    unauthorized: bool = False
 
 
 class _HttpErrors:
@@ -266,11 +213,6 @@ def _flatten_content(content: list) -> str:
 __all__ = [
     "CALL_TOOL_TIMEOUT_S",
     "LIST_TOOLS_TIMEOUT_S",
-    "CallOutcome",
-    "Handshake",
-    "ListOutcome",
-    "McpFailure",
-    "McpFailureKind",
     "call_tool",
     "list_tools",
 ]

@@ -12,7 +12,7 @@ from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.infer.infer_config import CallContext
 from modelship.openai.mcp.approvals import McpState
-from modelship.openai.mcp.loop import McpLoopContext
+from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.relay import run_on_mcp_app
 from modelship.openai.protocol import ErrorResponse, ResponseObject, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending

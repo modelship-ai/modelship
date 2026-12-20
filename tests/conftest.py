@@ -96,8 +96,9 @@ def run_mcp_in_process(
     """An MCP response run in this process: the app's stream (`stream_mcp_response`) through the gateway's relay
     (`relay_events`), what a client gets."""
     from modelship.infer.infer_config import CallContext
+    from modelship.openai.mcp.context import McpLoopContext
     from modelship.openai.mcp.egress import EgressPolicy
-    from modelship.openai.mcp.loop import McpLoopContext, stream_mcp_response
+    from modelship.openai.mcp.loop import stream_mcp_response
     from modelship.openai.mcp.relay import relay_events
 
     context = context if context is not None else McpLoopContext()

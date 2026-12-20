@@ -31,7 +31,7 @@ from modelship.metrics import (
     stamp_gateway,
 )
 from modelship.openai.auth import resolve_identity
-from modelship.openai.mcp import loop as mcp_loop
+from modelship.openai.mcp.spec import mcp_labels, wants_mcp
 from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
@@ -330,11 +330,11 @@ class ModelshipAPI:
 
     def _runs_on_mcp_app(self, request: ResponsesRequest) -> bool:
         """Whether the MCP app runs *request*: it has `mcp` tools, or its model selects configured servers."""
-        return mcp_loop.wants_mcp(request) or bool(self._configured_mcp(request.model))
+        return wants_mcp(request) or bool(self._configured_mcp(request.model))
 
     def _mcp_labels(self, request: ResponsesRequest) -> set[str]:
         """The MCP servers an approval in *request* may answer for: the client's and its model's configured ones."""
-        return mcp_loop.mcp_labels(request) | set(self._configured_mcp(request.model))
+        return mcp_labels(request) | set(self._configured_mcp(request.model))
 
     def _turn_mcp_app(self, request: ResponsesRequest, tracker: RequestTracker) -> DeploymentHandle | None:
         """The MCP app's handle when it runs *request*, else None. Called after every check of the request itself,

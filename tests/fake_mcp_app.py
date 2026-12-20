@@ -3,8 +3,7 @@
 import asyncio
 from dataclasses import dataclass, field
 
-from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome
-from modelship.openai.mcp.executor import ServerListing
+from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, ServerListing
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef, ServerRef
 from modelship.openai.protocol.responses.schemas import McpListToolsTool

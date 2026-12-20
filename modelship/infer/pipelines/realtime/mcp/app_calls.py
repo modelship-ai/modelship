@@ -3,8 +3,7 @@ gateway's MCP app."""
 
 from modelship.infer.callers import Caller
 from modelship.logging import get_logger
-from modelship.openai.mcp.client import CallOutcome, Handshake, ListOutcome, McpFailure
-from modelship.openai.mcp.executor import ServerListing
+from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, McpFailure, ServerListing
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.route import McpRoute
 from modelship.openai.mcp.servers import ServerRef

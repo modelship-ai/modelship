@@ -1,6 +1,7 @@
 """Parsing the Responses ``mcp`` tool type: no I/O here, just turning a request's
 ``tools[]`` dicts into :class:`~modelship.openai.mcp.servers.McpServer` objects,
-and refusing a malformed one with a 400 worded as OpenAI words it.
+and refusing a malformed one with a 400 worded as OpenAI words it; :func:`wants_mcp`
+and :func:`mcp_labels` are what the gateway reads of them.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from pydantic import ValidationError
 
 from modelship.openai.mcp.entry import ResponsesMcpEntry
 from modelship.openai.mcp.servers import McpServer
-from modelship.openai.protocol import create_error_response
+from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.responses.errors import ResponsesApiError
 from modelship.openai.utils.openai_errors import first_problem, given
 
@@ -75,4 +76,18 @@ def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer]
     return servers, other
 
 
-__all__ = ["split_mcp_tools"]
+def wants_mcp(request: ResponsesRequest) -> bool:
+    """Whether *request* declares at least one ``mcp`` tool."""
+    return any(isinstance(t, dict) and t.get("type") == "mcp" for t in (request.tools or []))
+
+
+def mcp_labels(request: ResponsesRequest) -> set[str]:
+    """The ``server_label`` of every ``mcp`` tool *request* declares."""
+    return {
+        t["server_label"]
+        for t in (request.tools or [])
+        if isinstance(t, dict) and t.get("type") == "mcp" and isinstance(t.get("server_label"), str)
+    }
+
+
+__all__ = ["mcp_labels", "split_mcp_tools", "wants_mcp"]

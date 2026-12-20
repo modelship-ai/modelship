@@ -4,8 +4,7 @@ configured servers and their secrets, and does every request. The pipeline repli
 
 from typing import Protocol
 
-from modelship.openai.mcp.client import CallOutcome, Handshake
-from modelship.openai.mcp.executor import ServerListing
+from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ServerListing
 from modelship.openai.mcp.servers import ServerRef
 
 

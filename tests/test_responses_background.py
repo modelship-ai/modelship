@@ -11,8 +11,8 @@ from fastapi import HTTPException
 from ray.exceptions import RayTaskError
 
 from modelship.openai.api import ModelshipAPI
-from modelship.openai.mcp.client import ListOutcome
-from modelship.openai.mcp.loop import McpOutcome
+from modelship.openai.mcp.context import McpOutcome
+from modelship.openai.mcp.outcomes import ListOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.openai.responses import background

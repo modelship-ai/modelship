@@ -13,10 +13,9 @@ this is loader-agnostic.
 renumbers a model turn's events, ``mcp/queue.py`` handles its calls in the
 model's order, and ``mcp/output.py`` holds the response being built.
 
-Public surface: :func:`wants_mcp` and :func:`mcp_labels`, which the gateway reads;
-:class:`McpLoopContext` (what a request brings from its conversation, and the
-approval state it leaves); :func:`stream_mcp_response`, what the app streams back:
-event dicts, an :class:`McpOutcome` just before the terminal event, or an
+Public surface: :func:`stream_mcp_response`, which takes a request's
+:class:`~modelship.openai.mcp.context.McpLoopContext` and streams back event dicts,
+an :class:`~modelship.openai.mcp.context.McpOutcome` just before the terminal event, or an
 ``ErrorResponse`` first for a request it refuses. A model that refuses a turn
 fails a streamed response; for one that isn't streamed its ``ErrorResponse``
 is the terminal item. The gateway's relay (``mcp/relay.py``) turns that into
@@ -28,7 +27,6 @@ from __future__ import annotations
 import contextlib
 import enum
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any, cast
 
@@ -37,7 +35,7 @@ from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
-from modelship.openai.mcp.approvals import Approval, McpState
+from modelship.openai.mcp.context import McpLoopContext, McpOutcome
 from modelship.openai.mcp.egress import EgressPolicy
 from modelship.openai.mcp.executor import LocalExecutor, McpExecutor, list_offered
 from modelship.openai.mcp.offer import McpOffer
@@ -66,20 +64,6 @@ logger = get_logger("openai.mcp.loop")
 DEFAULT_TURN_CAP = 10
 
 
-def wants_mcp(request: ResponsesRequest) -> bool:
-    """Whether *request* declares at least one ``mcp`` tool."""
-    return any(isinstance(t, dict) and t.get("type") == "mcp" for t in (request.tools or []))
-
-
-def mcp_labels(request: ResponsesRequest) -> set[str]:
-    """The ``server_label`` of every ``mcp`` tool *request* declares."""
-    return {
-        t["server_label"]
-        for t in (request.tools or [])
-        if isinstance(t, dict) and t.get("type") == "mcp" and isinstance(t.get("server_label"), str)
-    }
-
-
 def _mcp_error(message: str) -> ResponsesApiError:
     return ResponsesApiError(
         create_error_response(
@@ -106,42 +90,6 @@ def _stored_instructions(listing: dict | None) -> str | None:
     """The instructions the server gave when *listing* was made, if it gave any."""
     instructions = listing.get("instructions") if listing else None
     return instructions if isinstance(instructions, str) and instructions else None
-
-
-@dataclass
-class McpLoopContext:
-    """The conversation context a ``/v1/responses`` request carries: the stored
-    tool listings it may reuse, its parent's approval ``state`` and the
-    ``approvals`` its input answers, already checked. The gateway builds one for
-    every request from ``resolve_previous``'s ``History`` or the WebSocket
-    connection cache.
-
-    The loop sets ``asked`` when the response ends with an approval request, and
-    ``servers`` to the servers it had (label -> fingerprint), ``configured`` the labels of the operator's and
-    ``instructions`` to what the servers said about themselves (label -> text); :meth:`next_state` is then the approval state the gateway stores with it."""
-
-    mcp_listings: dict[str, dict] = field(default_factory=dict)
-    state: McpState = field(default_factory=McpState)
-    approvals: list[Approval] = field(default_factory=list)
-    asked: dict[str, Any] | None = None
-    servers: dict[str, str] = field(default_factory=dict)
-    configured: list[str] = field(default_factory=list)
-    instructions: dict[str, str] = field(default_factory=dict)
-
-    def next_state(self) -> McpState:
-        return self.state.after(self.approvals, self.asked, self.servers, self.configured, self.instructions)
-
-
-@dataclass(frozen=True)
-class McpOutcome:
-    """What the gateway needs of a response the MCP app ran, streamed just before its terminal event and never sent
-    to the client: the approval request it ended with, if any, and its servers, label -> fingerprint, with the labels
-    of the configured ones and what the servers said about themselves, which the gateway stores with the response."""
-
-    asked: dict[str, Any] | None
-    servers: dict[str, str] = field(default_factory=dict)
-    configured: list[str] = field(default_factory=list)
-    instructions: dict[str, str] = field(default_factory=dict)
 
 
 class TurnOutcome(enum.Enum):
@@ -422,10 +370,6 @@ async def stream_mcp_response(
 
 __all__ = [
     "DEFAULT_TURN_CAP",
-    "McpLoopContext",
-    "McpOutcome",
     "McpResponse",
-    "mcp_labels",
     "stream_mcp_response",
-    "wants_mcp",
 ]
