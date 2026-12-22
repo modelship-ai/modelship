@@ -3,6 +3,7 @@
 the user speaks again or after the longest wait the session's `eagerness` allows."""
 
 import asyncio
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -23,14 +24,15 @@ _HEARD_MS = 8000
 
 
 class TurnClassifier(Protocol):
-    """How likely a turn's speaker is done (`modelship.utils.smart_turn.SmartTurnModel`). Thread-safe."""
+    """How likely a turn's speaker is done (`modelship.utils.smart_turn.SmartTurnModel`). Thread-safe. A Protocol, since
+    `modelship.utils` doesn't import the pipeline."""
 
     def end_probability(self, pcm16: bytes, rate: int) -> float: ...
 
 
 class TurnClassifierLoader(Protocol):
     """Builds the replica's turn classifier when a session first asks for semantic VAD
-    (`modelship.utils.smart_turn.SmartTurnLoader`); raises when it can't."""
+    (`modelship.utils.smart_turn.SmartTurnLoader`); raises when it can't. A Protocol, as `TurnClassifier`."""
 
     async def load(self) -> TurnClassifier: ...
 
@@ -39,36 +41,36 @@ class TurnClassifierError(Exception):
     """The classifier failed on a turn."""
 
 
-class TurnEnd(Protocol):
+class TurnEnd(ABC):
     """What a kind of turn detection decides: how it hears speech, and where a turn whose speech paused ends."""
 
     @property
+    @abstractmethod
     def threshold(self) -> float:
         """The speech probability that is speech."""
-        ...
 
     @property
+    @abstractmethod
     def prefix_padding_ms(self) -> int:
         """The audio before the speech a turn starts with."""
-        ...
 
     @property
+    @abstractmethod
     def pause_ms(self) -> int:
         """The silence that closes speech."""
-        ...
 
+    @abstractmethod
     async def ends_at(self, buffer: InputAudioBuffer, turn_start_ms: float, speech_end_ms: float) -> float | None:
         """Where the turn starting at *turn_start_ms*, whose speech stopped at *speech_end_ms* and stayed quiet for
         `pause_ms`, ends; None while it may go on. Raises `TurnClassifierError` when it can't tell."""
-        ...
 
+    @abstractmethod
     def gives_up_ms(self, speech_end_ms: float) -> float:
         """Where a turn that may go on, whose speech stopped at *speech_end_ms*, ends if no speech follows."""
-        ...
 
 
 @dataclass(frozen=True)
-class SilenceEnd:
+class SilenceEnd(TurnEnd):
     """server_vad: a turn ends once its silence lasts `silence_duration_ms`."""
 
     settings: ServerVad
@@ -93,7 +95,7 @@ class SilenceEnd:
 
 
 @dataclass(frozen=True)
-class SemanticEnd:
+class SemanticEnd(TurnEnd):
     """semantic_vad: a turn ends after a short pause when *classifier* hears it finished, else after the wait its
     eagerness allows."""
 

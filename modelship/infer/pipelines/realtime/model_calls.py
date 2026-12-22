@@ -10,7 +10,7 @@ from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 from modelship.deploy.routes import GatewayRoutes, ModelState
 from modelship.infer.callers import Caller
 from modelship.infer.infer_config import CallContext
-from modelship.infer.pipelines.realtime.calls import Answer
+from modelship.infer.pipelines.realtime.calls import Answer, PipelineCalls
 from modelship.openai.protocol import (
     ErrorResponse,
     RawSpeechResponse,
@@ -50,7 +50,7 @@ async def _respond_stream(
             yield error
 
 
-class ModelCalls:
+class ModelCalls(PipelineCalls):
     """A session's `PipelineCalls`. *routes* is the replica's model table; *callers* the replicas the session came
     through, this one last."""
 

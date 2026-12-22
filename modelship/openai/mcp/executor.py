@@ -5,9 +5,10 @@ and calls through an :class:`McpExecutor` and never reaches a server itself;
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from typing import Protocol, TypeVar
+from typing import TypeVar
 
 from modelship.logging import get_logger
 from modelship.openai.mcp import client
@@ -20,11 +21,13 @@ logger = get_logger("mcp")
 _Outcome = TypeVar("_Outcome", ListOutcome, CallOutcome)
 
 
-class McpExecutor(Protocol):
+class McpExecutor(ABC):
     """Lists a server's tools and calls one; a failure is in the outcome, never raised."""
 
+    @abstractmethod
     async def list_tools(self, server: McpServer) -> ListOutcome: ...
 
+    @abstractmethod
     async def call_tool(self, server: McpServer, name: str, arguments: str) -> CallOutcome: ...
 
 
@@ -45,7 +48,7 @@ def _warn_declined_unknown(server: McpServer, tools: list) -> None:
         logger.warning("mcp server %r offers no tool %s, which declined_tools names", server.label, ", ".join(unknown))
 
 
-class LocalExecutor:
+class LocalExecutor(McpExecutor):
     """Runs each request from this process, over a connection of its own. One
     serves one response: it keeps each server's :class:`Handshake` from its listing
     or first call, so a later call sends only ``tools/call``.

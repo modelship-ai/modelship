@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Protocol
+from abc import ABC, abstractmethod
+from typing import Any
 
 from modelship.hardware.budget import MemoryBudget
 from modelship.hardware.profile import HardwareProfile
@@ -14,11 +15,11 @@ class ModelNotSizedError(Exception):
     """Preflight could not fit the model into the memory its node has left for it. Fails the load."""
 
 
-class BasePreflight(Protocol):
+class BasePreflight(ABC):
+    @abstractmethod
     def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
         """Return a dict keyed on the loader config's field names, sized within `budget`. Empty dict
         means no recommendation (estimator can't reason about this config)."""
-        ...
 
 
 _REGISTRY: dict[ModelLoader, BasePreflight] = {}

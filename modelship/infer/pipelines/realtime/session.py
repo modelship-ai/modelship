@@ -11,8 +11,9 @@ off, and the client truncates a spoken answer to what it played.
 import asyncio
 import base64
 import json
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
-from typing import Any, Protocol
+from typing import Any
 
 from modelship.infer.base_pipeline import CLOSE_REFUSED
 from modelship.infer.pipelines.realtime.calls import PipelineCalls
@@ -29,7 +30,13 @@ from modelship.infer.pipelines.realtime.input.transcripts import (
 )
 from modelship.infer.pipelines.realtime.input.turn_end import TurnClassifier, TurnClassifierLoader, turn_end
 from modelship.infer.pipelines.realtime.input.turn_input import RecordedInput, StreamedInput, TurnInput
-from modelship.infer.pipelines.realtime.input.turns import MAX_TURN_MS, TurnDetector, VadStream, VadStreamFactory
+from modelship.infer.pipelines.realtime.input.turns import (
+    MAX_TURN_MS,
+    TurnDetector,
+    TurnEvents,
+    VadStream,
+    VadStreamFactory,
+)
 from modelship.infer.pipelines.realtime.items import ConversationItems
 from modelship.infer.pipelines.realtime.mcp.approvals import McpApprovals
 from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner
@@ -86,20 +93,20 @@ _STREAM_CLOSE_S = 2.0
 Handler = Callable[[Any], Awaitable[RealtimeError | None]]
 
 
-class Channel(Protocol):
+class Channel(ABC):
     """The client's WebSocket, as the gateway relays it."""
 
+    @abstractmethod
     async def receive(self) -> str | bytes | None:
         """The client's next frame; None once the client has left."""
-        ...
 
+    @abstractmethod
     async def send(self, text: str) -> None:
         """Sends *text* to the client as a text frame."""
-        ...
 
+    @abstractmethod
     async def close(self, code: int) -> None:
         """Closes the client's WebSocket with *code*."""
-        ...
 
 
 def _refusal(config: RealtimePipelineConfig, calls: PipelineCalls) -> RealtimeError | None:
@@ -176,7 +183,7 @@ async def serve_session(
     await session.run()
 
 
-class Session:
+class Session(TurnEvents):
     """One session: it handles the client's events, and is the `TurnEvents` its server VAD reports to."""
 
     def __init__(

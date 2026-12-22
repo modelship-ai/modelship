@@ -4,8 +4,9 @@ the coordinator's changes and reports, on every poll, the routing version its ta
 switch waits for every replica that routes."""
 
 import asyncio
+from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, cast
 
 from ray.serve.handle import DeploymentHandle
 
@@ -25,15 +26,17 @@ _RETRY_S = 5.0
 _FIRST_TABLE_S = 10.0
 
 
-class RoutingObserver(Protocol):
+class RoutingObserver(ABC):
     """Told what the follower did; the gateway counts it in its metrics."""
 
+    @abstractmethod
     def applied(self) -> None: ...
 
+    @abstractmethod
     def poll_failed(self) -> None: ...
 
 
-class _Unobserved:
+class _Unobserved(RoutingObserver):
     def applied(self) -> None:
         pass
 

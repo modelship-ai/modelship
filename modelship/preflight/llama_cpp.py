@@ -13,7 +13,7 @@ from modelship.hardware.limits import LLAMA_FIT_MARGIN_MIB, llama_fit_margin_mib
 from modelship.hardware.ram import physical_ram_mib
 from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig
 from modelship.logging import get_logger
-from modelship.preflight.base import ModelNotSizedError
+from modelship.preflight.base import BasePreflight, ModelNotSizedError
 from modelship.utils.llama_env import llama_cpp_env
 
 logger = get_logger("preflight.llama_cpp")
@@ -41,7 +41,7 @@ class _FitError(Exception):
     """fit-params gave no usable answer; the message says why."""
 
 
-class LlamaServerPreflight:
+class LlamaServerPreflight(BasePreflight):
     """Sizes the `llama_server` loader's launch args via `llama fit-params`,
     which builds the real KV cache and compute buffers without loading weights."""
 

@@ -2,6 +2,7 @@
 gateway's MCP app."""
 
 from modelship.infer.callers import Caller
+from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.logging import get_logger
 from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, McpFailure, ServerListing
 from modelship.openai.mcp.policy import ToolPolicy
@@ -13,7 +14,7 @@ logger = get_logger("realtime")
 _UNREACHABLE = "the MCP app isn't reachable."
 
 
-class AppMcpCalls:
+class AppMcpCalls(McpCalls):
     """Lists and calls through the app *route* names; while it names none, or the app isn't ready, a listing or a call
     fails with that reason. Each carries *callers*, the replicas the session came through, so the app stops it once one
     dies."""

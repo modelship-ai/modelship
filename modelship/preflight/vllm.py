@@ -15,6 +15,7 @@ from modelship.logging import get_logger
 from modelship.preflight._mla import MLAInfo
 from modelship.preflight._mla import kv_bytes_per_token as mla_kv_bytes_per_token
 from modelship.preflight._sliding_window import SlidingWindowInfo, fit_len_with_sliding, seq_kv_bytes
+from modelship.preflight.base import BasePreflight
 
 logger = get_logger("preflight.vllm")
 
@@ -67,7 +68,7 @@ _VLLM_DEFAULT_MAX_NUM_SEQS = 128
 _MLA_WORKSPACE_SAFETY_MARGIN = 1.1
 
 
-class VllmPreflight:
+class VllmPreflight(BasePreflight):
     def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
         # Branch on the reservation, not hardware discoverability —
         # discover_hardware()'s pynvml fallback can report GPUs Ray didn't

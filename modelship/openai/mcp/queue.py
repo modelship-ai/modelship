@@ -17,7 +17,7 @@ from modelship.openai.mcp.offer import Ask, CutOff, ForClient, McpOffer, Run
 from modelship.openai.mcp.outcomes import CallOutcome
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.servers import McpServer
-from modelship.openai.mcp.stitch import ModelCall
+from modelship.openai.mcp.stitch import CallHandler, ModelCall
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpApprovalRequestItem, McpCallItem
 
@@ -46,7 +46,7 @@ class QueueOutcome:
 
 
 @dataclass
-class CallQueue:
+class CallQueue(CallHandler):
     """Handles calls in order, emitting each as it goes. ``outcome`` adds up over
     the response."""
 

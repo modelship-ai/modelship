@@ -11,7 +11,7 @@ from modelship.infer.pipelines.relay import RealtimeOpening
 from modelship.metrics import RequestTracker
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.gateway_call import recorded
-from modelship.openai.realtime_relay import HandleLink
+from modelship.openai.realtime_relay import ServePipelineSession
 from modelship.openai.replies import reply, responses_failure_frames
 from tests.conftest import build_gateway, route_models
 
@@ -718,47 +718,47 @@ class TestPipelines:
         ):
             await api.realtime_ws(websocket)
         set_identity.assert_called_once_with(websocket)
-        (sent, pipelines, link, headers, identity), _ = relay.await_args
+        (sent, pipelines, session_for, headers, identity), _ = relay.await_args
         assert (sent, pipelines, headers, identity) == (
             websocket,
             api.routes.pipelines,
             {"x-device": "kitchen"},
             "caller",
         )
-        assert link == api._pipeline_link
+        assert session_for == api._pipeline_session
 
-    def test_a_session_links_to_a_ready_pipelines_app(self, api):
+    def test_a_session_opens_on_a_ready_pipelines_app(self, api):
         self._snapshot(api)
         with patch("modelship.deploy.app_handles.serve.get_app_handle", return_value=MagicMock()) as get_app:
-            assert api._pipeline_link("voice") is not None
-            assert api._pipeline_link("voice") is not None
-            assert api._pipeline_link("nope") is None
+            assert api._pipeline_session("voice") is not None
+            assert api._pipeline_session("voice") is not None
+            assert api._pipeline_session("nope") is None
         get_app.assert_called_once_with("gw.voice-p0")
 
-    def test_a_pipeline_not_ready_or_not_reachable_has_no_link(self, api):
+    def test_a_pipeline_not_ready_or_not_reachable_opens_no_session(self, api):
         self._snapshot(api)
         with patch("modelship.deploy.app_handles.serve.get_app_handle", side_effect=RuntimeError("no app yet")):
-            assert api._pipeline_link("voice") is None
+            assert api._pipeline_session("voice") is None
         self._snapshot(api, ready=False)
-        assert api._pipeline_link("voice") is None
+        assert api._pipeline_session("voice") is None
 
     @pytest.mark.asyncio
     async def test_every_call_of_a_session_is_routed_on_its_key(self):
         handle = MagicMock()
         handle.realtime_event.options.return_value.remote = AsyncMock(return_value=True)
         handle.realtime_close.options.return_value.remote = AsyncMock()
-        link = HandleLink(handle)
+        session = ServePipelineSession(handle)
         opening = RealtimeOpening(key="k1")
-        stream = link.open(opening)
+        stream = session.open(opening)
         handle.realtime.options.assert_called_once_with(stream=True, session_id="k1")
         handle.realtime.options.return_value.remote.assert_called_once_with(opening)
-        assert await link.send("k1", ["a", b"b"]) is True
+        assert await session.send("k1", ["a", b"b"]) is True
         handle.realtime_event.options.assert_called_once_with(session_id="k1")
         handle.realtime_event.options.return_value.remote.assert_awaited_once_with("k1", ["a", b"b"])
-        await link.leave("k1")
+        await session.client_left("k1")
         handle.realtime_close.options.assert_called_once_with(session_id="k1")
         handle.realtime_close.options.return_value.remote.assert_awaited_once_with("k1")
-        await link.stop()
+        await session.cancel_stream()
         stream.cancel.assert_called_once_with()  # type: ignore[attr-defined]
 
 

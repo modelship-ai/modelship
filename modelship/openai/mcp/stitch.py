@@ -7,9 +7,10 @@ nothing of MCP. ``mcp/loop.py`` makes one per response.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any
 
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.protocol import ErrorResponse
@@ -44,17 +45,17 @@ class ModelCall:
         return self.item.get("status") == "incomplete"
 
 
-class CallHandler(Protocol):
+class CallHandler(ABC):
     """What the stitcher hands a turn's finished calls to, in the model's order."""
 
+    @abstractmethod
     def handle(self, call: ModelCall) -> AsyncIterator[dict[str, Any]]:
         """Emit *call*, running it or handing it to the client."""
-        ...
 
     @property
+    @abstractmethod
     def turn_over(self) -> bool:
         """Whether the last call handled ended the model's turn."""
-        ...
 
 
 @dataclass

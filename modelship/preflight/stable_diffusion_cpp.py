@@ -8,6 +8,7 @@ from modelship.hardware.budget import MemoryBudget
 from modelship.hardware.limits import sd_max_vram_gib
 from modelship.infer.infer_config import ModelshipModelConfig, StableDiffusionCppConfig
 from modelship.logging import get_logger
+from modelship.preflight.base import BasePreflight
 
 logger = get_logger("preflight.stable_diffusion_cpp")
 
@@ -24,7 +25,7 @@ _VAE_TILING_RAM_THRESHOLD_BYTES = 8 * _GIB
 _COMPUTE_HEADROOM_GIB = 0.5
 
 
-class StableDiffusionCppPreflight:
+class StableDiffusionCppPreflight(BasePreflight):
     """CPU: VAE tiling on low-RAM hosts. Fractional `num_gpus`: `--auto-fit off` (weights stay on the GPU) when
     they fit the `--max-vram` the loader derives from the budget. A whole GPU keeps sd.cpp's own fitting."""
 

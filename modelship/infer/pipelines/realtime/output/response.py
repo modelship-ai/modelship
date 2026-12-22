@@ -8,9 +8,10 @@ and each message part goes out through the response's output, `TextOutput` or `A
 import asyncio
 import base64
 import contextlib
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 
 from modelship.infer.pipelines.realtime.calls import Answer
 from modelship.infer.pipelines.realtime.conversation import Conversation
@@ -82,27 +83,31 @@ class _SpeechError(Exception):
         self.error = error
 
 
-class Output(Protocol):
+class Output(ABC):
     """How a message's content parts go out to the client."""
 
+    @abstractmethod
     async def part_added(self, item: AssistantMessage, where: Where, event: dict[str, Any]) -> None: ...
 
+    @abstractmethod
     async def text_delta(self, item: AssistantMessage, where: Where, event: dict[str, Any]) -> None: ...
 
+    @abstractmethod
     async def text_done(self, item: AssistantMessage, where: Where, event: dict[str, Any]) -> None: ...
 
+    @abstractmethod
     async def part_done(self, item: AssistantMessage, where: Where, event: dict[str, Any]) -> None: ...
 
+    @abstractmethod
     async def abandon(self) -> None:
         """Stops at once: the client has left."""
-        ...
 
+    @abstractmethod
     async def end(self) -> None:
         """Ends the part in progress, as the response ends."""
-        ...
 
 
-class TextOutput:
+class TextOutput(Output):
     """The parts go out as text."""
 
     def __init__(self, send: Send):
@@ -142,7 +147,7 @@ class _AudioPart:
     transcript_done: bool = False
 
 
-class AudioOutput:
+class AudioOutput(Output):
     """The parts are spoken by *voice*, their text going out as the audio's transcript. *cancelled* says whether the
     response was cancelled, after which no more audio goes out."""
 
