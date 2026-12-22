@@ -1,9 +1,9 @@
 """Tests for the `/v1/responses` WebSocket transport.
 
-Drives `ModelshipAPI._run_ws_turn` directly with a fake `WebSocket` (records
+Drives `ResponsesSocket.turn` directly with a fake `WebSocket` (records
 `send_text` calls) and a mocked `handle.respond` generator — the same style
 `test_responses_api.py` uses for the HTTP route, minus the FastAPI/Starlette
-plumbing (`responses_ws` itself is a thin reader-task/auth wrapper around this).
+plumbing (`ResponsesSocket.run` is a thin reader-task wrapper around this).
 """
 
 import asyncio
@@ -21,6 +21,7 @@ from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.protocol import create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
+from modelship.openai.responses.websocket import ResponsesSocket
 from modelship.state import MemoryStoreActor
 from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, route_models, wire_mcp_app
 from tests.test_mcp_loop import _created, _in_progress, _message_events, _tool_call_events
@@ -35,6 +36,7 @@ class _FakeWebSocket:
 
     def __init__(self):
         self.sent: list[str] = []
+        self.headers: dict[str, str] = {}
         self.client_state = WebSocketState.CONNECTED
 
     async def send_text(self, data: str) -> None:
@@ -53,12 +55,20 @@ class _FakeWebSocket:
 def api():
     with (
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
-        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
-        inst = build_gateway("test-gateway")
-        inst._state_store = _MemoryStore()
+        inst = build_gateway("test-gateway", store=_MemoryStore())
         return inst
+
+
+async def _turn(api, ws, raw: str, cache: dict | None = None, request_id: str = "req-1") -> None:
+    """Runs the turn *raw* on a `ResponsesSocket` over *ws* for the unscoped identity, whose connection cache is
+    *cache* when given."""
+    socket = ResponsesSocket(ws, "unscoped", api._state_store, api.routes, api._targets)
+    if cache is not None:
+        socket.cache = cache
+    await socket.turn(raw, request_id)
 
 
 def _wire(api, model: str, gen):
@@ -94,7 +104,7 @@ class TestWsTurns:
         ws = _FakeWebSocket()
         conn_cache: dict = {}
 
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), conn_cache, "req-1")
+        await _turn(api, ws, _frame(store=False), conn_cache, "req-1")
 
         assert ws.types == ["response.created", "response.completed"]
         assert all(s != "data: [DONE]\n\n" and s != "[DONE]" for s in ws.sent)
@@ -110,7 +120,7 @@ class TestWsTurns:
         _wire(api, "m", _events({"type": "response.created", "sequence_number": 0}, _terminal("resp_1")))
 
         with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
-            await api._run_ws_turn(_FakeWebSocket(), "unscoped", {}, _frame(store=False), {}, "req-1")
+            await _turn(api, _FakeWebSocket(), _frame(store=False), {}, "req-1")
 
         [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
         assert line.endswith("chunks=2 last_chunk_final=True")
@@ -121,7 +131,7 @@ class TestWsTurns:
         _wire(api, "m", _events({"type": "response.created", "sequence_number": 0}, failed))
 
         with caplog.at_level(logging.DEBUG, logger="modelship.metrics"):
-            await api._run_ws_turn(_FakeWebSocket(), "unscoped", {}, _frame(store=False), {}, "req-1")
+            await _turn(api, _FakeWebSocket(), _frame(store=False), {}, "req-1")
 
         [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("request finished")]
         assert line.endswith("chunks=3 last_chunk_final=True")
@@ -133,7 +143,7 @@ class TestWsTurns:
         ws = _FakeWebSocket()
         conn_cache: dict = {}
 
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(), conn_cache, "req-1")
+        await _turn(api, ws, _frame(), conn_cache, "req-1")
 
         assert ws.types == ["response.completed"]
         assert "resp_2" not in conn_cache
@@ -144,10 +154,10 @@ class TestWsTurns:
         _wire(api, "m", _events(_terminal("resp_a")))
         ws = _FakeWebSocket()
         conn_cache: dict = {}
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), conn_cache, "req-1")
+        await _turn(api, ws, _frame(store=False), conn_cache, "req-1")
 
         _wire(api, "m", _events(_terminal("resp_b")))
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), conn_cache, "req-2")
+        await _turn(api, ws, _frame(store=False), conn_cache, "req-2")
 
         assert ws.types == ["response.completed", "response.completed"]
         assert set(conn_cache) == {"resp_a", "resp_b"}
@@ -158,7 +168,7 @@ class TestWsTurns:
         # silently ride the Ray hop as a stray extra field.
         handle = _wire(api, "m", _events(_terminal("resp_1")))
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
         dispatched = handle.respond.options.return_value.remote.call_args.args[0]
         assert not dispatched.model_extra
 
@@ -169,7 +179,7 @@ class TestWsTurns:
         seed = [{"type": "compaction", "encrypted_content": "opaque-blob"}]
         handle = _wire(api, "m", _events(_terminal("resp_1")))
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(input=seed, store=False, tools=[]), {}, "req-1")
+        await _turn(api, ws, _frame(input=seed, store=False, tools=[]), {}, "req-1")
         dispatched = handle.respond.options.return_value.remote.call_args.args[0]
         assert dispatched.input == seed
         assert ws.types == ["response.completed"]
@@ -185,7 +195,7 @@ class TestWsTurns:
         ws = _FakeWebSocket()
 
         frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "https://x"}], store=False)
-        await api._run_ws_turn(ws, "unscoped", {}, frame, {}, "req-1")
+        await _turn(api, ws, frame, {}, "req-1")
 
         app.respond.options.return_value.remote.assert_called_once()
         handle.respond.options.return_value.remote.assert_not_called()
@@ -198,7 +208,7 @@ class TestWsTurns:
         ws = _FakeWebSocket()
 
         frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "https://x"}], store=False)
-        await api._run_ws_turn(ws, "unscoped", {}, frame, {}, "req-1")
+        await _turn(api, ws, frame, {}, "req-1")
 
         assert ws.types == ["error"]
         assert (ws.events[0]["status"], ws.events[0]["error"]["message"]) == (503, "mcp not ready")
@@ -215,7 +225,7 @@ class TestMcpRefusal:
             return ListOutcome(tools=[McpListToolsTool(name="roll", input_schema={"type": "object"})])
 
         with patch("modelship.openai.mcp.executor.LocalExecutor.list_tools", fake_list):
-            await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False, tools=[tool]), {}, "req-1")
+            await _turn(api, ws, _frame(store=False, tools=[tool]), {}, "req-1")
 
         assert not any("status" in event for event in ws.events if event["type"] == "error")  # no error frame
         assert ws.types[-2:] == ["error", "response.failed"]
@@ -229,7 +239,7 @@ class TestFrameValidation:
     @pytest.mark.asyncio
     async def test_invalid_json_yields_error_frame(self, api, request_outcomes):
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, "{not json", {}, "req-1")
+        await _turn(api, ws, "{not json", {}, "req-1")
         assert ws.types == ["error"]
         assert ws.events[0]["status"] == 400
         assert request_outcomes() == [("", "create_response_ws", "error", "http_400")]
@@ -237,7 +247,7 @@ class TestFrameValidation:
     @pytest.mark.asyncio
     async def test_wrong_type_field_yields_error_frame(self, api, request_outcomes):
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, json.dumps({"type": "ping"}), {}, "req-1")
+        await _turn(api, ws, json.dumps({"type": "ping"}), {}, "req-1")
         assert ws.types == ["error"]
         assert request_outcomes() == [("", "create_response_ws", "error", "http_400")]
 
@@ -245,7 +255,7 @@ class TestFrameValidation:
     async def test_invalid_request_body_yields_error_frame(self, api, request_outcomes):
         ws = _FakeWebSocket()
         raw = _frame(max_output_tokens="lots")
-        await api._run_ws_turn(ws, "unscoped", {}, raw, {}, "req-1")
+        await _turn(api, ws, raw, {}, "req-1")
         assert ws.types == ["error"]
         assert ws.events[0]["error"]["type"] == "invalid_request_error"
         assert request_outcomes() == [("", "create_response_ws", "error", "http_400")]
@@ -253,7 +263,7 @@ class TestFrameValidation:
     @pytest.mark.asyncio
     async def test_unknown_model_yields_error_frame(self, api, request_outcomes):
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(model="nope"), {}, "req-1")
+        await _turn(api, ws, _frame(model="nope"), {}, "req-1")
         assert ws.types == ["error"]
         assert ws.events[0]["status"] == 404
         assert request_outcomes() == [("", "create_response_ws", "error", "model_not_found")]
@@ -262,7 +272,7 @@ class TestFrameValidation:
     async def test_an_expected_model_with_nothing_routed_yields_a_503_frame(self, api):
         route_models(api, {}, expected=["m"])
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(model="m"), {}, "req-1")
+        await _turn(api, ws, _frame(model="m"), {}, "req-1")
         assert ws.events[0]["status"] == 503
         assert ws.events[0]["error"]["type"] == "api_error"
 
@@ -273,7 +283,7 @@ class TestPreviousResponseIdResolution:
         handle = _wire(api, "m", _events(_terminal("resp_1")))
         ws = _FakeWebSocket()
 
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(previous_response_id="resp_nope"), {}, "req-1")
+        await _turn(api, ws, _frame(previous_response_id="resp_nope"), {}, "req-1")
 
         assert ws.types == ["error"]
         assert ws.events[0]["error"]["code"] == "previous_response_not_found"
@@ -287,18 +297,11 @@ class TestPreviousResponseIdResolution:
         )
         ws = _FakeWebSocket()
         conn_cache: dict = {}
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(input="turn one", store=False), conn_cache, "req-1")
+        await _turn(api, ws, _frame(input="turn one", store=False), conn_cache, "req-1")
         assert "resp_1" in conn_cache
 
         handle2 = _wire(api, "m", _events(_terminal("resp_2")))
-        await api._run_ws_turn(
-            ws,
-            "unscoped",
-            {},
-            _frame(input="turn two", previous_response_id="resp_1", store=False),
-            conn_cache,
-            "req-2",
-        )
+        await _turn(api, ws, _frame(input="turn two", previous_response_id="resp_1", store=False), conn_cache, "req-2")
 
         dispatched = handle2.respond.options.return_value.remote.call_args.args[0]
         assert dispatched.input == [
@@ -316,16 +319,9 @@ class TestPreviousResponseIdResolution:
         )
         ws = _FakeWebSocket()
         conn_cache: dict = {}
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(input="turn one", store=False), conn_cache, "req-1")
+        await _turn(api, ws, _frame(input="turn one", store=False), conn_cache, "req-1")
         second = _wire(api, "m", _events(_terminal("resp_2")))
-        await api._run_ws_turn(
-            ws,
-            "unscoped",
-            {},
-            _frame(input="turn two", previous_response_id="resp_1", store=False),
-            conn_cache,
-            "req-2",
-        )
+        await _turn(api, ws, _frame(input="turn two", previous_response_id="resp_1", store=False), conn_cache, "req-2")
 
         key = first.respond.options.call_args.kwargs["session_id"]
         assert key and second.respond.options.call_args.kwargs["session_id"] == key
@@ -337,13 +333,13 @@ class TestPreviousResponseIdResolution:
         _wire(api, "m", _events(_terminal("resp_1")))
         ws_a = _FakeWebSocket()
         conn_cache_a: dict = {}
-        await api._run_ws_turn(ws_a, "unscoped", {}, _frame(store=False), conn_cache_a, "req-1")
+        await _turn(api, ws_a, _frame(store=False), conn_cache_a, "req-1")
         assert "resp_1" in conn_cache_a
 
         handle_b = _wire(api, "m", _events(_terminal("resp_2")))
         ws_b = _FakeWebSocket()
         conn_cache_b: dict = {}
-        await api._run_ws_turn(ws_b, "unscoped", {}, _frame(previous_response_id="resp_1"), conn_cache_b, "req-2")
+        await _turn(api, ws_b, _frame(previous_response_id="resp_1"), conn_cache_b, "req-2")
 
         assert ws_b.types == ["error"]
         assert ws_b.events[0]["error"]["code"] == "previous_response_not_found"
@@ -354,34 +350,20 @@ class TestPreviousResponseIdResolution:
         _wire(api, "m", _events(_terminal("resp_1")))
         ws = _FakeWebSocket()
         conn_cache: dict = {}
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), conn_cache, "req-1")
+        await _turn(api, ws, _frame(store=False), conn_cache, "req-1")
         assert "resp_1" in conn_cache
 
         # Turn 2 continues resp_1 (a cache hit) but the loader fails it.
         failing_gen = _events(create_error_response("orphaned function_call_output", status_code=400))
         _wire(api, "m", failing_gen)
-        await api._run_ws_turn(
-            ws,
-            "unscoped",
-            {},
-            _frame(previous_response_id="resp_1", store=False),
-            conn_cache,
-            "req-2",
-        )
+        await _turn(api, ws, _frame(previous_response_id="resp_1", store=False), conn_cache, "req-2")
         assert ws.types == ["response.completed", "error"]
         assert "resp_1" not in conn_cache
 
         # Turn 3 retries the same previous_response_id — now a clean miss, not a
         # replay of whatever broke turn 2.
         handle3 = _wire(api, "m", _events(_terminal("resp_3")))
-        await api._run_ws_turn(
-            ws,
-            "unscoped",
-            {},
-            _frame(previous_response_id="resp_1", store=False),
-            conn_cache,
-            "req-3",
-        )
+        await _turn(api, ws, _frame(previous_response_id="resp_1", store=False), conn_cache, "req-3")
         assert ws.types[-1] == "error"
         assert ws.events[-1]["error"]["code"] == "previous_response_not_found"
         handle3.respond.options.return_value.remote.assert_not_called()
@@ -408,7 +390,7 @@ class TestPreviousResponseIdResolution:
         conn_cache: dict = {}
         for n, previous in enumerate([None, "resp_1", "resp_2"]):
             frame = _frame(store=False, tools=[tool], previous_response_id=previous)
-            await api._run_ws_turn(ws, "unscoped", {}, frame, conn_cache, f"req-{n}")
+            await _turn(api, ws, frame, conn_cache, f"req-{n}")
 
         stored = {"dice": {"fingerprint": "fp1", "allowed_tools": None, "tools": listing["tools"]}}
         assert received == [{}, stored, stored]
@@ -435,7 +417,7 @@ class TestPreviousResponseIdResolution:
                 "modelship.openai.mcp.executor.LocalExecutor.call_tool", return_value=CallOutcome(output="9")
             ) as call_tool,
         ):
-            await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False, tools=[tool]), conn_cache, "req-1")
+            await _turn(api, ws, _frame(store=False, tools=[tool]), conn_cache, "req-1")
             asked = ws.events[-1]["response"]
             approval = next(o for o in asked["output"] if o["type"] == "mcp_approval_request")
             call_tool.assert_not_called()
@@ -454,7 +436,7 @@ class TestPreviousResponseIdResolution:
                 _wire(api, "m", _events(*answer_turn))
                 answer = {"type": "mcp_approval_response", "approval_request_id": approval["id"], "approve": True}
                 frame = _frame(input=[answer], previous_response_id=asked["id"], store=False, tools=[tool])
-                await api._run_ws_turn(ws, "unscoped", {}, frame, conn_cache, req_id)
+                await _turn(api, ws, frame, conn_cache, req_id)
 
                 branch = ws.events[-1]["response"]
                 assert branch["status"] == "completed"
@@ -483,7 +465,7 @@ class TestMidStreamFailures:
 
         _wire(api, "m", gen())
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert ws.types == ["error"]
         assert ws.events[0]["error"]["param"] == "input_tokens"
@@ -498,7 +480,7 @@ class TestMidStreamFailures:
 
         _wire(api, "m", gen())
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert ws.types == ["response.created", "error"]
         assert request_outcomes() == [("m", "create_response_ws", "error", "inference_error")]
@@ -511,7 +493,7 @@ class TestMidStreamFailures:
 
         _wire(api, "m", gen())
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert ws.types == ["response.created", "error"]
         assert ws.events[-1]["status"] == 500
@@ -521,7 +503,7 @@ class TestMidStreamFailures:
     async def test_a_failed_event_is_recorded_as_a_stream_error(self, api, request_outcomes):
         _wire(api, "m", _events({"type": "response.failed", "sequence_number": 0, "response": {"status": "failed"}}))
         ws = _FakeWebSocket()
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert ws.types == ["error", "response.failed"]
         assert [event["sequence_number"] for event in ws.events] == [0, 1]
@@ -539,7 +521,7 @@ class TestClientLeaving:
             ws.client_state = WebSocketState.DISCONNECTED
 
         _wire(api, "m", gen())
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert request_outcomes() == [("m", "create_response_ws", "cancelled", None)]
 
@@ -549,7 +531,7 @@ class TestClientLeaving:
         ws.send_text = AsyncMock(side_effect=WebSocketDisconnect(code=1006))
         _wire(api, "m", _events({"type": "response.created", "sequence_number": 0}, _terminal("resp_1")))
 
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert request_outcomes() == [("m", "create_response_ws", "cancelled", None)]
 
@@ -562,7 +544,7 @@ class TestClientLeaving:
             ws.client_state = WebSocketState.DISCONNECTED
 
         _wire(api, "m", gen())
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert request_outcomes() == [("m", "create_response_ws", "ok", None)]
 
@@ -575,7 +557,7 @@ class TestClientLeaving:
             ws.client_state = WebSocketState.DISCONNECTED
 
         _wire(api, "m", gen())
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
 
@@ -592,7 +574,7 @@ class TestClientLeaving:
             ),
         )
 
-        await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+        await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert request_outcomes() == [("m", "create_response_ws", "error", "inference_error")]
 
@@ -605,7 +587,7 @@ class TestClientLeaving:
         _wire(api, "m", gen())
         ws = _FakeWebSocket()
         with pytest.raises(asyncio.CancelledError):
-            await api._run_ws_turn(ws, "unscoped", {}, _frame(store=False), {}, "req-1")
+            await _turn(api, ws, _frame(store=False), {}, "req-1")
 
         assert ws.types == ["error", "response.failed"]
         assert request_outcomes() == [("m", "create_response_ws", "error", "stream_error")]
@@ -616,7 +598,6 @@ class _ScriptedSocket(_FakeWebSocket):
 
     def __init__(self, *frames: str):
         super().__init__()
-        self.headers: dict[str, str] = {}
         self._incoming: asyncio.Queue[str | None] = asyncio.Queue()
         for frame in frames:
             self._incoming.put_nowait(frame)

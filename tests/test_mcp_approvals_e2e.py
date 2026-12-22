@@ -32,6 +32,7 @@ from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor
 from tests.conftest import InProcessMcpApp, build_gateway, route_models, wire_mcp_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
+from tests.test_responses_ws import _turn
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -328,11 +329,10 @@ def _heartbeat_registry():
 def api():
     with (
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
-        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
-        inst = build_gateway("test-gateway")
-        inst._state_store = _MemoryStore()
+        inst = build_gateway("test-gateway", store=_MemoryStore())
         return inst
 
 
@@ -421,7 +421,7 @@ class Background(Http):
         except ResponsesApiError as exc:
             return Reply(error=_error_of(exc.err.model_dump(mode="json")))
         queued = json.loads(bytes(result.body))
-        await asyncio.gather(*list(self.api._background_tasks))
+        await asyncio.gather(*list(self.api._background.running))
         stored = json.loads(bytes((await self.api.get_response(queued["id"], _raw_request())).body))
         return Reply(response=stored)
 
@@ -436,6 +436,7 @@ class WebSocket:
         self.api = api
         self.cache: dict = {}
         self.sent: list[str] = []
+        self.headers: dict[str, str] = {}
         self.client_state = WebSocketState.CONNECTED
         self._turns = 0
 
@@ -446,7 +447,7 @@ class WebSocket:
         start = len(self.sent)
         self._turns += 1
         frame = json.dumps({"type": "response.create", "model": "m", "store": False, **body})
-        await self.api._run_ws_turn(self, "unscoped", {}, frame, self.cache, f"req-{self._turns}")
+        await _turn(self.api, self, frame, self.cache, f"req-{self._turns}")
         events = [json.loads(sent) for sent in self.sent[start:]]
         errors = [event for event in events if event["type"] == "error"]
         if errors:

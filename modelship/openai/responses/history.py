@@ -15,7 +15,7 @@ from modelship.openai.responses.errors import (
     previous_in_progress_error,
     store_unavailable_error,
 )
-from modelship.openai.responses.persistence import RESPONSE_ID_RE
+from modelship.openai.responses.stored_responses import RESPONSE_ID_RE
 from modelship.openai.state import responses as responses_state
 from modelship.state import StateStore, StateStoreUnavailableError
 

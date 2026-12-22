@@ -228,11 +228,10 @@ def _raw_request():
 def api(compaction_key):
     with (
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
-        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
-        inst = build_gateway("test-gateway")
-        inst._state_store = _MemoryStore()
+        inst = build_gateway("test-gateway", store=_MemoryStore())
         return inst
 
 

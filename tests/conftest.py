@@ -208,15 +208,16 @@ def route_models(
         routes.apply(snapshot)
 
 
-def build_gateway(gateway_name: str):
-    """A ModelshipAPI instance outside Serve, whose ingress wrapper makes __init__ a coroutine. Its routing follower
-    isn't started; it holds an empty table, which tests replace with `route_models`."""
+def build_gateway(gateway_name: str, store=None):
+    """A ModelshipAPI instance outside Serve, whose ingress wrapper makes __init__ a coroutine, over *store* when
+    given. Its routing follower isn't started; it holds an empty table, which tests replace with `route_models`."""
     from modelship.deploy.routes import GatewayRoutes
     from modelship.openai.api import ModelshipAPI
 
     cls = ModelshipAPI.func_or_class
     inst = cls.__new__(cls)
-    with patch.object(GatewayRoutes, "start"):
+    stores = {} if store is None else {"get_state_store": lambda: store}
+    with patch.object(GatewayRoutes, "start"), patch.dict(cls.health.__globals__, stores):
         init = inst.__init__(gateway_name)
         try:
             init.send(None)

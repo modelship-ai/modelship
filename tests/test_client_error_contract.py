@@ -103,12 +103,11 @@ def gateway():
     handle = _FakeHandle(deployment)
     with (
         patch("modelship.openai.api.serve.get_replica_context") as ctx,
-        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
         patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()),
     ):
         ctx.return_value.app_name = "test-gateway"
-        api = build_gateway("test-gateway")
-        api._state_store = _MemoryStore()
+        api = build_gateway("test-gateway", store=_MemoryStore())
         route_models(api, {"m": handle}, expected=["m"])
         ctx.return_value.servable_object = api
         with TestClient(app) as client:
@@ -316,7 +315,7 @@ def test_a_background_failure_is_stored_without_its_text(gateway, result, caplog
 
 
 def test_a_background_dispatch_failure_is_stored_without_its_text(gateway, caplog):
-    with patch("modelship.openai.responses.background.callers_from_here", side_effect=RuntimeError(MARKER)):
+    with patch("modelship.openai.responses.targets.ModelTarget.events", side_effect=RuntimeError(MARKER)):
         record = _background_record(gateway.client)
 
     assert record.json()["error"]["code"] == "server_error"
