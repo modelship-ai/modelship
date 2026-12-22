@@ -1,4 +1,4 @@
-"""The bearer tokens of configured MCP servers, which a replica of the MCP app
+"""The bearer tokens of configured MCP servers, which a replica of the Responses app
 fetches from the deploy coordinator by secret name (``fetch``) and keeps: once
 per name, again only when a server refuses the token it has (``refresh``). A
 fetch that fails keeps the value held, so a coordinator that is away stops no

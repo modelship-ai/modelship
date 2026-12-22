@@ -1,14 +1,14 @@
-"""The MCP app's replica (`modelship/infer/mcp_deployment.py`): its settings from `user_config`, its `respond`, and the
-single listings and calls it answers by `ServerRef`."""
+"""The Responses app's replica (`modelship/infer/responses_deployment.py`): its settings from `user_config`, its
+`respond`, and the single listings and calls it answers by `ServerRef`."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from modelship.infer import mcp_deployment
+from modelship.infer import responses_deployment
 from modelship.infer.infer_config import CallContext
-from modelship.infer.mcp_deployment import McpDeployment
+from modelship.infer.responses_deployment import ResponsesDeployment
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.credentials import Credentials
 from modelship.openai.mcp.egress import EgressPolicy
@@ -19,7 +19,7 @@ from modelship.openai.protocol import ErrorResponse, ResponsesRequest
 from modelship.utils.config_schema import McpAppConfig, McpConfig, McpServerConfig
 from tests.test_mcp_e2e import _serve
 
-_App = McpDeployment.func_or_class
+_App = ResponsesDeployment.func_or_class
 
 
 def _replica(block: McpConfig | None = None):
@@ -66,14 +66,14 @@ class TestRespond:
         request = ResponsesRequest(
             model="m", input="hi", tools=[{"type": "mcp", "server_label": "s", "server_url": "https://evil.lan/mcp"}]
         )
-        with patch.object(mcp_deployment.serve, "get_app_handle", return_value=MagicMock()):
+        with patch.object(responses_deployment.serve, "get_app_handle", return_value=MagicMock()):
             items = [i async for i in replica.respond(request, "gw.m-1", McpLoopContext(), CallContext({}, "r", "a"))]
         assert len(items) == 1 and isinstance(items[0], ErrorResponse)
         assert items[0].error.message == "mcp server_url host 'evil.lan' is not in mcp.allowed_hosts."
 
     def test_a_model_apps_handle_is_looked_up_once(self):
         replica = _replica()
-        with patch.object(mcp_deployment.serve, "get_app_handle", return_value=MagicMock()) as lookup:
+        with patch.object(responses_deployment.serve, "get_app_handle", return_value=MagicMock()) as lookup:
             first = replica._model("gw.m-1")
             assert replica._model("gw.m-1") is first
         lookup.assert_called_once_with("gw.m-1")

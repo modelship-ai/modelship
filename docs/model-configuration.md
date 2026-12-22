@@ -1,6 +1,6 @@
 # Model Configuration
 
-Reference for `models.yaml`, the file `--config` takes. Each entry under `models:` defines one deployment; an optional [`pipelines:`](#pipelines-experimental) list and an optional [`mcp:`](#the-mcp-app) block sit beside it, and any other top-level key is an error. Unknown keys are rejected: a typo like `n_ctxx` is a validation error, not a silently ignored setting — in the file and in the [CLI flags](#deploying-from-the-command-line-no-config-file) alike.
+Reference for `models.yaml`, the file `--config` takes. Each entry under `models:` defines one deployment; an optional [`pipelines:`](#pipelines-experimental) list and an optional [`mcp:`](#the-responses-app) block sit beside it, and any other top-level key is an error. Unknown keys are rejected: a typo like `n_ctxx` is a validation error, not a silently ignored setting — in the file and in the [CLI flags](#deploying-from-the-command-line-no-config-file) alike.
 
 ## CLI Options
 
@@ -170,7 +170,7 @@ The actions run in a fixed order, so that what frees room runs before what needs
 3. `stop_start` only: the old deployments of replaced and removed models are deleted.
 4. New deployments come up (`add`, `replace`, `redeploy`).
 5. Rescales that raise a replica limit.
-6. The [MCP app](#the-mcp-app) and the [pipelines](#pipelines-experimental): their deployments come up, update or rescale, after every model.
+6. The [Responses app](#the-responses-app) and the [pipelines](#pipelines-experimental): their deployments come up, update or rescale, after every model.
 7. The gateway switches to the new models and pipelines, and the version is committed.
 8. `blue_green` only: the old deployments of replaced and removed models and pipelines are deleted.
 
@@ -244,7 +244,7 @@ A session on a pipeline with an `llm`:
 - Answers a `response.create` with the LLM, given the conversation, the session's `instructions`, `max_output_tokens` and `reasoning`. A `response.create` can set each of these for its own answer, give its own `input` items instead of the conversation (an `item_reference` names an item of the conversation), and keep its answer out of the conversation with `conversation: "none"`.
 - Runs one response at a time; `response.cancel` stops it, and what it said so far stays in the conversation.
 - Calls the client's functions: `tools` (function tools only), `tool_choice` and `parallel_tool_calls`, set with `session.update` or for one response with `response.create`, reach the LLM as they are. A call streams as `response.function_call_arguments.delta` events and stays in the conversation as a `function_call` item; the client runs the function, adds its result as a `function_call_output` item with the call's `call_id`, and sends `response.create` for the answer.
-- Calls MCP tools: an `mcp` entry in the session's `tools` (`server_label`, `server_url`, `authorization`, `headers`, `allowed_tools`, `require_approval`) is listed by the MCP app on every `session.update`, with `mcp_list_tools.in_progress`, `.completed` or `.failed` events and an `mcp_list_tools` item in the conversation; an entry by its `server_label` alone reuses the last listing. The `mcp_servers` the pipeline's `llm` selects are listed once when the session opens and are not in `tools`. A response offers the model the tools of every listed server as functions named `mcp_<label>__<tool>`; a call streams as `response.mcp_call_arguments.delta` events and runs in the MCP app once the response is done, one call at a time in the order the model wrote them, ending with `response.mcp_call.completed` or `.failed` and an `mcp_call` item holding its `output` or `error` (a failed call stops no later one). The next response reads each call with its output, the error's message, or, while it still runs, a placeholder saying so. Arguments that aren't a complete JSON object fail the call without sending it, and a response that failed runs none. A call the model starts without a name is dropped. A forced `tool_choice` of `{"type": "mcp", "server_label", "name"}` must name an offered tool. A tool whose `require_approval` says it needs approval (unset means `always`; `{always|never: {tool_names}}` picks tools, and a filter without `tool_names` is refused) is asked about after the response: the session sends an `mcp_approval_request` item for each such call at once, and the client answers each with `conversation.item.create` of an `mcp_approval_response` (`approval_request_id`, `approve`, optional `reason`). The calls still run in order, an approved one when its turn comes, and one waiting holds those behind it; a rejected call ends with no more events and the model reads "Tool call was rejected." plus the reason; an answer to an unknown or already answered request is `mcp_approval_request_not_found`. A request waits as long as the session lives, and the client can answer after other responses; deleting its item changes nothing, deleting the call's item cancels the call. A response outside the conversation (`conversation: "none"`) can't ask: its call that needs approval ends `failed`.
+- Calls MCP tools: an `mcp` entry in the session's `tools` (`server_label`, `server_url`, `authorization`, `headers`, `allowed_tools`, `require_approval`) is listed by the Responses app on every `session.update`, with `mcp_list_tools.in_progress`, `.completed` or `.failed` events and an `mcp_list_tools` item in the conversation; an entry by its `server_label` alone reuses the last listing. The `mcp_servers` the pipeline's `llm` selects are listed once when the session opens and are not in `tools`. A response offers the model the tools of every listed server as functions named `mcp_<label>__<tool>`; a call streams as `response.mcp_call_arguments.delta` events and runs in the Responses app once the response is done, one call at a time in the order the model wrote them, ending with `response.mcp_call.completed` or `.failed` and an `mcp_call` item holding its `output` or `error` (a failed call stops no later one). The next response reads each call with its output, the error's message, or, while it still runs, a placeholder saying so. Arguments that aren't a complete JSON object fail the call without sending it, and a response that failed runs none. A call the model starts without a name is dropped. A forced `tool_choice` of `{"type": "mcp", "server_label", "name"}` must name an offered tool. A tool whose `require_approval` says it needs approval (unset means `always`; `{always|never: {tool_names}}` picks tools, and a filter without `tool_names` is refused) is asked about after the response: the session sends an `mcp_approval_request` item for each such call at once, and the client answers each with `conversation.item.create` of an `mcp_approval_response` (`approval_request_id`, `approve`, optional `reason`). The calls still run in order, an approved one when its turn comes, and one waiting holds those behind it; a rejected call ends with no more events and the model reads "Tool call was rejected." plus the reason; an answer to an unknown or already answered request is `mcp_approval_request_not_found`. A request waits as long as the session lives, and the client can answer after other responses; deleting its item changes nothing, deleting the call's item cancels the call. A response outside the conversation (`conversation: "none"`) can't ask: its call that needs approval ends `failed`.
 - Streams the answer as `response.output_text.delta` events and ends it with `response.done`, which carries the token usage. The model's reasoning is neither sent nor kept.
 - Sends every response of the session to the same LLM replica while that replica isn't overloaded, so its prompt cache holds the conversation.
 - Answers an event it can't take with an `error` event, as OpenAI does: its `code` is the one OpenAI sends for the same case (`invalid_value`, `missing_required_parameter`, `model_not_found`, ...), or `null` where OpenAI has none, with `type` `invalid_request_error` or `server_error`. An event type the session doesn't take is an `invalid_value` on `type` that lists the ones it does.
@@ -329,13 +329,13 @@ A pipeline deploys with the models, through the same request:
 - A pipeline can't take a model's name: `/v1/models` lists both, and a pipeline's card has `owned_by: "modelship-pipeline"`. A pipeline is listed once its deployment is up.
 - No model takes the `realtime` usecase: it's a realtime pipeline's.
 
-## The MCP app
+## The Responses app
 
-Every gateway has one MCP app, a deployment named `<gateway>.mcp`, and it runs every `/v1/responses` request that has `mcp` tools: it lists and calls the MCP servers and calls the request's model, and the gateway relays its events to the client (see [Server-side MCP](architecture.md#server-side-mcp-tools-type-mcp-)). The deploy path brings it up with the gateway's first deploy and never removes it. It reserves no CPU or GPU, and by default it autoscales between 0 and 4 replicas, so it holds no replica until the first MCP request: Serve starts one then, and stops it after Serve's idle delay. The `mcp:` block sets it; every key is optional:
+Every gateway has one Responses app, a deployment named `<gateway>.responses`, and it runs every `/v1/responses` request that has `mcp` tools: it lists and calls the MCP servers and calls the request's model, and the gateway relays its events to the client (see [Server-side MCP](architecture.md#server-side-mcp-tools-type-mcp-)). The deploy path brings it up with the gateway's first deploy and never removes it. It reserves no CPU or GPU, and by default it autoscales as the gateway does, between 1 and 4 replicas with 64 requests in flight per replica as its target, so a deploy waits for its first replica. The `mcp:` block sets it; every key is optional:
 
 ```yaml
 mcp:
-  autoscaling_config:    # default: min_replicas 0, max_replicas 4
+  autoscaling_config:    # default: min_replicas 1, max_replicas 4, target_ongoing_requests 64
     min_replicas: 1
     max_replicas: 2
   max_ongoing_requests: 500
@@ -348,15 +348,15 @@ mcp:
 | Field | Default | Description |
 |---|---|---|
 | `num_replicas` | — | A fixed number of replicas, in place of autoscaling. Set it or `autoscaling_config`, not both |
-| `autoscaling_config` | `{min_replicas: 0, max_replicas: 4}` | Serve's autoscaling, as a model's `autoscaling_config`. The default sets no `initial_replicas`, so a deploy starts no replica |
-| `max_ongoing_requests` | `1000` | Responses one replica runs at once |
+| `autoscaling_config` | `{min_replicas: 1, max_replicas: 4, target_ongoing_requests: 64}` | Serve's autoscaling, as a model's `autoscaling_config`; the gateway's defaults. `min_replicas: 0` lets it stop its last replica when idle |
+| `max_ongoing_requests` | `1024` | Responses one replica runs at once |
 | `node_selector` | — | Ray labels a node must carry to run it, as a model's `node_selector`. Unset, it runs on any node, a `thin` one included |
 | `allowed_hosts` | — | The hosts a request's `server_url` may name, compared without case. Unset, any host. Cloud metadata endpoints are refused either way, and a request's server must be `https` |
 | `servers` | `[]` | The [configured MCP servers](#configured-mcp-servers) models select by name |
 
 How a request reaches it:
 
-- A request with `mcp` tools gets a 503, `mcp not ready`, while the gateway has no MCP app or Serve can't hand it one, and when the app sends nothing within 30 s: a replica's cold start, or a cluster with no node that can run one.
+- A request with `mcp` tools gets a 503, `responses not ready`, while the gateway has no Responses app or Serve can't hand it one, and when the app sends nothing within 30 s: a cluster with no node that can run a replica, or a cold start under `min_replicas: 0`.
 - A client that leaves stops the response: the app's MCP calls and its model call stop. When the app's replica dies mid-response, the response fails and its model call stops.
 
 How a deploy treats it:
@@ -383,7 +383,7 @@ mship deploy --mcp.num-replicas 2 --mcp.allowed-hosts '[ha.lan, tools.lan]'
 
 ### Configured MCP servers
 
-`mcp.servers` lists MCP servers the operator runs, and a `generate` model's `mcp_servers` picks some of them by name. Every `/v1/responses` request to that model then gets their tools, as if it had sent an `mcp` tool for each, under the server's `name` as its `server_label`, and runs in the MCP app. The client never sees their URL or token, and they aren't in the response's echoed `tools`.
+`mcp.servers` lists MCP servers the operator runs, and a `generate` model's `mcp_servers` picks some of them by name. Every `/v1/responses` request to that model then gets their tools, as if it had sent an `mcp` tool for each, under the server's `name` as its `server_label`, and runs in the Responses app. The client never sees their URL or token, and they aren't in the response's echoed `tools`.
 
 > Anyone who may call the model may use its configured servers' tools, with the operator's token. Select a server only for models whose callers may use it, and keep `require_approval` on for tools that change anything.
 
@@ -413,7 +413,7 @@ models:
 | `allowed_tools` | all | As a request's `mcp` tool's: a list of names, or `{tool_names, read_only}` |
 | `declined_tools` | `[]` | Tools never offered, whatever `allowed_tools` says. A name that is also in `allowed_tools` or `require_approval` is a config error; a name the server doesn't offer is logged as a warning when it is listed |
 | `require_approval` | `always` | As a request's `mcp` tool's: `always`, `never`, or `{never: {...}, always: {...}}`. A call that needs approval ends the response with an `mcp_approval_request`, as a request's own server's would |
-| `description` | — | Tells the model when to use the server. Appended after the response's instructions, once per response that offers one of the server's tools (see below). Changing it updates the MCP app and never re-lists the server |
+| `description` | — | Tells the model when to use the server. Appended after the response's instructions, once per response that offers one of the server's tools (see below). Changing it updates the Responses app and never re-lists the server |
 
 How a response treats them:
 
@@ -428,7 +428,7 @@ How a response treats them:
 How a deploy treats them:
 
 - A model may select only servers the deployed `mcp:` block configures, and a server may name only secrets the secrets file holds: a deploy that breaks either fails before anything changes, naming the model and server, or the secret and the file, e.g. `unknown secret 'ha_mcp_token' (secrets file: /opt/mship/secrets.yaml, not found)`.
-- A change to `mcp.servers` or to a model's `mcp_servers` updates the running MCP app in place, as any change to the block does; no model restarts.
+- A change to `mcp.servers` or to a model's `mcp_servers` updates the running Responses app in place, as any change to the block does; no model restarts.
 
 ### Secrets
 
@@ -441,7 +441,7 @@ ha_mcp_token: "eyJhbGciOi..."
 
 - The file is read by the deploy coordinator on the head and nowhere else. `mship start --secrets-file PATH` or `MSHIP_SECRETS_FILE` sets its path; the default is `$MSHIP_HOME/secrets.yaml` (`~/.modelship/secrets.yaml` natively, `/opt/mship/secrets.yaml` in the images).
 - modelship never creates or writes it. A missing file holds no secrets, and the file is read again whenever it changes, so a deploy can name a secret added after `mship start` with no restart. A file that isn't a mapping of names to strings, or can't be read, is logged (without its contents) and its last good contents are kept; quote a value YAML would read as a number.
-- The MCP app's replicas ask the deploy coordinator for a secret by name the first time a server needs it, and keep it. When the server answers 401 or 403, the replica asks again, and repeats the request once if the value changed; so rotating a token is editing the file. A replica that can't reach the deploy coordinator keeps the value it has.
+- The Responses app's replicas ask the deploy coordinator for a secret by name the first time a server needs it, and keep it. When the server answers 401 or 403, the replica asks again, and repeats the request once if the value changed; so rotating a token is editing the file. A replica that can't reach the deploy coordinator keeps the value it has.
 - No value is logged, put in an error, sent to a client or stored in Ray. On Kubernetes, mount a Secret on the head pod at the file's path, without `subPath`, so its updates reach the file.
 
 ## Trusted Identity Header
@@ -470,7 +470,7 @@ If it's unset (the default), or a request doesn't carry the header, the caller l
 | `num_replicas` | int | Fixed Ray Serve replica count. Default `1`. Mutually exclusive with `autoscaling_config`. Above `1`, a `vllm` or `llama_server` model must [set its context length](#scaling-a-deployment) |
 | `autoscaling_config` | object | Autoscale replicas with load instead of a fixed `num_replicas` (see [Autoscaling](#autoscaling)). A `vllm` or `llama_server` model with it must [set its context length](#scaling-a-deployment) |
 | `max_ongoing_requests` | int | Per-replica Ray Serve concurrency cap (default: Ray Serve's own default). Streaming requests hold a slot for the whole generation, so a low cap throttles upstream of the engine |
-| `mcp_servers` | list | The [configured MCP servers](#configured-mcp-servers) whose tools every `/v1/responses` request to this model gets, by name. `generate` models only. Default `[]`. A change reconfigures the MCP app and never restarts the model |
+| `mcp_servers` | list | The [configured MCP servers](#configured-mcp-servers) whose tools every `/v1/responses` request to this model gets, by name. `generate` models only. Default `[]`. A change reconfigures the Responses app and never restarts the model |
 | `node_selector` | map | Ray node labels the model's nodes must match, as `{key: value}`; a value can also be `!value`, `in(a,b)` or `!in(a,b)`. Every node has `modelship/variant`, `modelship/os` and `modelship/hostname`, `modelship/loader-vllm` / `modelship/loader-diffusers` for the ones installed, its `--node-labels`, and on Kubernetes `ray.io/node-group` (the worker group's name); `mship info --<variant>` lists each node's. A `modelship/variant` key replaces the variants modelship picks for the loader. Default `{}`. See [Multi-node clusters](#multi-node-clusters) |
 | `preflight` | bool | Default `true`. Preflight sizes the model for its node before the engine starts, and refuses a model it can't fit. `false` skips it: the model runs on its explicit config plus the engine's own defaults, and the engine still gets the deploy's [memory budget](#the-memory-budget). Nothing then checks that the model fits, which is the operator's to get right ([Preflight off](#preflight-off)). Loaders without a preflight (`diffusers`, `whispercpp`, `sherpa_onnx`) ignore it. Required to be `false` with `llama_server_config.spec`, or with `llama_server_config.lazy_mode` `on` or `off` |
 | `vllm_engine_kwargs` | object | vLLM engine options (see [vLLM Loader](#vllm-loader)) |

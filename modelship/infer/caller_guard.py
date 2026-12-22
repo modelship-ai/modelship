@@ -3,8 +3,8 @@
 A call stops for one of two reasons: its caller cancels it, which Serve delivers as a cancel of the task running it,
 or its caller dies, which nothing delivers. A guard covers the second. It watches the call's callers through the
 process's `CallerWatch` (`caller_watch.py`) and stops the work once any of them dies. `ModelDeployment._serve` opens
-one per model call, `McpDeployment` one per MCP response, listing and tool call, and `RealtimePipeline.realtime` one
-per session.
+one per model call, `ResponsesDeployment` one per MCP response, listing and tool call, and `RealtimePipeline.realtime`
+one per session.
 """
 
 import asyncio

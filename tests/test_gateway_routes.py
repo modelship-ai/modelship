@@ -121,13 +121,13 @@ class TestApply:
         assert routes.models() == ["kokoro", "qwen"]
         assert (routes._generation, routes._routing) == (1, 3)
 
-    def test_it_takes_the_snapshots_mcp_entry_even_while_a_model_app_isnt_reachable(self, monkeypatch):
+    def test_it_takes_the_snapshots_responses_entry_even_while_a_model_app_isnt_reachable(self, monkeypatch):
         _unreachable(monkeypatch)
         routes = GatewayRoutes("gw", "p1")
-        mcp = {"app": "gw.mcp", "ready": True, "servers": {"qwen": ["home"]}}
+        entry = {"app": "gw.responses", "ready": True, "servers": {"qwen": ["home"]}}
         with pytest.raises(RuntimeError, match="not reachable yet"):
-            routes.apply({**SNAPSHOT, "mcp": mcp})
-        assert routes.mcp.servers("qwen") == ["home"]
+            routes.apply({**SNAPSHOT, "responses": entry})
+        assert routes.responses.servers("qwen") == ["home"]
 
     def test_a_kept_app_keeps_its_handle(self, monkeypatch):
         first = MagicMock()

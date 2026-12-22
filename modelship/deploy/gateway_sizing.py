@@ -4,6 +4,13 @@ from __future__ import annotations
 
 import os
 
+from modelship.utils.config_schema import (
+    GATEWAY_MAX_ONGOING_REQUESTS,
+    GATEWAY_MAX_REPLICAS,
+    GATEWAY_MIN_REPLICAS,
+    GATEWAY_TARGET_ONGOING_REQUESTS,
+)
+
 GATEWAY_SIZING_ENV_VARS = (
     "MSHIP_GATEWAY_MIN_REPLICAS",
     "MSHIP_GATEWAY_MAX_REPLICAS",
@@ -14,8 +21,8 @@ GATEWAY_SIZING_ENV_VARS = (
 
 def gateway_sizing() -> dict:
     """The gateway deployment's autoscaling_config and max_ongoing_requests, from this process's env."""
-    min_replicas = _positive_number_env("MSHIP_GATEWAY_MIN_REPLICAS", 1, int)
-    max_replicas = _positive_number_env("MSHIP_GATEWAY_MAX_REPLICAS", 4, int)
+    min_replicas = _positive_number_env("MSHIP_GATEWAY_MIN_REPLICAS", GATEWAY_MIN_REPLICAS, int)
+    max_replicas = _positive_number_env("MSHIP_GATEWAY_MAX_REPLICAS", GATEWAY_MAX_REPLICAS, int)
     if max_replicas < min_replicas:
         raise ValueError(
             f"MSHIP_GATEWAY_MAX_REPLICAS ({max_replicas}) must be >= MSHIP_GATEWAY_MIN_REPLICAS ({min_replicas})"
@@ -24,9 +31,13 @@ def gateway_sizing() -> dict:
         "autoscaling_config": {
             "min_replicas": min_replicas,
             "max_replicas": max_replicas,
-            "target_ongoing_requests": _positive_number_env("MSHIP_GATEWAY_TARGET_ONGOING_REQUESTS", 64.0, float),
+            "target_ongoing_requests": _positive_number_env(
+                "MSHIP_GATEWAY_TARGET_ONGOING_REQUESTS", GATEWAY_TARGET_ONGOING_REQUESTS, float
+            ),
         },
-        "max_ongoing_requests": _positive_number_env("MSHIP_GATEWAY_MAX_ONGOING_REQUESTS", 1024, int),
+        "max_ongoing_requests": _positive_number_env(
+            "MSHIP_GATEWAY_MAX_ONGOING_REQUESTS", GATEWAY_MAX_ONGOING_REQUESTS, int
+        ),
     }
 
 

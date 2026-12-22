@@ -48,7 +48,7 @@ from modelship.metrics import (
 )
 from modelship.state import get_state_store, state_store_env_var
 from modelship.utils import head_node_options, random_uuid
-from modelship.utils.config_schema import mcp_app_name, parse_deployment_name, parse_gateway_app_name
+from modelship.utils.config_schema import parse_deployment_name, parse_gateway_app_name, responses_app_name
 from modelship.utils.runtime_env import (
     DEPLOY_COORDINATOR_ENV_VARS,
     build_env_vars,
@@ -131,7 +131,7 @@ def _routing(seq: int, served: Served | None, gateway_name: str) -> _Routing:
 
 def _routing_version(routing: _Routing, gateway_name: str) -> dict:
     """What the gateway coordinator routes *routing* by: its seq, model -> app table, pipelines (each its raw
-    config and app) and MCP app ({"app", "servers": model -> the configured MCP servers it selects}), which every
+    config and app) and Responses app ({"app", "servers": model -> the configured MCP servers it selects}), which every
     gateway has."""
     served = routing.served or Served([])
     apps = served.pipeline_apps(gateway_name)
@@ -141,7 +141,7 @@ def _routing_version(routing: _Routing, gateway_name: str) -> dict:
         "seq": routing.seq,
         "apps": routing.apps,
         "pipelines": pipelines,
-        "mcp": {"app": mcp_app_name(gateway_name), "servers": servers},
+        "responses": {"app": responses_app_name(gateway_name), "servers": servers},
     }
 
 
@@ -445,8 +445,8 @@ class DeployCoordinator:
         return build_diff(request, committed.served if committed is not None else None, apps, self._secrets)
 
     async def secret(self, name: str) -> str | None:
-        """The secrets file's value for *name*, as it reads now; None when it has none. Only the MCP app's replicas
-        ask, for the secrets their configured servers name."""
+        """The secrets file's value for *name*, as it reads now; None when it has none. Only the Responses app's
+        replicas ask, for the secrets their configured servers name."""
         return self._secrets.value(name)
 
     async def secrets_file(self) -> str:
@@ -476,7 +476,7 @@ class DeployCoordinator:
         return version.number
 
     async def routing_versions(self, gateway_names: list[str]) -> dict[str, dict]:
-        """Each gateway's routing version (`_routing_version`); empty tables and no MCP app without a committed
+        """Each gateway's routing version (`_routing_version`); empty tables and no Responses app without a committed
         version."""
         self._start_recovery()
         versions = {}

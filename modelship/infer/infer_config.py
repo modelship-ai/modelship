@@ -59,8 +59,9 @@ class RawRequestProxy:
 
 @dataclass(frozen=True)
 class CallContext:
-    """Who a model call is for, as the gateway, a realtime session and the MCP app pass it: the client's headers, the
-    gateway's request id, the caller's identity, and the replicas the call came through, which the callee watches."""
+    """Who a model call is for, as the gateway, a realtime session and the Responses app pass it: the client's headers,
+    the gateway's request id, the caller's identity, and the replicas the call came through, which the callee
+    watches."""
 
     headers: dict[str, str]
     request_id: str

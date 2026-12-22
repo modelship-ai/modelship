@@ -127,7 +127,7 @@ It reserves eight CPU cores. Point a Realtime client at `ws://localhost:8000/mod
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/realtime-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/realtime-light.svg">
-  <img alt="A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the MCP app." src="docs/assets/realtime-light.svg">
+  <img alt="A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the Responses app." src="docs/assets/realtime-light.svg">
 </picture>
 
 ## See it run

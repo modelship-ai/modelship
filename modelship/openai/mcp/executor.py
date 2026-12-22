@@ -32,7 +32,7 @@ class McpExecutor(ABC):
 
 
 async def list_offered(executor: McpExecutor, server: McpServer) -> ServerListing:
-    """Lists *server* through *executor* and keeps the tools it offers. The Responses loop and the MCP app's
+    """Lists *server* through *executor* and keeps the tools it offers. The Responses loop and the Responses app's
     ``list_tools`` both list this way."""
     outcome = await executor.list_tools(server)
     if outcome.error is None:

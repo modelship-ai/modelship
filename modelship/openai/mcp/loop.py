@@ -1,5 +1,5 @@
-"""Server-side MCP tool execution for ``/v1/responses``, run by the gateway's MCP app
-(``infer/mcp_deployment.py``).
+"""Server-side MCP tool execution for ``/v1/responses``, run by the gateway's Responses app
+(``infer/responses_deployment.py``).
 
 Discovers a request's ``mcp`` tool servers and the operator's configured servers its
 model selects, drives the tool-call loop against the

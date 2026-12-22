@@ -13,7 +13,7 @@ from modelship.openai.api import ModelshipAPI
 from modelship.openai.app import app
 from modelship.openai.protocol import create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
-from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, route_models, wire_mcp_app
+from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
 
 MARKER = "secret-internal-detail-7f3a"
@@ -333,7 +333,7 @@ def test_a_background_client_failure_keeps_its_text(gateway, result):
 
 def test_an_mcp_server_failure_reaches_the_client_without_its_text(gateway, caplog):
     tool = {"type": "mcp", "server_label": "s", "server_url": "https://mcp.example.com/mcp"}
-    wire_mcp_app(gateway.api, InProcessMcpApp(gateway.handle))
+    wire_responses_app(gateway.api, InProcessResponsesApp(gateway.handle))
     with patch("modelship.openai.mcp.client._connect", side_effect=RuntimeError(MARKER)):
         resp = gateway.client.post("/v1/responses", json={"model": "m", "input": "hi", "tools": [tool]})
 

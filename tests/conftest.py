@@ -115,8 +115,8 @@ def run_mcp_in_process(
     return relay_events(stream, request, context)
 
 
-class InProcessMcpApp:
-    """Stands in for the MCP app's handle: `respond.options(stream=True).remote(...)` runs the app's loop in this
+class InProcessResponsesApp:
+    """Stands in for the Responses app's handle: `respond.options(stream=True).remote(...)` runs the app's loop in this
     process against *model*, given a copy of the context as Ray would give the app."""
 
     def __init__(self, model, egress=None):
@@ -164,13 +164,13 @@ class CancellableStream:
         self.cancelled = True
 
 
-def wire_mcp_app(gateway, app, name: str = "gw.mcp", servers: dict[str, list[str]] | None = None) -> None:
-    """Routes *gateway*'s MCP requests to *app*, a ready MCP app whose models select *servers*; a handle the table
+def wire_responses_app(gateway, app, name: str = "gw.responses", servers: dict[str, list[str]] | None = None) -> None:
+    """Routes *gateway*'s MCP requests to *app*, a ready Responses app whose models select *servers*; a handle the table
     held for *name* is replaced."""
     gateway.routes._handles.keep(set(gateway.routes._handles._held) - {name})
-    gateway.routes.mcp.update({"app": name, "ready": True, "servers": servers or {}})
+    gateway.routes.responses.update({"app": name, "ready": True, "servers": servers or {}})
     with patch("modelship.deploy.app_handles.serve.get_app_handle", return_value=app):
-        gateway.routes.mcp.handle()
+        gateway.routes.responses.handle()
 
 
 def route_models(

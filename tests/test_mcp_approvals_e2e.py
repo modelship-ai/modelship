@@ -30,7 +30,7 @@ from modelship.openai.protocol import ResponsesRequest
 from modelship.openai.protocol.responses.adapter import messages_from_input
 from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor
-from tests.conftest import InProcessMcpApp, build_gateway, route_models, wire_mcp_app
+from tests.conftest import InProcessResponsesApp, build_gateway, route_models, wire_responses_app
 from tests.test_responses_background import _FakeHeartbeatRegistry
 from tests.test_responses_ws import _turn
 
@@ -48,7 +48,7 @@ def _plain_http(plain_http_mcp_servers):
 
 
 def _recording(app, calls: list[tuple[str, dict]]):
-    """Wrap the MCP app so every ``tools/call`` it receives is recorded as
+    """Wrap the Responses app so every ``tools/call`` it receives is recorded as
     ``(tool name, arguments)``."""
 
     async def wrapped(scope, receive, send):
@@ -466,7 +466,7 @@ def client(request, api):
 
 def _serve(api, model: ScriptedModel) -> ScriptedModel:
     route_models(api, {"m": model})
-    wire_mcp_app(api, InProcessMcpApp(model))
+    wire_responses_app(api, InProcessResponsesApp(model))
     return model
 
 

@@ -1,5 +1,5 @@
 """`McpCallRunner` and the history of an `mcp_call`: what the model reads of a call that hasn't ended, and calls that
-never start. No I/O; the MCP app is a fake."""
+never start. No I/O; the Responses app is a fake."""
 
 import asyncio
 

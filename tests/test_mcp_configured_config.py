@@ -87,7 +87,7 @@ class TestModelSelection:
         selecting = ModelshipModelConfig.model_validate(_model(mcp_servers=["home"]))
         assert plain.deployment_name("gw") == selecting.deployment_name("gw")
 
-    def test_the_mcp_app_carries_each_models_selection_and_the_servers_without_a_value(self):
+    def test_the_responses_app_carries_each_models_selection_and_the_servers_without_a_value(self):
         config = ModelshipConfig.model_validate(
             {
                 "models": [_model(mcp_servers=["home"]), _model(name="b")],

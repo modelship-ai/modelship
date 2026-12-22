@@ -29,14 +29,21 @@ FINGERPRINT_LEN = 10
 _DEPLOYMENT_NAME_RE = re.compile(rf"([^.]+)\.(.+)-[0-9a-f]{{{FINGERPRINT_LEN}}}")
 # `{gateway}.{pipeline}-p{fingerprint}`, a pipeline's app; the `p` means neither pattern matches the other's names.
 _PIPELINE_APP_NAME_RE = re.compile(rf"([^.]+)\.(.+)-p[0-9a-f]{{{FINGERPRINT_LEN}}}")
-# the MCP app's name in its gateway's app names
-MCP_APP_NAME = "mcp"
-# `{gateway}.mcp`, the MCP app; a model's or pipeline's app always ends in a fingerprint, so neither is taken for it
-_MCP_APP_NAME_RE = re.compile(rf"([^.]+)\.{MCP_APP_NAME}")
+# the Responses app's name in its gateway's app names
+RESPONSES_APP_NAME = "responses"
+# `{gateway}.responses`, the Responses app; a model's or pipeline's app always ends in a fingerprint, so neither is
+# taken for it
+_RESPONSES_APP_NAME_RE = re.compile(rf"([^.]+)\.{RESPONSES_APP_NAME}")
+
+# A gateway's replica settings when its env sets none (`gateway_sizing`); the Responses app's defaults are the same.
+GATEWAY_MIN_REPLICAS = 1
+GATEWAY_MAX_REPLICAS = 4
+GATEWAY_TARGET_ONGOING_REQUESTS = 64.0
+GATEWAY_MAX_ONGOING_REQUESTS = 1024
 
 # Excluded from the fingerprint: `name` is already in the deployment name, and the
 # replica-count fields are applied to the app while it runs.
-# `mcp_servers` is the MCP app's to apply: changing it reconfigures that app, never the model.
+# `mcp_servers` is the Responses app's to apply: changing it reconfigures that app, never the model.
 _FINGERPRINT_EXCLUDED_FIELDS = {"name", "num_replicas", "autoscaling_config", "mcp_servers"}
 
 ChatTemplateContentFormatOption = Literal["auto", "string", "openai"]
@@ -583,9 +590,9 @@ def parse_pipeline_app_name(app_name: str) -> tuple[str, str] | None:
     return (match[1], match[2]) if match else None
 
 
-def parse_mcp_app_name(app_name: str) -> str | None:
-    """The gateway of an app named by `mcp_app_name`, else None."""
-    match = _MCP_APP_NAME_RE.fullmatch(app_name)
+def parse_responses_app_name(app_name: str) -> str | None:
+    """The gateway of an app named by `responses_app_name`, else None."""
+    match = _RESPONSES_APP_NAME_RE.fullmatch(app_name)
     return match[1] if match else None
 
 
@@ -594,14 +601,14 @@ class AppKind(StrEnum):
 
     model = "model"
     pipeline = "pipeline"
-    mcp = "mcp"
+    responses = "responses"
 
     def label(self, name: str) -> str:
         """How a deploy's results and steps name the app of *name*: a model by its name, the others by kind too."""
         if self is AppKind.model:
             return name
-        if self is AppKind.mcp:
-            return "mcp app"
+        if self is AppKind.responses:
+            return "responses app"
         return f"{self.value} {name}"
 
 
@@ -609,17 +616,17 @@ def app_kind(app_name: str) -> AppKind | None:
     """The kind of a gateway's app, from its name; None for any other app."""
     if parse_pipeline_app_name(app_name) is not None:
         return AppKind.pipeline
-    if parse_mcp_app_name(app_name) is not None:
-        return AppKind.mcp
+    if parse_responses_app_name(app_name) is not None:
+        return AppKind.responses
     if parse_deployment_name(app_name) is not None:
         return AppKind.model
     return None
 
 
 def parse_gateway_app_name(app_name: str) -> tuple[str, str] | None:
-    """(gateway, model or pipeline name, or `MCP_APP_NAME`) of a gateway's app, else None."""
-    if (gateway := parse_mcp_app_name(app_name)) is not None:
-        return gateway, MCP_APP_NAME
+    """(gateway, model or pipeline name, or `RESPONSES_APP_NAME`) of a gateway's app, else None."""
+    if (gateway := parse_responses_app_name(app_name)) is not None:
+        return gateway, RESPONSES_APP_NAME
     return parse_deployment_name(app_name) or parse_pipeline_app_name(app_name)
 
 
@@ -845,7 +852,7 @@ _MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class McpServerConfig(_StrictModel):
-    """An MCP server the operator configures: the MCP app calls it for every `/v1/responses` request to a model
+    """An MCP server the operator configures: the Responses app calls it for every `/v1/responses` request to a model
     that selects it (`mcp_servers`), under `name` as its `server_label`."""
 
     name: str
@@ -908,13 +915,13 @@ class McpServerConfig(_StrictModel):
 
 
 class McpConfig(_StrictModel):
-    """The `mcp:` block: the gateway's MCP app, which runs every `/v1/responses` request with `mcp` tools or to a
-    model with `mcp_servers`. Every gateway has the app, under this block's defaults when it has none."""
+    """The `mcp:` block: the gateway's Responses app, which runs every `/v1/responses` request with `mcp` tools or
+    to a model with `mcp_servers`. Every gateway has the app, under this block's defaults when it has none."""
 
     # Serve's two replica settings, as a model takes them, one at a time; neither means MCP_DEFAULT_AUTOSCALING
     num_replicas: int | None = Field(default=None, ge=1)
     autoscaling_config: AutoscalingConfig | None = None
-    max_ongoing_requests: int = Field(default=1000, ge=1)
+    max_ongoing_requests: int = Field(default=GATEWAY_MAX_ONGOING_REQUESTS, ge=1)
     # Ray label selector of the app's replicas; it runs on every variant, so nothing is merged under it
     node_selector: dict[str, str] = Field(default_factory=dict)
     # the only hosts a client-named MCP server may be on; empty allows any host but a cloud metadata endpoint
@@ -956,11 +963,11 @@ class McpConfig(_StrictModel):
 
     @property
     def name(self) -> str:
-        return MCP_APP_NAME
+        return RESPONSES_APP_NAME
 
     def deployment_name(self, gateway_name: str) -> str:
         """Its app's name, which no setting changes: the app is updated in place."""
-        return mcp_app_name(gateway_name)
+        return responses_app_name(gateway_name)
 
     def user_config(self) -> dict:
         """What the app's replicas get through Serve's `user_config`, which reaches running replicas without a
@@ -976,9 +983,9 @@ class McpConfig(_StrictModel):
 
 
 class McpAppConfig(McpConfig):
-    """What the MCP app is deployed with: the `mcp:` block and the servers each model selects, keyed by model name.
-    Built by `ModelshipConfig.mcp_app`, never written in a config, so a change to a model's `mcp_servers` updates the
-    app like a change to the block."""
+    """What the Responses app is deployed with: the `mcp:` block and the servers each model selects, keyed by model
+    name. Built by `ModelshipConfig.mcp_app`, never written in a config, so a change to a model's `mcp_servers` updates
+    the app like a change to the block."""
 
     selections: dict[str, list[str]] = Field(default_factory=dict)
 
@@ -986,14 +993,17 @@ class McpAppConfig(McpConfig):
         return super().user_config() | {"selections": self.selections}
 
 
-# No replica until an MCP request comes, then up to as many as a gateway's default; idle ones go after Serve's
-# downscale delay (600 s).
-MCP_DEFAULT_AUTOSCALING = AutoscalingConfig(min_replicas=0, max_replicas=4)
+# the gateway's defaults
+MCP_DEFAULT_AUTOSCALING = AutoscalingConfig(
+    min_replicas=GATEWAY_MIN_REPLICAS,
+    max_replicas=GATEWAY_MAX_REPLICAS,
+    target_ongoing_requests=GATEWAY_TARGET_ONGOING_REQUESTS,
+)
 
 
-def mcp_app_name(gateway_name: str) -> str:
-    """The name of the gateway's MCP app."""
-    return f"{gateway_name}.{MCP_APP_NAME}"
+def responses_app_name(gateway_name: str) -> str:
+    """The name of the gateway's Responses app."""
+    return f"{gateway_name}.{RESPONSES_APP_NAME}"
 
 
 class ModelshipConfig(_StrictModel):
@@ -1008,7 +1018,7 @@ class ModelshipConfig(_StrictModel):
         return {} if value is None else value
 
     def mcp_app(self) -> McpAppConfig:
-        """The MCP app's config: the block and every model's server selection."""
+        """The Responses app's config: the block and every model's server selection."""
         selections = {
             cfg.name: list(cfg.mcp_servers) for cfg in sorted(self.models, key=lambda c: c.name) if cfg.mcp_servers
         }

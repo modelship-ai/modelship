@@ -1,6 +1,6 @@
-"""Which MCP server URLs a client may name. The MCP app holds one :class:`EgressPolicy`, built from its block's
-`user_config` (`McpDeployment.reconfigure`), and the MCP loop checks every client-named server against it before the
-response starts.
+"""Which MCP server URLs a client may name. The Responses app holds one :class:`EgressPolicy`, built from its block's
+`user_config` (`ResponsesDeployment.reconfigure`), and the MCP loop checks every client-named server against it before
+the response starts.
 
 A client-named server must be ``https://``: its bearer and headers would otherwise cross the network in the clear.
 Localhost and private IPs are allowed unless `mcp.allowed_hosts` narrows them; cloud metadata endpoints are blocked

@@ -624,21 +624,21 @@ class TestPipelines:
         assert await coord.wait_switched("gw", seq, 0.05)
 
 
-class TestMcp:
-    APP = "gw.mcp"
+class TestResponsesApp:
+    APP = "gw.responses"
 
     @pytest.mark.asyncio
-    async def test_get_routing_carries_the_mcp_app_and_a_change_bumps_the_generation(self, cluster):
+    async def test_get_routing_carries_the_responses_app_and_a_change_bumps_the_generation(self, cluster):
         cluster.configure(NEW)
         cluster.apps[self.APP] = _app()
         coord = _coordinator("gw")
         await _pass(coord)
         before = await coord.get_routing("gw")
-        assert before["mcp"] is None
-        cluster.versions["gw"] = {**cluster.versions["gw"], "mcp": {"app": self.APP}}
+        assert before["responses"] is None
+        cluster.versions["gw"] = {**cluster.versions["gw"], "responses": {"app": self.APP}}
         await _pass(coord)
         routing = await coord.get_routing("gw")
-        assert routing["mcp"] == {"app": self.APP, "ready": True}
+        assert routing["responses"] == {"app": self.APP, "ready": True}
         assert routing["generation"] > before["generation"]
 
     @pytest.mark.asyncio
@@ -648,7 +648,7 @@ class TestMcp:
         cluster.apps[self.APP] = _app(running=1)
         cluster.running[self.APP] = {"m1"}
         seq = cluster.configure(NEW)
-        cluster.versions["gw"] = {**cluster.versions["gw"], "mcp": {"app": self.APP}}
+        cluster.versions["gw"] = {**cluster.versions["gw"], "responses": {"app": self.APP}}
         coord = _coordinator("gw")
         await _pass(coord)
         await coord.wait_for_change("gw", 0, timeout=0.01, replica_id="r1", routing=seq)

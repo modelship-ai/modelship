@@ -10,20 +10,20 @@ from modelship.deploy.ledger import DeployRequest, Served, merge_request, to_con
 from modelship.deploy.secrets import SecretsFile
 from modelship.deploy.strategy import ServeApp, gateway_apps, serve_scaling
 from modelship.infer.infer_config import ModelshipModelConfig
-from modelship.utils.config_schema import AppKind, McpConfig, ModelshipConfig, PipelineConfig, mcp_app_name
+from modelship.utils.config_schema import AppKind, McpConfig, ModelshipConfig, PipelineConfig, responses_app_name
 
 # Serve has stopped starting replicas for these; submitting again replaces the app.
 _NOT_LIVE = (ApplicationStatus.DEPLOY_FAILED, ApplicationStatus.DELETING)
 
-# the order a request's actions run in; _SERVICES is the apps that serve no model: the MCP app, then the pipelines
+# the order a request's actions run in; _SERVICES is the apps that serve no model: the Responses app, then the pipelines
 _LEFTOVERS, _SCALE_DOWN, _STOP, _DEPLOY, _SCALE_UP, _SERVICES, _COMMIT, _RETIRE = range(1, 9)
 
-# the config of an app that serves no model: a pipeline's, or the MCP app's
+# the config of an app that serves no model: a pipeline's, or the Responses app's
 ServiceConfig = PipelineConfig | McpConfig
 
 
 class Rescale(NamedTuple):
-    # a model's name, a pipeline's, or the MCP app's
+    # a model's name, a pipeline's, or the Responses app's
     name: str
     app: str
     # the replica-count fields the app gets, as the config's `scaling` gives them
@@ -39,8 +39,8 @@ class AppSteps:
     actions: dict[str, str] = field(default_factory=dict)
     # submitted in the kind's step
     deploys: list[ServiceConfig] = field(default_factory=list)
-    # the MCP app's block, re-submitted under the app's live version (`update_mcp_app`); a rollback re-submits the
-    # committed block the same way
+    # the Responses app's block, re-submitted under the app's live version (`update_responses_app`); a rollback
+    # re-submits the committed block the same way
     updates: list[McpConfig] = field(default_factory=list)
     rescales: list[Rescale] = field(default_factory=list)
 
@@ -59,9 +59,9 @@ class Diff:
     scale_ups: list[Rescale] = field(default_factory=list)
     # the apps of the replaced and the removed models and pipelines
     retired: list[str] = field(default_factory=list)
-    # the MCP app, which every gateway has, after the models' steps
-    mcp_steps: AppSteps = field(default_factory=AppSteps)
-    # the pipelines' apps, after the MCP app
+    # the Responses app, which every gateway has, after the models' steps
+    responses_steps: AppSteps = field(default_factory=AppSteps)
+    # the pipelines' apps, after the Responses app
     pipeline_steps: AppSteps = field(default_factory=AppSteps)
     # what the gateway serves after the request; None without a version
     served: Served | None = None
@@ -74,7 +74,12 @@ class Diff:
 
     def touched_apps(self) -> frozenset[str]:
         """The apps this diff's steps delete, submit or rescale; the deploy coordinator leaves them to the request."""
-        submitted = [*self.deploys, *self.mcp_steps.deploys, *self.mcp_steps.updates, *self.pipeline_steps.deploys]
+        submitted = [
+            *self.deploys,
+            *self.responses_steps.deploys,
+            *self.responses_steps.updates,
+            *self.pipeline_steps.deploys,
+        ]
         return frozenset(
             [
                 *self.leftovers,
@@ -105,7 +110,7 @@ def build_diff(
     current_pipelines = {p.name: p for p in committed_config.pipelines}
     named = {c.deployment_name(gateway) for c in current.values()}
     named |= {p.deployment_name(gateway) for p in current_pipelines.values()}
-    named.add(mcp_app_name(gateway))
+    named.add(responses_app_name(gateway))
     diff = Diff(gateway, served=committed)
     diff.leftovers = sorted(name for name in gateway_apps(apps, gateway) if name not in named)
     if diff.leftovers:
@@ -129,7 +134,7 @@ def build_diff(
             diff.steps.append((_COMMIT, "switch the gateway and commit"))
     for config in wanted:
         _decide(diff, request, config, current.get(config.name), apps)
-    _decide_mcp(diff, wanted_mcp, apps)
+    _decide_responses(diff, wanted_mcp, apps)
     for pipeline in wanted_pipelines:
         _decide_pipeline(diff, pipeline, current_pipelines.get(pipeline.name), apps)
 
@@ -206,10 +211,10 @@ def _decide_pipeline(
     _decide_held(diff, config, apps.get(app))
 
 
-def _decide_mcp(diff: Diff, config: McpConfig, apps: dict[str, ServeApp]) -> None:
-    """Adds the action on the gateway's MCP app to the diff. Its name never changes, so it is compared with the block
-    Serve runs and the replica fields Serve holds: any difference updates it in place."""
-    steps, label = diff.mcp_steps, AppKind.mcp.label(config.name)
+def _decide_responses(diff: Diff, config: McpConfig, apps: dict[str, ServeApp]) -> None:
+    """Adds the action on the gateway's Responses app to the diff. Its name never changes, so it is compared with the
+    block Serve runs and the replica fields Serve holds: any difference updates it in place."""
+    steps, label = diff.responses_steps, AppKind.responses.label(config.name)
     held = apps.get(config.deployment_name(diff.gateway))
     if held is None or held.status in _NOT_LIVE:
         # under a fresh version: Serve leaves a failed app failed under an unchanged one
@@ -307,7 +312,7 @@ def _pipelines(pipelines: list[dict]) -> dict[str, dict]:
 
 
 def _mcp_app(served: Served) -> dict:
-    """The MCP app's validated config, so a block that spells out a default equals one that leaves it out."""
+    """The Responses app's validated config, so a block that spells out a default equals one that leaves it out."""
     return served.config().mcp_app().model_dump(mode="json")
 
 

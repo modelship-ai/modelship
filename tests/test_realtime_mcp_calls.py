@@ -1,6 +1,6 @@
 """A realtime session's calls to MCP tools, through the gateway's relay to a pipeline held in-process: the tools a
 response offers, a call's events and when it runs, what the model reads of it in the next response, and a forced
-`tool_choice`. The model and the MCP app are fakes."""
+`tool_choice`. The model and the Responses app are fakes."""
 
 from modelship.openai.mcp.outcomes import CallOutcome, McpFailure
 from modelship.openai.mcp.policy import ToolPolicy
@@ -51,7 +51,7 @@ def _session(llm: _Llm, mcp: FakeMcpApp):
 
 
 def _lamps() -> FakeMcpApp:
-    """An MCP app whose configured server `lamps`, which the model selects, takes calls without approval."""
+    """A Responses app whose configured server `lamps`, which the model selects, takes calls without approval."""
     return FakeMcpApp(
         {"lamps": LIGHTS}, configured={"qwen": ["lamps"]}, policies={"lamps": ToolPolicy(require_approval="never")}
     )

@@ -1,6 +1,6 @@
 """A realtime session's MCP listings, through the gateway's relay to a pipeline held in-process: the `mcp` entries of a
 `session.update`, their listing events, what a later update keeps, and the configured servers a session lists as it
-opens. The MCP app is a fake."""
+opens. The Responses app is a fake."""
 
 import asyncio
 

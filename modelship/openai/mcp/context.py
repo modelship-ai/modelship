@@ -1,4 +1,4 @@
-"""What the gateway and the MCP app pass each other for a ``/v1/responses`` request: the conversation context it
+"""What the gateway and the Responses app pass each other for a ``/v1/responses`` request: the conversation context it
 brings in (:class:`McpLoopContext`) and what the app reports back just before the terminal event
 (:class:`McpOutcome`). Kept apart from ``mcp/loop.py`` so the gateway never imports the ``mcp`` SDK."""
 
@@ -36,9 +36,10 @@ class McpLoopContext:
 
 @dataclass(frozen=True)
 class McpOutcome:
-    """What the gateway needs of a response the MCP app ran, streamed just before its terminal event and never sent
-    to the client: the approval request it ended with, if any, and its servers, label -> fingerprint, with the labels
-    of the configured ones and what the servers said about themselves, which the gateway stores with the response."""
+    """What the gateway needs of a response the Responses app ran, streamed just before its terminal event and never
+    sent to the client: the approval request it ended with, if any, and its servers, label -> fingerprint, with the
+    labels of the configured ones and what the servers said about themselves, which the gateway stores with the
+    response."""
 
     asked: dict[str, Any] | None
     servers: dict[str, str] = field(default_factory=dict)

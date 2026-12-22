@@ -119,8 +119,8 @@ It reserves eight CPU cores. Point a Realtime client at
 [OpenAI SDK and Agents SDK, Pipecat, and LiveKit Agents](integrations/realtime-clients.md)
 are tested.
 
-![A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the MCP app.](assets/realtime-light.svg#only-light)
-![A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the MCP app.](assets/realtime-dark.svg#only-dark)
+![A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the Responses app.](assets/realtime-light.svg#only-light)
+![A realtime session: your app or device sends audio through the gateway to a realtime pipeline, which finds each turn, transcribes it, answers it and speaks the answer with your speech-to-text, chat and text-to-speech models, and runs MCP tools through the Responses app.](assets/realtime-dark.svg#only-dark)
 
 ## Open Responses conformance
 
