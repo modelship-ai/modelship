@@ -92,11 +92,10 @@ async def fail_if_orphaned(store: StateStore, identity: str, response_id: str, r
     if response.get("status") not in ("queued", "in_progress"):
         return record
     try:
-        alive = await responses_state.is_alive(identity, response_id)
-    except Exception:
-        # Registry unreachable: ambiguous, not evidence of staleness — don't risk
-        # marking a genuinely healthy run failed over a transient hiccup.
-        logger.warning("HeartbeatRegistry unavailable reconciling staleness for response %s", response_id)
+        alive = await responses_state.is_alive(store, identity, response_id)
+    except StateStoreUnavailableError:
+        # an outage says nothing about the run, so it isn't marked failed
+        logger.warning("State store unavailable reading the heartbeat of response %s", response_id)
         return record
     if alive:
         return record

@@ -545,8 +545,7 @@ class TestResponsesState:
 @pytest.mark.cuda
 class TestResponsesBackground:
     """`background: true`: queue, poll, and cancel a detached response, end-to-end
-    against the real store and HeartbeatRegistry actor — the pieces the unit
-    suite mocks out."""
+    against the real store and its heartbeat keys."""
 
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer):
