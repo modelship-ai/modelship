@@ -1,5 +1,5 @@
-"""`ResponsesTurn` (`modelship/openai/responses/turn.py`): the one path a `/v1/responses` request takes to its model
-or the MCP app, `TurnTally`, and `CachedHistory`, the WebSocket's store:false turns over the store's."""
+"""`ResponsesTurn` (`modelship/openai/responses/turn.py`): a `/v1/responses` request with its conversation resolved,
+`TurnOutcome`, and `CachedHistory`, the WebSocket's store:false turns over the store's."""
 
 from unittest.mock import AsyncMock, MagicMock
 
@@ -7,10 +7,10 @@ import pytest
 
 from modelship.infer.infer_config import CallContext
 from modelship.openai.mcp.approvals import McpState
-from modelship.openai.protocol import ResponseObject, ResponsesRequest, create_error_response
+from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.responses.errors import ResponsesApiError
 from modelship.openai.responses.history import CachedHistory
-from modelship.openai.responses.turn import ResponsesTurn, TurnTally
+from modelship.openai.responses.turn import ResponsesTurn, TurnOutcome
 from modelship.openai.state.responses import History
 from tests.conftest import CancellableStream
 
@@ -92,58 +92,6 @@ class TestPrepare:
         )
 
 
-class TestEvents:
-    @pytest.mark.asyncio
-    async def test_the_model_gets_the_request_and_the_call(self):
-        request = ResponsesRequest(model="m", input="hi")
-        turn = await ResponsesTurn.prepare(request, _history(), set())
-        model, _ = _model(CREATED, COMPLETED)
-
-        assert [item async for item in turn.events(model, None, CALL, "resp_2")] == [CREATED, COMPLETED]
-        model.respond.options.return_value.remote.assert_called_once_with(request, CALL, "resp_2")
-
-    @pytest.mark.asyncio
-    async def test_a_client_that_leaves_mid_stream_cancels_the_model_call(self):
-        turn = await ResponsesTurn.prepare(ResponsesRequest(model="m", input="hi"), _history(), set())
-        model, stream = _model(CREATED, COMPLETED)
-
-        events = turn.events(model, None, CALL)
-        assert await anext(events) == CREATED
-        await events.aclose()
-        assert stream.cancelled
-
-    @pytest.mark.parametrize(
-        "end",
-        [
-            COMPLETED,
-            ResponseObject.model_validate({"id": "resp_2", "created_at": 0, "model": "m", "status": "completed"}),
-            create_error_response("bad input", err_type="invalid_request_error"),
-        ],
-        ids=["terminal event", "whole response", "refusal"],
-    )
-    @pytest.mark.asyncio
-    async def test_a_client_with_the_responses_end_leaves_the_call_alone(self, end):
-        turn = await ResponsesTurn.prepare(ResponsesRequest(model="m", input="hi"), _history(), set())
-        model, stream = _model(end, {"type": "late"})
-
-        events = turn.events(model, None, CALL)
-        assert await anext(events) == end
-        await events.aclose()
-        assert not stream.cancelled
-
-    @pytest.mark.asyncio
-    async def test_an_mcp_request_goes_to_the_app(self):
-        turn = await ResponsesTurn.prepare(ResponsesRequest(model="m", input="hi", stream=True), _history(), set())
-        model, _ = _model()
-        model.app_name = "gw.m-1"
-        app, _ = _model(CREATED, COMPLETED)
-
-        assert [item async for item in turn.events(model, app, CALL, "resp_2")] == [CREATED, COMPLETED]
-        model.respond.options.assert_not_called()
-        args = app.respond.options.return_value.remote.call_args.args
-        assert (args[1], args[3], args[4]) == ("gw.m-1", CALL, "resp_2")
-
-
 class TestAsParent:
     @pytest.mark.asyncio
     async def test_the_conversation_up_to_the_response_with_no_position(self):
@@ -169,29 +117,29 @@ class TestCachedHistory:
         assert await CachedHistory({}, _history(("resp_1", stored))).parent("resp_1") is stored
 
 
-class TestTurnTally:
+class TestTurnOutcome:
     def test_a_finished_end_is_ok(self):
-        tally = TurnTally()
+        outcome = TurnOutcome()
         for item in (CREATED, COMPLETED):
-            tally.observe(item)
-        assert (tally.end, tally.response, tally.outcome(left=False)) == (
+            outcome.observe(item)
+        assert (outcome.end, outcome.response, outcome.metrics_status(left=False)) == (
             "finished",
             COMPLETED["response"],
             ("ok", None),
         )
 
     def test_a_failed_end_is_a_stream_error(self):
-        tally = TurnTally()
-        tally.observe({"type": "response.failed", "response": {"id": "resp_2"}})
-        assert (tally.end, tally.outcome(left=True)) == ("failed", ("error", "stream_error"))
+        outcome = TurnOutcome()
+        outcome.observe({"type": "response.failed", "response": {"id": "resp_2"}})
+        assert (outcome.end, outcome.metrics_status(left=True)) == ("failed", ("error", "stream_error"))
 
     def test_a_refusal_is_an_inference_error(self):
         error = create_error_response("bad input", err_type="invalid_request_error")
-        tally = TurnTally()
-        tally.observe(error)
-        assert (tally.error, tally.outcome(left=False)) == (error, ("error", "inference_error"))
+        outcome = TurnOutcome()
+        outcome.observe(error)
+        assert (outcome.error, outcome.metrics_status(left=False)) == (error, ("error", "inference_error"))
 
     def test_a_client_that_left_without_an_error_cancelled(self):
-        tally = TurnTally()
-        tally.observe(CREATED)
-        assert tally.outcome(left=True) == ("cancelled", None)
+        outcome = TurnOutcome()
+        outcome.observe(CREATED)
+        assert outcome.metrics_status(left=True) == ("cancelled", None)

@@ -39,11 +39,10 @@ def api():
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
         # See test_api.py's api fixture: stub configure_logging (via the cloudpickled
         # class's globals) so gateway instantiation doesn't leak global logging state.
-        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
-        inst = build_gateway("test-gateway")
-        inst._state_store = _MemoryStore()
+        inst = build_gateway("test-gateway", store=_MemoryStore())
         return inst
 
 
@@ -90,7 +89,7 @@ class TestResponsesRoute:
         request = ResponsesRequest(model="m", input="hi", instructions="be terse")
 
         hr = AsyncMock(return_value="OK")
-        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": hr}):
+        with patch.dict(_ModelshipAPI.health.__globals__, {"reply": hr}):
             result = await api.create_response(request, _raw_request())
 
         assert result == "OK"
@@ -378,7 +377,7 @@ class TestPreviousResponseIdResolution:
         handle = _wire(api, _response_gen())
 
         request = ResponsesRequest(model="m", input="what is my name?", previous_response_id="resp_1")
-        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": AsyncMock(return_value="OK")}):
+        with patch.dict(_ModelshipAPI.health.__globals__, {"reply": AsyncMock(return_value="OK")}):
             await api.create_response(request, _raw_request())
 
         dispatched = handle.respond.options.return_value.remote.call_args.args[0]
@@ -458,7 +457,7 @@ class TestPreviousResponseIdResolution:
         _wire(api, _response_gen())
 
         request = ResponsesRequest(model="m", input="hi")
-        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": AsyncMock(return_value="OK")}):
+        with patch.dict(_ModelshipAPI.health.__globals__, {"reply": AsyncMock(return_value="OK")}):
             await api.create_response(request, _raw_request())
 
 

@@ -1,5 +1,6 @@
-"""Background runs (``background: true``): the detached task that drives a turn and stores its every transition,
-the replay log a streaming poller tails, cancelling and orphan detection."""
+"""Background runs (``background: true``): :class:`BackgroundRuns` starts each as a detached task that drives its
+turn to the end and stores its every transition, and a replica stopping waits for them. Following a run's events is
+``background_stream``; cancelling, deleting and reading one back is ``stored_responses``."""
 
 from __future__ import annotations
 
@@ -7,19 +8,18 @@ import asyncio
 import contextlib
 import time
 
-from ray.serve.handle import DeploymentHandle
-
-from modelship.infer.callers import callers_from_here
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
-from modelship.openai.protocol import SERVER_ERROR, ErrorResponse, response_error_code, server_error
+from modelship.openai.protocol import ErrorResponse, response_error_code, server_error
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.adapter import build_response_object
-from modelship.openai.protocol.responses.streaming import ending, with_error_event
-from modelship.openai.responses.errors import not_background_error, store_unavailable_error
-from modelship.openai.responses.persistence import load_record
-from modelship.openai.responses.turn import ResponsesTurn, TurnTally
+from modelship.openai.responses.background_stream import EventBuffer
+from modelship.openai.responses.errors import store_unavailable_error
+from modelship.openai.responses.persistence import CompleteRecord
+from modelship.openai.responses.stored_responses import failed_response
+from modelship.openai.responses.targets import TurnTarget
+from modelship.openai.responses.turn import ResponsesTurn, TurnOutcome
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils.remote_stream import validation_error_of
 from modelship.state import StateStore, StateStoreUnavailableError
@@ -30,140 +30,42 @@ logger = get_logger("openai.responses.background")
 _HEARTBEAT_INTERVAL_S = 5.0
 
 
-# How often a tailer (live background+stream, or a GET resume) polls the event buffer
-# for new entries.
-_TAIL_POLL_INTERVAL_S = 0.25
+class BackgroundRuns:
+    """A gateway replica's background runs. Serve calls the replica's ``__del__`` once its requests drain, which
+    waits on :meth:`drain`, and kills it after ``graceful_shutdown_timeout_s``."""
 
-
-# Held so a fire-and-forget buffer write isn't GC'd mid-write.
-_pending_buffer_writes: set[asyncio.Task] = set()
-
-
-class _StreamBuffer:
-    """Writes events to the replay log in event order without blocking the caller: one write at a time, each taking
-    every event queued while the one before it ran, so a slow store gets fewer, larger writes instead of falling
-    behind. `flush_and_discard` waits for every queued event to be written before dropping the buffer, so a straggler
-    can't land after it's gone."""
-
-    def __init__(self, store: StateStore, identity: str, response_id: str) -> None:
+    def __init__(self, store: StateStore):
         self._store = store
-        self._identity = identity
-        self._response_id = response_id
-        self._queued: list[dict] = []
-        self._writer: asyncio.Task | None = None
+        # held so a run isn't GC'd mid-run
+        self._tasks: set[asyncio.Task] = set()
 
-    def append(self, event: dict) -> None:
-        self._queued.append(event)
-        if self._writer is None or self._writer.done():
-            self._writer = asyncio.ensure_future(self._write())
-            _pending_buffer_writes.add(self._writer)
-            self._writer.add_done_callback(_pending_buffer_writes.discard)
+    @property
+    def running(self) -> set[asyncio.Task]:
+        return set(self._tasks)
 
-    async def _write(self) -> None:
-        while self._queued:
-            events, self._queued = self._queued, []
-            try:
-                await responses_state.append_stream_events(self._store, self._identity, self._response_id, events)
-            except Exception:
-                logger.warning(
-                    "Failed to buffer %d events for response %s", len(events), self._response_id, exc_info=True
-                )
+    async def start(
+        self, turn: ResponsesTurn, target: TurnTarget, call: CallContext, tracker: RequestTracker, *, buffered: bool
+    ) -> dict:
+        """Stores *turn*'s `queued` record and starts running it on *target*; the response to send back at once.
+        *buffered* also buffers its events, for a client that follows them."""
+        response = await _create(self._store, call.identity, turn)
+        task = asyncio.ensure_future(
+            run_background(
+                turn, target, call, store=self._store, response_id=response["id"], tracker=tracker, buffered=buffered
+            )
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return response
 
-    async def flush_and_discard(self) -> None:
-        if self._writer is not None:
-            await self._writer
-            self._writer = None
-        with contextlib.suppress(StateStoreUnavailableError):
-            await responses_state.discard_stream_buffer(self._store, self._identity, self._response_id)
-
-
-async def buffer_stream_events(gen, buffer: _StreamBuffer):
-    """Tee every event dict flowing through *gen* into *buffer*, flushing and
-    discarding it once a terminal event passes through."""
-    async for item in gen:
-        if isinstance(item, dict):
-            buffer.append(item)
-            if ending(item) is not None:
-                await buffer.flush_and_discard()
-        yield item
+    async def drain(self) -> None:
+        """Waits for every run to end."""
+        if running := list(self._tasks):
+            logger.info("gateway: waiting for %d background response(s) before this replica stops", len(running))
+            await asyncio.gather(*running, return_exceptions=True)
 
 
-def _terminal_event_from_response(response: dict, after_sequence: int) -> dict | None:
-    """Synthesize the terminal event a tailer missed, from the response's own final
-    state. No event exists for `cancelled`; tailing simply ends there."""
-    event_type = {
-        "completed": "response.completed",
-        "incomplete": "response.incomplete",
-        "failed": "response.failed",
-    }.get(response.get("status") or "")
-    if event_type is None:
-        return None
-    return {"type": event_type, "sequence_number": after_sequence + 1, "response": response}
-
-
-async def tail_background_events(store: StateStore, identity: str, response_id: str, *, after_sequence: int = -1):
-    """Replay buffered events after *after_sequence*, then poll until terminal.
-    Ends quietly (no error) if the response is deleted mid-tail."""
-    resumed = after_sequence >= 0
-    while True:
-        try:
-            events = await responses_state.read_stream_events_after(store, identity, response_id, after_sequence)
-        except StateStoreUnavailableError:
-            logger.exception("State store unavailable tailing response %s", response_id)
-            return
-        if events:
-            for event in events:
-                after_sequence = event.get("sequence_number", after_sequence)
-                for sent in with_error_event(event):
-                    yield sent
-            if ending(events[-1]) is not None:
-                return
-            continue
-
-        try:
-            record = await responses_state.read_async(store, identity, response_id)
-        except StateStoreUnavailableError:
-            logger.exception("State store unavailable tailing response %s", response_id)
-            return
-        if record is None:
-            return
-        record = await reconcile_staleness(store, identity, response_id, record)
-        response = record["response"]
-        if response.get("status") in responses_state.TERMINAL_STATUSES:
-            if after_sequence < 0:
-                # Nothing has been seen yet (a fresh tail, not a resume from a real
-                # cursor). The buffer can be fully written-and-discarded before this
-                # tailer's first poll — buffer_stream_events discards it the instant
-                # the terminal event passes through, and a tiny/fast generation can
-                # finish quicker than _TAIL_POLL_INTERVAL_S — so without this, a
-                # fresh connection would see only the terminal event and never
-                # response.created. Its envelope must look like the opening one a live
-                # connection would have seen — status in_progress, no output/usage yet —
-                # not the terminal response dict, which would otherwise leak a completed
-                # status and full output into what's supposed to be the opening event.
-                created_response = {
-                    **response,
-                    "status": "in_progress",
-                    "output": [],
-                    "usage": None,
-                    "incomplete_details": None,
-                    "error": None,
-                    "completed_at": None,
-                }
-                yield {"type": "response.created", "sequence_number": 0, "response": created_response}
-                after_sequence = 0
-            terminal = _terminal_event_from_response(response, after_sequence)
-            if terminal is not None:
-                # A connection that began with no cursor gets what a live one got, the error event before a failure; a
-                # resume's client may already have it, and this can't tell, so it gets the terminal event alone.
-                for sent in (terminal,) if resumed else with_error_event(terminal):
-                    yield sent
-            return
-
-        await asyncio.sleep(_TAIL_POLL_INTERVAL_S)
-
-
-async def start_background(store: StateStore, identity: str, turn: ResponsesTurn) -> dict:
+async def _create(store: StateStore, identity: str, turn: ResponsesTurn) -> dict:
     """Mint a response id, persist *turn*'s initial `queued` placeholder with its
     approval state, and return the serialized `ResponseObject` to send back to the
     client immediately."""
@@ -202,34 +104,31 @@ async def start_background(store: StateStore, identity: str, turn: ResponsesTurn
 
 async def run_background(
     turn: ResponsesTurn,
-    model: DeploymentHandle,
-    mcp_app: DeploymentHandle | None,
-    headers: dict[str, str],
-    req_id: str,
-    identity: str,
+    target: TurnTarget,
+    call: CallContext,
     *,
     store: StateStore,
     response_id: str,
     tracker: RequestTracker,
-    stream_buffer: bool = False,
+    buffered: bool = False,
 ) -> None:
-    """Detached-task body for `background:true`: drives *turn*'s event stream to
-    completion, persisting every terminal transition. `stream_buffer=True` also tees
-    every event into the durable replay log a poller reads from."""
+    """Detached-task body for `background:true`: drives *turn*'s event stream on *target* to
+    completion, persisting every terminal transition. `buffered=True` also buffers
+    every event, for a client that follows them."""
+    identity = call.identity
     turn.request.stream = True
-    buffer = _StreamBuffer(store, identity, response_id) if stream_buffer else None
+    buffer = EventBuffer(store, identity, response_id) if buffered else None
     try:
         try:
-            call = CallContext(headers, req_id, identity, callers_from_here())
-            events = turn.events(model, mcp_app, call, response_id)
+            events = target.events(turn, call, response_id)
         except Exception:
             logger.exception("background response %s: dispatch failed", response_id)
             tracker.finish("error", "unhandled")
             await _write_failed(store, identity, response_id, server_error())
             return
-        piped = turn.persisted(events, store, identity, conditional=True)
+        piped = turn.persisted(events, store, identity, CompleteRecord())
         if buffer is not None:
-            piped = buffer_stream_events(piped, buffer)
+            piped = buffer.tee(piped)
 
         drain_task = asyncio.ensure_future(_drain_background_stream(piped, response_id))
         heartbeat_task = asyncio.ensure_future(_heartbeat_loop(store, identity, response_id))
@@ -245,23 +144,25 @@ async def run_background(
                 with contextlib.suppress(Exception):
                     await events.aclose()
                 return
-            tally = drain_task.result()
+            outcome = drain_task.result()
         except Exception:
             logger.exception("background response %s: drain task raised unexpectedly", response_id)
-            tally = TurnTally(error_type="stream_error")
+            outcome = TurnOutcome(error_type="stream_error")
         finally:
             heartbeat_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat_task
 
-        if tally.error is not None:
-            tracker.finish("error", tally.error_type)
-            await _write_failed(store, identity, response_id, tally.error)
-        elif tally.end == "failed" and tally.response is not None:
-            tracker.finish("error", tally.error_type)
+        if outcome.error is not None:
+            tracker.finish("error", outcome.error_type)
+            await _write_failed(store, identity, response_id, outcome.error)
+        elif outcome.end == "failed" and outcome.response is not None:
+            tracker.finish("error", outcome.error_type)
             # persist_response doesn't persist response.failed events; the poller needs it stored.
-            await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=tally.response)
-        elif tally.end != "finished":
+            await responses_state.write_terminal_if_not_terminal(
+                store, identity, response_id, response=outcome.response
+            )
+        elif outcome.end != "finished":
             with contextlib.suppress(Exception):
                 if await _cancelled(store, identity, response_id):
                     tracker.finish("cancelled")
@@ -271,7 +172,7 @@ async def run_background(
         else:
             tracker.finish("ok")
     finally:
-        # Idempotent: the terminal path already flushed via buffer_stream_events; this
+        # Idempotent: the terminal path already flushed via EventBuffer.tee; this
         # is what covers the abnormal exits above, which never reach a terminal event.
         if buffer is not None:
             await buffer.flush_and_discard()
@@ -280,31 +181,31 @@ async def run_background(
 async def _write_failed(store: StateStore, identity: str, response_id: str, error: ErrorResponse) -> None:
     record = await responses_state.read_async(store, identity, response_id)
     if record is not None:
-        failed = _mark_failed(record.get("response") or {}, error.error.message, response_error_code(error))
+        failed = failed_response(record.get("response") or {}, error.error.message, response_error_code(error))
         await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=failed)
 
 
-async def _drain_background_stream(piped, response_id: str) -> TurnTally:
+async def _drain_background_stream(piped, response_id: str) -> TurnOutcome:
     """Consume *piped* (the `persist_response`-wrapped event stream) to completion."""
-    tally = TurnTally()
+    outcome = TurnOutcome()
     started = False
     try:
         async for item in piped:
             started = True
-            tally.observe(item)
+            outcome.observe(item)
     except Exception as exc:
         error = validation_error_of(exc) if not started else None
         if error is not None:
             logger.info("background response %s: validation error: %s", response_id, error.error.message)
-            tally.fail(error, "validation_error")
+            outcome.fail(error, "validation_error")
         else:
             logger.exception("background response %s: event stream raised mid-drain", response_id)
-    return tally
+    return outcome
 
 
 async def _heartbeat_loop(store: StateStore, identity: str, response_id: str) -> None:
     """Refresh this run's HeartbeatRegistry entry every `_HEARTBEAT_INTERVAL_S`, and return once the run is
-    cancelled: `cancel_background` marks its record `cancelled` and a DELETE removes it, from whichever gateway
+    cancelled: `stored_responses.cancel` marks its record `cancelled` and a DELETE removes it, from whichever gateway
     replica took the request. A record that can't be read is taken as not cancelled."""
     while True:
         await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
@@ -321,70 +222,4 @@ async def _cancelled(store: StateStore, identity: str, response_id: str) -> bool
     return record is None or record["response"].get("status") == "cancelled"
 
 
-async def cancel_background(store: StateStore, identity: str, response_id: str) -> dict:
-    """Cancel an in-flight background response: mark the record `cancelled`, which the run's heartbeat loop finds
-    and stops on. Idempotent on an already-terminal response; 400s if it was never a background run."""
-    record = await load_record(store, identity, response_id)
-    response = record["response"]
-    if not response.get("background"):
-        raise not_background_error(response_id)
-    if response.get("status") in responses_state.TERMINAL_STATUSES:
-        return response
-
-    cancelled = {**response, "status": "cancelled", "completed_at": None}
-    try:
-        await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=cancelled)
-    except StateStoreUnavailableError:
-        logger.exception("State store unavailable cancelling response %s", response_id)
-        raise store_unavailable_error() from None
-    with contextlib.suppress(StateStoreUnavailableError):
-        await responses_state.discard_stream_buffer(store, identity, response_id)
-    updated = await load_record(store, identity, response_id)
-    return updated["response"]
-
-
-async def reconcile_staleness(store: StateStore, identity: str, response_id: str, record: dict) -> dict:
-    """`GET`-time orphan detection: if *record* is a non-terminal background run
-    with a stale heartbeat, transition it to `failed` and persist. No-op otherwise."""
-    response = record.get("response") or {}
-    if response.get("status") not in ("queued", "in_progress"):
-        return record
-    try:
-        alive = await responses_state.is_alive(identity, response_id)
-    except Exception:
-        # Registry unreachable: ambiguous, not evidence of staleness — don't risk
-        # marking a genuinely healthy run failed over a transient hiccup.
-        logger.warning("HeartbeatRegistry unavailable reconciling staleness for response %s", response_id)
-        return record
-    if alive:
-        return record
-    failed = _mark_failed(
-        response, "Background response orphaned: its worker stopped reporting progress.", SERVER_ERROR
-    )
-    try:
-        await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=failed)
-    except StateStoreUnavailableError:
-        logger.exception("State store unavailable reconciling staleness for response %s", response_id)
-        raise store_unavailable_error() from None
-    with contextlib.suppress(StateStoreUnavailableError):
-        await responses_state.discard_stream_buffer(store, identity, response_id)
-    try:
-        updated = await responses_state.read_async(store, identity, response_id)
-    except StateStoreUnavailableError:
-        logger.exception("State store unavailable reconciling staleness for response %s", response_id)
-        raise store_unavailable_error() from None
-    return updated if updated is not None else record
-
-
-def _mark_failed(response: dict, message: str, code: str) -> dict:
-    return {**response, "status": "failed", "error": {"code": code, "message": message}}
-
-
-__all__ = [
-    "buffer_stream_events",
-    "cancel_background",
-    "reconcile_staleness",
-    "run_background",
-    "start_background",
-    "tail_background_events",
-]
+__all__ = ["BackgroundRuns", "run_background"]

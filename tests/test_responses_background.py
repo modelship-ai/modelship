@@ -16,7 +16,7 @@ from modelship.openai.mcp.outcomes import ListOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.openai.responses import background
-from modelship.openai.responses.background import _StreamBuffer
+from modelship.openai.responses.background_stream import EventBuffer, follow
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import _HeartbeatStore
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
@@ -67,11 +67,10 @@ def heartbeat_registry():
 def api():
     with (
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
-        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
-        inst = build_gateway("test-gateway")
-        inst._state_store = _MemoryStore()
+        inst = build_gateway("test-gateway", store=_MemoryStore())
         return inst
 
 
@@ -187,7 +186,7 @@ def _hanging_gen_factory(started: asyncio.Event, release: asyncio.Event):
 
 
 async def _drain_background_tasks(api):
-    tasks = list(api._background_tasks)
+    tasks = list(api._background.running)
     if tasks:
         await asyncio.gather(*tasks)
 
@@ -401,7 +400,7 @@ class TestMcpBackgroundWiring:
             await api.create_response(request, _raw_request())
 
         assert exc.value.status_code == 503
-        assert api._background_tasks == set()
+        assert api._background.running == set()
 
 
 class TestGuards:
@@ -429,7 +428,7 @@ class TestGuards:
         with pytest.raises(HTTPException) as exc:
             await api.create_response(request, _raw_request())
         assert exc.value.status_code == 400
-        assert api._background_tasks == set()
+        assert api._background.running == set()
 
     @pytest.mark.asyncio
     async def test_previous_response_id_in_progress_is_400(self, api):
@@ -857,7 +856,7 @@ class TestBackgroundStream:
         await _stored_background(api, "resp_1", status="failed")
         key = "responses-stream/unscoped/resp_1"
         await api._state_store.append_async(key, 1, {"type": "response.created", "sequence_number": 0, "response": {}})
-        tail = background.tail_background_events(api._state_store, "unscoped", "resp_1")
+        tail = follow(api._state_store, "unscoped", "resp_1")
 
         first = await anext(tail)
         await api._state_store.delete_async(key)  # the run ended and its buffer was discarded
@@ -961,10 +960,10 @@ class TestStreamBufferOrdering:
             writes.append([event["sequence_number"] for event in events])
 
         with (
-            patch("modelship.openai.responses.background.responses_state.append_stream_events", fake_append),
-            patch("modelship.openai.responses.background.responses_state.discard_stream_buffer", AsyncMock()),
+            patch("modelship.openai.responses.background_stream.responses_state.append_stream_events", fake_append),
+            patch("modelship.openai.responses.background_stream.responses_state.discard_stream_buffer", AsyncMock()),
         ):
-            buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
+            buf = EventBuffer(MagicMock(), "u1", "resp_1")
             buf.append({"sequence_number": 0})
             await asyncio.sleep(0)
             for n in (1, 2, 3):
@@ -985,10 +984,10 @@ class TestStreamBufferOrdering:
             order.append("discard")
 
         with (
-            patch("modelship.openai.responses.background.responses_state.append_stream_events", fake_append),
-            patch("modelship.openai.responses.background.responses_state.discard_stream_buffer", fake_discard),
+            patch("modelship.openai.responses.background_stream.responses_state.append_stream_events", fake_append),
+            patch("modelship.openai.responses.background_stream.responses_state.discard_stream_buffer", fake_discard),
         ):
-            buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
+            buf = EventBuffer(MagicMock(), "u1", "resp_1")
             buf.append({"sequence_number": 0})
             await buf.flush_and_discard()
 
@@ -1005,10 +1004,10 @@ class TestStreamBufferOrdering:
                 raise StateStoreUnavailableError("down")
 
         with (
-            patch("modelship.openai.responses.background.responses_state.append_stream_events", fake_append),
-            patch("modelship.openai.responses.background.responses_state.discard_stream_buffer", AsyncMock()),
+            patch("modelship.openai.responses.background_stream.responses_state.append_stream_events", fake_append),
+            patch("modelship.openai.responses.background_stream.responses_state.discard_stream_buffer", AsyncMock()),
         ):
-            buf = _StreamBuffer(MagicMock(), "u1", "resp_1")
+            buf = EventBuffer(MagicMock(), "u1", "resp_1")
             buf.append({"sequence_number": 0})
             await asyncio.sleep(0)
             buf.append({"sequence_number": 1})

@@ -1,6 +1,6 @@
-"""One gateway request on its way to a model (:class:`GatewayCall`), the refusals raised before the model runs
-(:class:`GatewayError`) and recording how the request ended (:func:`recorded`). The gateway's routes open a call with
-``ModelshipAPI._gateway_call``."""
+"""One gateway request on its way to a model (:class:`GatewayCall`), finding the model's handle
+(:func:`model_handle`), the refusals raised before the model runs (:class:`GatewayError`) and recording how the
+request ended (:func:`recorded`). The gateway's routes open a call with ``ModelshipAPI._gateway_call``."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import asyncio
 import contextlib
 from collections.abc import Iterator
 from dataclasses import dataclass
+from http import HTTPStatus
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, Request, WebSocket
 from ray.serve.handle import DeploymentHandle
@@ -17,6 +19,9 @@ from modelship.logging import identity_tier_var, identity_var, request_id_var
 from modelship.metrics import RequestTracker
 from modelship.openai.auth import resolve_identity
 from modelship.openai.protocol import ErrorResponse
+
+if TYPE_CHECKING:
+    from modelship.deploy.routes import GatewayRoutes
 
 
 class GatewayError(HTTPException):
@@ -46,6 +51,20 @@ class GatewayCall:
     @property
     def identity(self) -> str:
         return self.context.identity
+
+
+async def model_handle(routes: GatewayRoutes, model: str | None, tracker: RequestTracker) -> DeploymentHandle:
+    """*model*'s handle in *routes*; before the replica's first table a request waits a while for it, and a model the
+    gateway expects but nothing serves yet, or any model while there is no table, is 503. An unknown model's name is
+    dropped from *tracker*, so its metrics don't keep it."""
+    ready = await routes.ready()
+    if model is not None:
+        if (handle := routes.handle(model)) is not None:
+            return handle
+        if not ready or routes.state(model) == "starting":
+            raise GatewayError(HTTPStatus.SERVICE_UNAVAILABLE, "model not ready", "model_not_ready")
+    tracker.model = ""
+    raise GatewayError(HTTPStatus.NOT_FOUND, "model not found", "model_not_found")
 
 
 @contextlib.contextmanager

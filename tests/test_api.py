@@ -10,7 +10,7 @@ from modelship import metrics
 from modelship.infer.pipelines.relay import RealtimeOpening
 from modelship.metrics import RequestTracker
 from modelship.openai.api import ModelshipAPI
-from modelship.openai.gateway_call import recorded
+from modelship.openai.gateway_call import model_handle, recorded
 from modelship.openai.realtime_relay import ServePipelineSession
 from modelship.openai.replies import reply, responses_failure_frames
 from tests.conftest import build_gateway, route_models
@@ -26,7 +26,7 @@ def api():
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
         # Stubs configure_logging() so instantiating the gateway doesn't mutate the
         # global "modelship" logger and leak into other tests' caplog assertions.
-        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         mock_ctx.return_value.replica_id.unique_id = "test-replica"
@@ -41,7 +41,7 @@ class TestRoutingStart:
 
         with (
             patch("modelship.openai.api.serve.get_replica_context") as ctx,
-            patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
+            patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
             patch.object(GatewayRoutes, "start") as start,
         ):
             ctx.return_value.replica_id.unique_id = "r1"
@@ -51,26 +51,26 @@ class TestRoutingStart:
         assert gateway.routes._replica_id == "r1"
 
 
-class TestGetHandle:
+class TestModelHandle:
     @pytest.mark.asyncio
     async def test_returns_the_models_handle(self, api):
         handle = MagicMock()
         route_models(api, {"qwen": handle})
-        assert await api._get_handle("qwen", MagicMock()) is handle
+        assert await model_handle(api.routes, "qwen", MagicMock()) is handle
 
     @pytest.mark.asyncio
     async def test_unknown_model_is_404(self, api, request_outcomes):
         route_models(api, {}, expected=["qwen"])
         tracker = RequestTracker("nonexistent", "create_chat_completion")
         with pytest.raises(HTTPException) as exc_info, recorded(tracker):
-            await api._get_handle("nonexistent", tracker)
+            await model_handle(api.routes, "nonexistent", tracker)
         assert exc_info.value.status_code == 404
         assert request_outcomes() == [("", "create_chat_completion", "error", "model_not_found")]
 
     @pytest.mark.asyncio
     async def test_none_model_is_404(self, api):
         with pytest.raises(HTTPException) as exc_info:
-            await api._get_handle(None, MagicMock())
+            await model_handle(api.routes, None, MagicMock())
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -78,7 +78,7 @@ class TestGetHandle:
         route_models(api, {}, expected=["qwen"])
         tracker = RequestTracker("qwen", "create_chat_completion")
         with pytest.raises(HTTPException) as exc_info, recorded(tracker):
-            await api._get_handle("qwen", tracker)
+            await model_handle(api.routes, "qwen", tracker)
         assert exc_info.value.status_code == 503
         assert request_outcomes() == [("qwen", "create_chat_completion", "error", "model_not_ready")]
 
@@ -86,7 +86,7 @@ class TestGetHandle:
     async def test_any_model_is_503_while_there_is_no_table(self, api, monkeypatch):
         monkeypatch.setattr(api.routes, "ready", AsyncMock(return_value=False))
         with pytest.raises(HTTPException) as exc_info:
-            await api._get_handle("qwen", MagicMock())
+            await model_handle(api.routes, "qwen", MagicMock())
         assert exc_info.value.status_code == 503
 
 
@@ -138,7 +138,7 @@ class TestImageEditRoutes:
         raw_request.headers = {}
 
         reply_mock = AsyncMock(return_value="OK")
-        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": reply_mock}):
+        with patch.dict(_ModelshipAPI.health.__globals__, {"reply": reply_mock}):
             result = await api.create_image_edit(request, raw_request)
 
         assert result == "OK"
@@ -174,7 +174,7 @@ class TestImageEditRoutes:
         raw_request = MagicMock()
         raw_request.headers = {}
 
-        with patch.dict(_ModelshipAPI._get_handle.__globals__, {"reply": AsyncMock(return_value="OK")}):
+        with patch.dict(_ModelshipAPI.health.__globals__, {"reply": AsyncMock(return_value="OK")}):
             await api.create_image_variation(request, raw_request)
 
         args, _ = remote.call_args
