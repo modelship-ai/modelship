@@ -46,6 +46,8 @@ TERMINAL_STATUSES = frozenset({"completed", "incomplete", "failed", "cancelled"}
 # How long a background run's heartbeat key lives without a refresh; a reader marks a run with no key `failed`.
 _STALE_ENV = "MSHIP_RESPONSES_STALE_S"
 _DEFAULT_STALE_S = 60.0
+# How often a background run rewrites its heartbeat key.
+HEARTBEAT_INTERVAL_S = 5.0
 _HEARTBEAT_NAMESPACE = "responses-heartbeat"
 
 # Separate, short-lived namespace for a background+stream run's replayable event log

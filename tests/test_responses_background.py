@@ -15,7 +15,7 @@ from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.mcp.outcomes import ListOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
-from modelship.openai.responses import background, background_stream
+from modelship.openai.responses import background, background_stream, stored_responses
 from modelship.openai.responses.background_stream import EventBuffer, follow
 from modelship.openai.state import responses as responses_state
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
@@ -601,7 +601,7 @@ class TestARunStopsOnItsRecord:
 
     @pytest.fixture(autouse=True)
     def _fast_heartbeat(self, monkeypatch):
-        monkeypatch.setattr(background, "_HEARTBEAT_INTERVAL_S", 0.01)
+        monkeypatch.setattr(responses_state, "HEARTBEAT_INTERVAL_S", 0.01)
 
     @staticmethod
     async def _running(api) -> tuple[str, list[CancellableStream]]:
@@ -654,6 +654,30 @@ class TestARunStopsOnItsRecord:
 
 
 class TestOrphanDetection:
+    @pytest.fixture(autouse=True)
+    def _no_recheck_wait(self, monkeypatch):
+        monkeypatch.setattr(stored_responses, "_RECHECK_AFTER_S", 0)
+
+    def test_the_recheck_waits_for_two_of_the_runs_writes(self, monkeypatch):
+        monkeypatch.undo()
+        assert stored_responses._RECHECK_AFTER_S == 2 * responses_state.HEARTBEAT_INTERVAL_S == 10.0
+
+    @pytest.mark.asyncio
+    async def test_a_key_the_run_writes_again_before_the_recheck_leaves_it_going(self, api, monkeypatch):
+        # The key expired while the store was unreachable, and the store is back before the run's next write.
+        monkeypatch.setattr(stored_responses, "_RECHECK_AFTER_S", 0.2)
+        await _stored_background(api, "resp_back", status="in_progress")
+        _expire_heartbeat(api, "resp_back")
+
+        reading = asyncio.create_task(api.get_response("resp_back", _raw_request()))
+        await asyncio.sleep(0.05)
+        assert not reading.done()
+        await responses_state.heartbeat(api._state_store, "unscoped", "resp_back")
+
+        assert json.loads(bytes((await reading).body))["status"] == "in_progress"
+        record = await responses_state.read_async(api._state_store, "unscoped", "resp_back")
+        assert record["response"]["status"] == "in_progress"
+
     @pytest.mark.asyncio
     async def test_stale_heartbeat_reports_failed_on_get(self, api):
         await _stored_background(api, "resp_stale", status="in_progress")
@@ -723,11 +747,11 @@ class TestOrphanDetection:
         calls = 0
 
         async def flaky_get_async(key):
-            # 1st call: get_response's own load_record. 2nd: the heartbeat key. 3rd: write_terminal_if_not_terminal's
-            # internal pre-write read. 4th: reconcile_staleness's final read-back — fail there.
+            # 1st call: get_response's own load_record. 2nd and 3rd: the heartbeat key and its re-check. 4th:
+            # write_terminal_if_not_terminal's internal pre-write read. 5th: the final read-back — fail there.
             nonlocal calls
             calls += 1
-            if calls > 3:
+            if calls > 4:
                 raise StateStoreUnavailableError("down")
             return await real_get_async(key)
 

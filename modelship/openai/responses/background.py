@@ -26,9 +26,6 @@ from modelship.state import StateStore, StateStoreUnavailableError
 
 logger = get_logger("openai.responses.background")
 
-# How often a run rewrites its heartbeat key; the key's TTL (`stale_seconds`) is a multiple of this.
-_HEARTBEAT_INTERVAL_S = 5.0
-
 
 class BackgroundRuns:
     """A gateway replica's background runs. Serve calls the replica's ``__del__`` once its requests drain, which
@@ -201,11 +198,11 @@ async def _drain_background_stream(piped, response_id: str) -> TurnOutcome:
 
 
 async def _heartbeat_loop(store: StateStore, identity: str, response_id: str) -> None:
-    """Rewrite this run's heartbeat key every `_HEARTBEAT_INTERVAL_S`, and return once the run is
+    """Rewrite this run's heartbeat key every `HEARTBEAT_INTERVAL_S`, and return once the run is
     cancelled: `stored_responses.cancel` marks its record `cancelled` and a DELETE removes it, from whichever gateway
     replica took the request. A record that can't be read is taken as not cancelled."""
     while True:
-        await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
+        await asyncio.sleep(responses_state.HEARTBEAT_INTERVAL_S)
         with contextlib.suppress(Exception):
             await responses_state.heartbeat(store, identity, response_id)
         with contextlib.suppress(Exception):
