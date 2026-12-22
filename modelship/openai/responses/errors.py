@@ -2,18 +2,18 @@
 
 from http import HTTPStatus
 
-from fastapi import HTTPException
-
+from modelship.openai.gateway_call import GatewayError
 from modelship.openai.protocol import ErrorResponse, create_error_response
 
 
-class ResponsesApiError(HTTPException):
-    """An ``HTTPException`` that also carries a full OpenAI-shaped ``ErrorResponse``,
+class ResponsesApiError(GatewayError):
+    """A :class:`GatewayError` that always carries a full OpenAI-shaped ``ErrorResponse``,
     so one raise renders correctly for both the HTTP route and the WS turn-runner."""
 
+    err: ErrorResponse
+
     def __init__(self, err: ErrorResponse):
-        self.err = err
-        super().__init__(status_code=err._http_status, detail=err.error.message)
+        super().__init__(err._http_status, err.error.message, f"http_{err._http_status}", err=err)
 
 
 def not_found_error(response_id: str, *, previous: bool = False) -> ResponsesApiError:

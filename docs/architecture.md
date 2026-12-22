@@ -170,6 +170,9 @@ An unsatisfiable deploy pends. Ray Serve's slow-start warning lists only the rep
 | `modelship/deploy/ledger.py` | Each gateway's committed and previous version in the state store, and the additive/reconcile merge |
 | `modelship/deploy/gateway_coordinator.py` | Each gateway's model → deployment table, and which version each gateway replica holds |
 | `modelship/openai/api.py` | FastAPI gateway with OpenAI endpoints |
+| `modelship/openai/app.py` | The gateway's FastAPI app: CORS, the request body limit, how errors are rendered |
+| `modelship/openai/gateway_call.py` | One gateway request on its way to a model (`GatewayCall`), refusals (`GatewayError`) and recording how it ended |
+| `modelship/openai/replies.py` | A model call's stream turned into the HTTP reply: an error, a whole response or SSE frames |
 | `modelship/openai/protocol/responses/` | `/v1/responses` schemas, chat adapter (`adapter.py`), streaming translator (`streaming.py`) |
 | `modelship/state/` | Generic pluggable KV store (`memory://` via a detached Ray actor, `redis://`). Domain layers: `openai/state/responses.py`, `deploy/ledger.py` |
 | `modelship/infer/model_deployment.py` | Ray Serve deployment actor |

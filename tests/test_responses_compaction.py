@@ -228,7 +228,7 @@ def _raw_request():
 def api(compaction_key):
     with (
         patch("modelship.openai.api.serve.get_replica_context") as mock_ctx,
-        patch.dict(_ModelshipAPI._handle_response.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
     ):
         mock_ctx.return_value.app_name = "test-gateway"
         inst = build_gateway("test-gateway")

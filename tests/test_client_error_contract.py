@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 from ray.exceptions import ActorUnavailableError, RayTaskError
 
 from modelship.infer.model_deployment import ModelDeployment
-from modelship.openai.api import ModelshipAPI, app
+from modelship.openai.api import ModelshipAPI
+from modelship.openai.app import app
 from modelship.openai.protocol import create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
 from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, route_models, wire_mcp_app
@@ -102,7 +103,7 @@ def gateway():
     handle = _FakeHandle(deployment)
     with (
         patch("modelship.openai.api.serve.get_replica_context") as ctx,
-        patch.dict(_ModelshipAPI._handle_response.__globals__, {"configure_logging": lambda: None}),
+        patch.dict(_ModelshipAPI._get_handle.__globals__, {"configure_logging": lambda: None}),
         patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()),
     ):
         ctx.return_value.app_name = "test-gateway"

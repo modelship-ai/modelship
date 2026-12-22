@@ -35,7 +35,7 @@ def proxy_route_label(path: str, method: str = "GET") -> str:
     from ray.serve._private.proxy_router import ProxyRouter
     from ray.serve._private.thirdparty.get_asgi_route_name import extract_route_patterns
 
-    from modelship.openai.api import app
+    from modelship.openai.app import app
 
     router = ProxyRouter(lambda *_: None)
     router.route_patterns[GATEWAY_PREFIX] = extract_route_patterns(app)
@@ -98,7 +98,7 @@ def test_http_5xx_alert_excludes_the_probe_routes_as_ray_labels_them(path):
 
 
 def test_http_5xx_alert_keeps_every_other_gateway_route():
-    from modelship.openai.api import app
+    from modelship.openai.app import app
 
     regex = excluded_routes_regex()
     wrong = []
