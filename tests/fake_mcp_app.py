@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass, field
 
+from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, ServerListing
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef, ServerRef
@@ -19,7 +20,7 @@ def tool(name: str, description: str = "", **annotations) -> McpListToolsTool:
 
 
 @dataclass
-class FakeMcpApp:
+class FakeMcpApp(McpCalls):
     """Lists each server by its label or name: *servers* are the tools it offers, or a string, the reason it can't be
     listed. *configured* are the names each model selects, *policies* the policy a configured server answers with.
     A server in *hold* answers once its event is set."""

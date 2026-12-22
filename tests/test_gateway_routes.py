@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from modelship.deploy import app_handles, gateway_coordinator
-from modelship.deploy.routes import GatewayRoutes
+from modelship.deploy.routes import GatewayRoutes, RoutingObserver
 from tests.conftest import route_models
 
 SNAPSHOT = {"models": {"gw.qwen-0123456789": "qwen"}, "expected": ["qwen", "kokoro"], "generation": 5, "routing": 2}
@@ -35,7 +35,7 @@ class _Coordinator:
         return self.snapshot["generation"]
 
 
-class _Observer:
+class _Observer(RoutingObserver):
     def __init__(self) -> None:
         self.applied_count = 0
         self.failed_count = 0

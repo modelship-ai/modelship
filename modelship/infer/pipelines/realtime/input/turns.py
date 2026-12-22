@@ -12,6 +12,7 @@ may go on, and `AwaitingSpeech` in a turn a wake word opened until speech past t
 import asyncio
 import contextlib
 import math
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -36,7 +37,8 @@ _WAKE_TAIL_MS = 250
 
 class VadStream(Protocol):
     """What server VAD runs over one stream of the session's audio: the speech in it, and the wake words when it
-    was opened to hear them (`modelship.utils.voice.VoiceDetector`)."""
+    was opened to hear them (`modelship.utils.voice.VoiceDetector`). A Protocol, since `modelship.utils` doesn't import
+    the pipeline."""
 
     rate: int
     # where a wake word ended in the last call's audio, each time one was heard
@@ -68,22 +70,22 @@ ANYWHERE = Window(-math.inf, math.inf)
 SHUT = Window(math.inf, math.inf)
 
 
-class TurnRules(Protocol):
+class TurnRules(ABC):
     """When speech may start a turn now (`TurnGate` in `gate.py`)."""
 
     # with wake words: how long a turn a wake word opened waits for speech; None without wake words
     listen_ms: float | None
 
+    @abstractmethod
     def min_speech_ms(self) -> int:
         """How long speech must last before it starts a turn now."""
-        ...
 
+    @abstractmethod
     def window(self) -> Window:
         """Where speech may start a turn now."""
-        ...
 
 
-class _NoRules:
+class _NoRules(TurnRules):
     """Speech of any length starts a turn anywhere, and there are no wake words."""
 
     listen_ms: float | None = None
@@ -98,29 +100,29 @@ class _NoRules:
 NO_RULES: TurnRules = _NoRules()
 
 
-class TurnEvents(Protocol):
+class TurnEvents(ABC):
     """What the detector tells the session."""
 
+    @abstractmethod
     async def turn_started(self, turn: str, audio_start_ms: int, woken: bool) -> None:
         """Turn *turn* starts at *audio_start_ms*, where its wake word ended when *woken*."""
-        ...
 
+    @abstractmethod
     async def turn_ended(self, turn: str, audio_start_ms: int, audio_end_ms: int, spoken: bool) -> None:
         """Turn *turn* ends; the session takes its audio out of the buffer before it awaits anything. A turn a wake
         word opened that no speech followed is not *spoken*."""
-        ...
 
+    @abstractmethod
     async def detection_failed(self) -> None:
         """Feeding started failing; the buffer keeps all its audio while it fails."""
-        ...
 
+    @abstractmethod
     async def turn_end_failed(self) -> None:
         """The classifier couldn't tell whether a turn ended; it ends after the longest wait unless speech follows."""
-        ...
 
+    @abstractmethod
     def vad_progressed(self) -> None:
         """A feed is done, and `vad_through_ms` moved."""
-        ...
 
 
 @dataclass(frozen=True)

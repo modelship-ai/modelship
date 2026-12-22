@@ -4,7 +4,7 @@
 from collections.abc import Callable
 
 from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
-from modelship.infer.pipelines.realtime.input.turns import ANYWHERE, SHUT, Window
+from modelship.infer.pipelines.realtime.input.turns import ANYWHERE, SHUT, TurnRules, Window
 from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.openai.protocol.realtime import AssistantMessage, OutputText, RealtimeResponse
 from modelship.utils.config_schema import RealtimeConfig, Wake
@@ -23,7 +23,7 @@ def asks(response: RealtimeResponse) -> bool:
     return False
 
 
-class TurnGate:
+class TurnGate(TurnRules):
     """The session's rules for when speech starts a turn:
 
     - while an answer plays in full duplex, speech must last `min_interruption_ms`, since the turn cuts it off;

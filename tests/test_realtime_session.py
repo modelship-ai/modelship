@@ -16,6 +16,7 @@ from fastapi import FastAPI, WebSocket
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from modelship.infer.pipelines.realtime.calls import PipelineCalls
 from modelship.infer.pipelines.realtime.output.response import ActiveResponse
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline
 from modelship.infer.pipelines.realtime.session import Session
@@ -40,7 +41,7 @@ from modelship.openai.protocol import (
 from modelship.openai.protocol.realtime import RealtimeResponse
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
-from modelship.openai.realtime_relay import serve_relay
+from modelship.openai.realtime_relay import PipelineSession, serve_relay
 from modelship.utils.config_schema import RealtimePipelineConfig, parse_pipeline
 from tests.fake_mcp_app import FakeMcpApp
 from tests.test_realtime_turns import Classifier, FakeVad, wake_word
@@ -196,7 +197,7 @@ class _Tts:
         return RawSpeechResponse(audio=_spoken(request.input))
 
 
-class _Calls:
+class _Calls(PipelineCalls):
     """`PipelineCalls` over a fake LLM, "qwen", a speech-to-text model, "whisper", answering *stt*, a
     text-to-speech model, "kokoro", and speech detection with *vad*; the gateway has the models *known*,
     and *serving* serve."""
@@ -277,17 +278,17 @@ def _client(
     into *sessions*."""
     app = FastAPI()
 
-    def link(name: str) -> _Link:
+    def session_for(name: str) -> _Session:
         calls = _Calls(llm, stt, transcriber, speaker, vad, known, serving, classifier)
         if sessions is not None:
             sessions.append(calls)
         config = parse_pipeline(pipelines[name]["config"])
         assert isinstance(config, RealtimePipelineConfig)
-        return _Link(_Pipeline(config, calls, mcp if mcp is not None else FakeMcpApp()))
+        return _Session(_Pipeline(config, calls, mcp if mcp is not None else FakeMcpApp()))
 
     @app.websocket("/v1/realtime")
     async def realtime(websocket: WebSocket):
-        await serve_relay(websocket, pipelines, link, {}, "")
+        await serve_relay(websocket, pipelines, session_for, {}, "")
 
     return TestClient(app)
 
@@ -333,8 +334,8 @@ class _Pipeline(RealtimePipeline):
         return self.calls.vad.open
 
 
-class _Link:
-    """The gateway's link to *pipeline*: a direct call where Ray would be."""
+class _Session(PipelineSession):
+    """The gateway's session on *pipeline*: a direct call where Ray would be."""
 
     def __init__(self, pipeline: RealtimePipeline):
         self.pipeline = pipeline
@@ -347,10 +348,10 @@ class _Link:
     async def send(self, key: str, frames: list) -> bool:
         return await self.pipeline.realtime_event(key, frames)
 
-    async def leave(self, key: str) -> None:
+    async def client_left(self, key: str) -> None:
         await self.pipeline.realtime_close(key)
 
-    async def stop(self) -> None:
+    async def cancel_stream(self) -> None:
         if self.stream is not None:
             await self.stream.aclose()
 

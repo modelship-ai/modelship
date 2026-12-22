@@ -3,8 +3,8 @@ when the turn is committed. `StreamedInput` streams it to the model as it arrive
 stream. The session calls the same methods on either, as audio arrives and as server VAD finds turns."""
 
 import asyncio
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
-from typing import Protocol
 
 from modelship.infer.pipelines.realtime.input.input_buffer import InputAudioBuffer
 from modelship.infer.pipelines.realtime.input.stt_stream import StreamTarget, TurnStream
@@ -18,39 +18,39 @@ from modelship.utils import random_uuid
 Send = Callable[[dict], Awaitable[None]]
 
 
-class TurnInput(Protocol):
+class TurnInput(ABC):
     """How the audio of the session's turns reaches its speech-to-text model."""
 
     # whether the model hears a turn as it arrives; a streamed turn costs the model no more as it grows
     streams: bool
 
+    @abstractmethod
     def on_audio(self) -> None:
         """The client appended audio to the buffer."""
-        ...
 
+    @abstractmethod
     def vad_progressed(self) -> None:
         """Server VAD has heard more of the buffer."""
-        ...
 
+    @abstractmethod
     def turn_started(self, turn: str, start_ms: float, woken: bool) -> None:
         """Server VAD found turn *turn* starting at *start_ms*, where its wake word ended when *woken*."""
-        ...
 
+    @abstractmethod
     def take(self, start_ms: float, end_ms: float, turn: str | None) -> TurnAudio:
         """Takes the audio from *start_ms* to *end_ms* out of the buffer, as the committed turn *turn* (None for the
         buffer the client commits)."""
-        ...
 
+    @abstractmethod
     def drop(self) -> None:
         """Forgets the audio heard so far, which won't be committed."""
-        ...
 
+    @abstractmethod
     async def wait_closed(self, timeout: float) -> None:
         """Waits, at most *timeout* seconds, for what the session leaves unfinished to close."""
-        ...
 
 
-class RecordedInput:
+class RecordedInput(TurnInput):
     """The turn's audio goes to the model whole, as a WAV, once the turn is committed."""
 
     streams = False
@@ -78,7 +78,7 @@ class RecordedInput:
         pass
 
 
-class StreamedInput:
+class StreamedInput(TurnInput):
     """The turn's audio goes to a streaming model as it arrives. One stream is open at a time: the turn server VAD
     has open, from its start, or the buffer from its start when the client commits. A turn a wake word opened streams
     once speech past the wake word is heard, so the silence after it never reaches the model. *detector* gives the

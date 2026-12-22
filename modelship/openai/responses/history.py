@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Collection
-from typing import Any, Protocol
+from typing import Any
 
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import Approval, ApprovalRejectionError, McpState, resolve_approvals
@@ -60,14 +61,15 @@ def resume_from(state: McpState, turn_input: list[Any], mcp_labels: Collection[s
         raise ResponsesApiError(exc.err) from None
 
 
-class HistorySource(Protocol):
+class HistorySource(ABC):
     """Gives the conversation a request continues, by its ``previous_response_id``; raises
     ``ResponsesApiError`` when there is none to give."""
 
+    @abstractmethod
     async def parent(self, response_id: str) -> responses_state.History: ...
 
 
-class StoreHistory:
+class StoreHistory(HistorySource):
     """The conversations the state store holds, as *identity* sees them."""
 
     def __init__(self, store: StateStore, identity: str) -> None:
@@ -78,7 +80,7 @@ class StoreHistory:
         return await resolve_previous(self._store, self._identity, response_id)
 
 
-class CachedHistory:
+class CachedHistory(HistorySource):
     """A WebSocket connection's store:false turns, which the store never sees, over the store's conversations."""
 
     def __init__(self, cache: dict[str, responses_state.History], store: HistorySource) -> None:

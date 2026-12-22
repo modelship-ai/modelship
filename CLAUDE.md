@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Code structure
 
-Every change keeps the code readable (full rules in `AGENTS.md`'s "Code structure"): one concern per class or module, split as part of the change that adds another; logic written twice becomes one function; a state machine, strategy, listener protocol or policy object where it removes a branch or a duplicate; dataclasses over bare tuples; one meaning per name across a package; docstrings that say what a unit is for and who uses it, comments that name the invariant in a full sentence.
+Every change keeps the code readable (full rules in `AGENTS.md`'s "Code structure"): one concern per class or module, split as part of the change that adds another; logic written twice becomes one function; a state machine, strategy, listener protocol or policy object where it removes a branch or a duplicate; an interface we implement as an ABC its implementations inherit (`Protocol` only where the implementation can't import it); dataclasses over bare tuples; one meaning per name across a package; docstrings that say what a unit is for and who uses it, comments that name the invariant in a full sentence.
 
 ## Common commands
 

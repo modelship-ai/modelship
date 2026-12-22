@@ -13,7 +13,7 @@ from ray import serve
 from ray.serve.handle import DeploymentHandle
 from starlette.websockets import WebSocketState
 
-from modelship.deploy.routes import GatewayRoutes
+from modelship.deploy.routes import GatewayRoutes, RoutingObserver
 from modelship.infer.callers import callers_from_here
 from modelship.infer.infer_config import CallContext
 from modelship.logging import TRACE, configure_logging, get_logger
@@ -49,7 +49,7 @@ from modelship.openai.protocol import (
 )
 from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError
 from modelship.openai.protocol.responses.streaming import ending, with_error_event, with_error_events
-from modelship.openai.realtime_relay import HandleLink, serve_relay
+from modelship.openai.realtime_relay import ServePipelineSession, serve_relay
 from modelship.openai.replies import as_error_response, reply, responses_failure_frames
 from modelship.openai.responses import background, persistence
 from modelship.openai.responses.errors import ResponsesApiError, background_store_false_error
@@ -96,7 +96,7 @@ def _compaction(response: ChatCompletionResponse) -> JSONResponse:
     return JSONResponse(content=resource.model_dump(mode="json"))
 
 
-class _GatewayRoutingMetrics:
+class _GatewayRoutingMetrics(RoutingObserver):
     """Counts the gateway replica's routing applies and failed polls."""
 
     def applied(self) -> None:
@@ -253,12 +253,12 @@ class ModelshipAPI:
         Experimental."""
         await self.routes.ready()
         identity = bind_identity(websocket)
-        await serve_relay(websocket, self.routes.pipelines, self._pipeline_link, dict(websocket.headers), identity)
+        await serve_relay(websocket, self.routes.pipelines, self._pipeline_session, dict(websocket.headers), identity)
 
-    def _pipeline_link(self, pipeline: str) -> HandleLink | None:
-        """A session's link to *pipeline*'s app, while the routing table has it ready."""
+    def _pipeline_session(self, pipeline: str) -> ServePipelineSession | None:
+        """A new session on *pipeline*'s app, while the routing table has it ready."""
         handle = self.routes.pipeline_handle(pipeline)
-        return HandleLink(handle) if handle is not None else None
+        return ServePipelineSession(handle) if handle is not None else None
 
     @app.post("/v1/chat/completions")
     async def create_chat_completion(self, request: ChatCompletionRequest, raw_request: Request):

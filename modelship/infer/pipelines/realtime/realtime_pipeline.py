@@ -14,7 +14,7 @@ from modelship.infer.pipelines.realtime.input.turns import VadStreamFactory
 from modelship.infer.pipelines.realtime.mcp.app_calls import AppMcpCalls
 from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.model_calls import ModelCalls
-from modelship.infer.pipelines.realtime.session import refuse, serve_session
+from modelship.infer.pipelines.realtime.session import Channel, refuse, serve_session
 from modelship.infer.pipelines.relay import (
     CLOSE_FAILED,
     ClientFrame,
@@ -38,7 +38,7 @@ logger = get_logger("realtime")
 _WIND_DOWN_S = 5.0
 
 
-class RelayChannel:
+class RelayChannel(Channel):
     """A session's `Channel`: the client's frames as the gateway hands them over, and the session's frames until the
     gateway takes them."""
 

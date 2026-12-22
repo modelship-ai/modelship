@@ -3,9 +3,9 @@ to the model as it arrived, or silent. The session's `TranscriptionQueue` transc
 in the order they were committed, and tells the client each transcript."""
 
 import asyncio
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
 
 from modelship.infer.pipelines.realtime.calls import PipelineCalls
 from modelship.infer.pipelines.realtime.conversation import Conversation
@@ -78,21 +78,22 @@ class Transcript:
     error: RealtimeError | None = None
 
 
-class TurnAudio(Protocol):
+class TurnAudio(ABC):
     """A committed turn's audio, ready to be transcribed."""
 
     # how long the turn is, for the transcript's usage
     seconds: float
 
+    @abstractmethod
     async def transcribe(self, context: SttContext) -> Transcript: ...
 
+    @abstractmethod
     def abandon(self) -> None:
         """The session closed before the transcription finished."""
-        ...
 
 
 @dataclass
-class RecordedTurn:
+class RecordedTurn(TurnAudio):
     """A turn recorded whole, sent to the model as one WAV."""
 
     wav: bytes
@@ -129,7 +130,7 @@ class RecordedTurn:
 
 
 @dataclass
-class StreamedTurn:
+class StreamedTurn(TurnAudio):
     """A turn whose audio was streamed to the model as it arrived; *rest* is the audio not pushed yet, which
     finishes the stream. *closing* holds the stream's close when the session leaves it unfinished."""
 
@@ -150,7 +151,7 @@ class StreamedTurn:
 
 
 @dataclass
-class SilentTurn:
+class SilentTurn(TurnAudio):
     """A turn with no speech, after a wake word nobody followed: its transcript is empty, and no model hears it."""
 
     seconds: float

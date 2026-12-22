@@ -6,6 +6,7 @@ import pytest
 
 from modelship.openai.mcp.approvals import Approval, McpState
 from modelship.openai.mcp.context import McpLoopContext
+from modelship.openai.mcp.executor import McpExecutor
 from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientTarget, Configured, McpServer
@@ -32,7 +33,7 @@ def _listed(*names: str) -> list[McpListToolsTool]:
     return [McpListToolsTool(name=n, input_schema={"type": "object"}, description=n) for n in names]
 
 
-class _Executor:
+class _Executor(McpExecutor):
     def __init__(
         self,
         tools_of: dict[str, list[McpListToolsTool]],

@@ -14,6 +14,7 @@ import pytest
 from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.approvals import Approval
 from modelship.openai.mcp.context import McpLoopContext
+from modelship.openai.mcp.executor import McpExecutor
 from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import ErrorResponse, create_error_response
@@ -189,21 +190,24 @@ def _req(**overrides) -> ResponsesRequest:
 _ROLL = McpListToolsTool(name="roll", input_schema={"type": "object"}, description="Roll dice.")
 
 
-class FakeExecutor:
+class FakeExecutor(McpExecutor):
     """Stands in for the MCP servers: lists ``tools`` (or a server's own in
     ``tools_of``), fails every listing with ``list_error`` when set, and answers
-    every call with ``call_tool``'s return value, "9" by default."""
+    every call with ``calls``' return value, "9" by default."""
 
     def __init__(self) -> None:
         self.tools = [_ROLL]
         self.tools_of: dict[str, list[McpListToolsTool]] = {}
         self.list_error: str | None = None
-        self.call_tool = AsyncMock(return_value=CallOutcome(output="9"))
+        self.calls = AsyncMock(return_value=CallOutcome(output="9"))
 
     async def list_tools(self, server: McpServer) -> ListOutcome:
         if self.list_error is not None:
             return ListOutcome(error=self.list_error)
         return ListOutcome(tools=list(self.tools_of.get(server.label, self.tools)))
+
+    async def call_tool(self, server: McpServer, name: str, arguments: str) -> CallOutcome:
+        return await self.calls(server, name, arguments)
 
 
 _executor = FakeExecutor()
@@ -422,7 +426,7 @@ class TestMcpCallExecutesAndContinues:
         turn2 = [_created("i2"), _in_progress("i2"), *msg_events, _terminal("i2", [msg_item], seq=seq2)]
         handle = FakeHandle([turn1, turn2])
 
-        executor.call_tool.return_value = CallOutcome(error="boom")
+        executor.calls.return_value = CallOutcome(error="boom")
         result = await _run(handle, _req())
 
         terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
@@ -447,7 +451,7 @@ class TestApprovalRequired:
             handle, _req(tools=[{"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp"}])
         )
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
         assert len(terminals) == 1
         assert terminals[0]["response"]["status"] == "completed"
@@ -494,7 +498,7 @@ class TestApprovalRequired:
         request = _req(previous_response_id="resp_prior", input=[_ask("mcpr_1"), answer])
         result = await _run(handle, request, context=_resume(_denied(_ask("mcpr_1"), "no thanks")))
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         assert [o["type"] for o in _output(result)] == ["mcp_list_tools", "message"]
         assert not any(e["type"].startswith("response.mcp_call") for e in result)
         # The model gets the request and its answer, which the adapter renders as a rejected call.
@@ -507,7 +511,7 @@ class TestApprovalRequired:
         request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)])
         result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1", name="delete_everything"))))
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         rejected = next(o for o in _output(result) if o["type"] == "mcp_call")
         assert rejected["status"] == "failed"
         assert "not available" in rejected["error"]
@@ -546,7 +550,7 @@ class TestApprovalRequired:
         ]
         result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1", name="peek_secrets"))))
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         output = _output(result)
         assert "peek_secrets" not in [t["name"] for t in output[0]["tools"]]
         rejected = next(o for o in output if o["type"] == "mcp_call")
@@ -564,16 +568,16 @@ class TestApprovalRequired:
         second = await _run(
             FakeHandle([_answer_turn("9")]), branch_request(), context=_resume(_approved(_ask("mcpr_1")))
         )
-        assert executor.call_tool.call_count == 2
+        assert executor.calls.call_count == 2
         for result in (first, second):
             assert "mcp_call" in [o["type"] for o in _output(result)]
 
-        executor.call_tool.reset_mock()
+        executor.calls.reset_mock()
         results = await asyncio.gather(
             _run(FakeHandle([_answer_turn("9")]), branch_request(), context=_resume(_approved(_ask("mcpr_1")))),
             _run(FakeHandle([_answer_turn("9")]), branch_request(), context=_resume(_approved(_ask("mcpr_1")))),
         )
-        assert executor.call_tool.call_count == 2
+        assert executor.calls.call_count == 2
         for result in results:
             assert not isinstance(result[-1], ErrorResponse)
 
@@ -625,7 +629,7 @@ class TestTurnEndsAtTheClient:
         context = McpLoopContext()
         result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         output = _output(result)
         assert [o["type"] for o in output] == ["mcp_list_tools", "mcp_list_tools", "mcp_approval_request"]
         assert output[2]["name"] == "gated"
@@ -640,10 +644,10 @@ class TestTurnEndsAtTheClient:
     async def test_a_free_call_before_the_approval_runs_first(self, executor, _two_servers):
         handle = FakeHandle([_calls_turn("mcp_auto__free", "mcp_ask__gated")])
         context = McpLoopContext()
-        executor.call_tool.return_value = CallOutcome(output="ok")
+        executor.calls.return_value = CallOutcome(output="ok")
         result = await _run(handle, _req(tools=_TWO_SERVERS), context=context)
 
-        assert executor.call_tool.call_count == 1
+        assert executor.calls.call_count == 1
         output = _output(result)
         assert [o["type"] for o in output[2:]] == ["mcp_call", "mcp_approval_request"]
         assert output[2]["name"] == "free"
@@ -654,7 +658,7 @@ class TestTurnEndsAtTheClient:
         handle = FakeHandle([_calls_turn("mcp_ask__gated", "mcp_auto__free", nameless_first=True)])
         result = await _run(handle, _req(tools=_TWO_SERVERS))
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         assert [o["type"] for o in _output(result)][2:] == ["mcp_approval_request"]
         assert not any(e["type"].startswith("response.mcp_call") for e in result)
 
@@ -750,7 +754,7 @@ class TestCaps:
         request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)], max_tool_calls=0)
         result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1"))))
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         assert [o["type"] for o in _output(result)] == ["mcp_list_tools"]
         terminal = next(e for e in result if e["type"] == "response.incomplete")
         assert terminal["response"]["incomplete_details"]["reason"] == "max_tool_calls"
@@ -798,7 +802,7 @@ class TestIncompleteTurn:
 
         result = await _run(handle, _req())
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         assert handle._calls == 1
         terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
         assert terminals[0]["type"] == "response.incomplete"
@@ -851,7 +855,7 @@ class TestIncompleteTurn:
             handle, _req(tools=[{"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp"}])
         )
 
-        executor.call_tool.assert_not_called()
+        executor.calls.assert_not_called()
         terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
         assert terminals[0]["type"] == "response.incomplete"
         output = terminals[0]["response"]["output"]

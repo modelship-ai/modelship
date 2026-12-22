@@ -5,8 +5,9 @@ one, so they keep their order, and the gateway stops reading once MAX_QUEUED_BYT
 import asyncio
 import contextlib
 import json
+from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, Mapping
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from fastapi import WebSocket
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
@@ -35,29 +36,30 @@ _WIND_DOWN_S = 10.0
 _END_CALLS_S = 5.0
 
 
-class PipelineLink(Protocol):
-    """A session's calls to its pipeline's app, all routed to one replica."""
+class PipelineSession(ABC):
+    """One realtime session as the gateway sees it: the calls it makes to the pipeline replica that holds the
+    session."""
 
+    @abstractmethod
     def open(self, opening: RealtimeOpening) -> AsyncIterator[RealtimeFrame]:
         """Opens the session; its frames, while it lasts."""
-        ...
 
+    @abstractmethod
     async def send(self, key: str, frames: list[str | bytes]) -> bool:
         """Hands the client's *frames* to session *key*; False when its replica doesn't hold it."""
-        ...
 
-    async def leave(self, key: str) -> None:
+    @abstractmethod
+    async def client_left(self, key: str) -> None:
         """Tells session *key* its client left."""
-        ...
 
-    async def stop(self) -> None:
-        """Stops the session's stream."""
-        ...
+    @abstractmethod
+    async def cancel_stream(self) -> None:
+        """Stops the stream `open` returned."""
 
 
-class HandleLink:
-    """A :class:`PipelineLink` over the pipeline app's handle: every call is routed on the session's key, so
-    `StickyRouter` keeps them on the replica that took the first."""
+class ServePipelineSession(PipelineSession):
+    """A :class:`PipelineSession` reached through the pipeline app's Serve handle: every call is routed on the
+    session's key, so `StickyRouter` keeps them on the replica that took the first."""
 
     def __init__(self, handle: DeploymentHandle):
         self._handle = handle
@@ -73,10 +75,10 @@ class HandleLink:
     async def send(self, key: str, frames: list[str | bytes]) -> bool:
         return await self._handle.realtime_event.options(session_id=key).remote(key, frames)
 
-    async def leave(self, key: str) -> None:
+    async def client_left(self, key: str) -> None:
         await self._handle.realtime_close.options(session_id=key).remote(key)
 
-    async def stop(self) -> None:
+    async def cancel_stream(self) -> None:
         if self._stream is not None:
             self._stream.cancel()
 
@@ -109,32 +111,32 @@ async def _refuse(websocket: WebSocket, error: RealtimeError) -> None:
 async def serve_relay(
     websocket: WebSocket,
     pipelines: Mapping[str, dict],
-    link: Callable[[str], PipelineLink | None],
+    session_for: Callable[[str], PipelineSession | None],
     headers: dict[str, str],
     identity: str,
 ) -> None:
-    """Relays one client's session until it ends. *pipelines* is the gateway's pipeline table, and *link* the way to
-    a pipeline's app, None while it can't be reached."""
+    """Relays one client's session until it ends. *pipelines* is the gateway's pipeline table, and *session_for* opens
+    one on a pipeline's app, None while it can't be reached."""
     await websocket.accept()
     name = websocket.query_params.get("model")
     refusal = _refusal(name, pipelines)
-    found = None
+    session = None
     if refusal is None and name is not None:
-        found = link(name)
-        if found is None:
+        session = session_for(name)
+        if session is None:
             refusal = RealtimeError(message=f"Pipeline {name!r} isn't ready yet.", type="server_error")
     if refusal is not None:
         await _refuse(websocket, refusal)
         return
-    assert found is not None
+    assert session is not None
     opening = RealtimeOpening(key=random_uuid(), headers=headers, identity=identity, callers=callers_from_here())
-    await _Relay(websocket, found, opening).run()
+    await _Relay(websocket, session, opening).run()
 
 
 class _Relay:
-    def __init__(self, websocket: WebSocket, link: PipelineLink, opening: RealtimeOpening):
+    def __init__(self, websocket: WebSocket, session: PipelineSession, opening: RealtimeOpening):
         self.websocket = websocket
-        self.link = link
+        self.session = session
         self.key = opening.key
         self.opening = opening
         # the client's frames not handed over yet; closed once the client left
@@ -143,7 +145,7 @@ class _Relay:
         self._left = False
 
     async def run(self) -> None:
-        stream = self.link.open(self.opening)
+        stream = self.session.open(self.opening)
         tasks: list[asyncio.Future] = []
         code = CLOSE_FAILED
         try:
@@ -176,9 +178,9 @@ class _Relay:
         call gets its own limit, and stopping the stream doesn't depend on the first call succeeding."""
         if not self._left:
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(self._leave(), _END_CALLS_S)
+                await asyncio.wait_for(self._report_client_left(), _END_CALLS_S)
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(self.link.stop(), _END_CALLS_S)
+            await asyncio.wait_for(self.session.cancel_stream(), _END_CALLS_S)
 
     async def _pump(self, stream: AsyncIterator[RealtimeFrame]) -> int:
         """Sends the session's frames to the client until the session ends; the close code it ended with."""
@@ -197,9 +199,9 @@ class _Relay:
             logger.exception("Realtime session %s: its pipeline replica failed", self.key)
             return CLOSE_FAILED
 
-    async def _leave(self) -> None:
+    async def _report_client_left(self) -> None:
         self._left = True
-        await self.link.leave(self.key)
+        await self.session.client_left(self.key)
 
     async def _read(self) -> None:
         """Takes the client's frames as they arrive, until MAX_QUEUED_BYTES wait to be handed over."""
@@ -223,7 +225,7 @@ class _Relay:
         while True:
             frames = await self._waiting.get_all()
             try:
-                held = not frames or await self.link.send(self.key, frames)
+                held = not frames or await self.session.send(self.key, frames)
             except Exception:
                 logger.warning("Realtime session %s: its pipeline replica failed", self.key, exc_info=True)
                 return False
@@ -231,5 +233,5 @@ class _Relay:
                 logger.warning("Realtime session %s: its pipeline replica doesn't hold it any more", self.key)
                 return False
             if self._waiting.closed and self._waiting.empty:
-                await self._leave()
+                await self._report_client_left()
                 return True
