@@ -1,6 +1,6 @@
 """A realtime session's MCP calls that wait for the client's approval, through the gateway's relay to a pipeline held
 in-process: the request, answering it, rejecting it, the order of several, and what deleting items does. The model and
-the MCP app are fakes."""
+the Responses app are fakes."""
 
 from modelship.openai.protocol.responses.adapter import DENIED_CALL_RESULT
 from tests.fake_mcp_app import FakeMcpApp

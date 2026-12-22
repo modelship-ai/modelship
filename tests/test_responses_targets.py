@@ -1,5 +1,5 @@
-"""Where a `/v1/responses` turn runs (`modelship/openai/responses/targets.py`): its model or the MCP app, picked from
-the gateway's routing table."""
+"""Where a `/v1/responses` turn runs (`modelship/openai/responses/targets.py`): its model or the Responses app, picked
+from the gateway's routing table."""
 
 from unittest.mock import MagicMock
 
@@ -8,9 +8,9 @@ import pytest
 from modelship.deploy.routes import GatewayRoutes
 from modelship.openai.gateway_call import GatewayError
 from modelship.openai.protocol import ResponseObject, ResponsesRequest, create_error_response
-from modelship.openai.responses.targets import McpAppTarget, ModelTarget, TurnTargets
+from modelship.openai.responses.targets import ModelTarget, ResponsesAppTarget, TurnTargets
 from modelship.openai.responses.turn import ResponsesTurn
-from tests.conftest import route_models, wire_mcp_app
+from tests.conftest import route_models, wire_responses_app
 from tests.test_responses_turn import CALL, COMPLETED, CREATED, _history, _model
 
 MCP_TOOL = {"type": "mcp", "server_label": "dice", "server_url": "https://dice/mcp"}
@@ -62,7 +62,10 @@ class TestTargetEvents:
         model.app_name = "gw.m-1"
         app, _ = _model(CREATED, COMPLETED)
 
-        assert [item async for item in McpAppTarget(app, model).events(turn, CALL, "resp_2")] == [CREATED, COMPLETED]
+        assert [item async for item in ResponsesAppTarget(app, model).events(turn, CALL, "resp_2")] == [
+            CREATED,
+            COMPLETED,
+        ]
         model.respond.options.assert_not_called()
         args = app.respond.options.return_value.remote.call_args.args
         assert (args[1], args[3], args[4]) == ("gw.m-1", CALL, "resp_2")
@@ -75,7 +78,7 @@ class TestForRequest:
         route_models(routes, {})
         gateway = MagicMock(routes=routes)
         if app is not None:
-            wire_mcp_app(gateway, app, servers=servers)
+            wire_responses_app(gateway, app, servers=servers)
         return TurnTargets(routes)
 
     def test_a_request_without_mcp_runs_on_its_model(self):
@@ -83,19 +86,19 @@ class TestForRequest:
         target = self._targets().for_request(ResponsesRequest(model="m", input="hi"), model)
         assert target == ModelTarget(model)
 
-    def test_a_request_with_mcp_tools_runs_on_the_mcp_app(self):
+    def test_a_request_with_mcp_tools_runs_on_the_responses_app(self):
         model, app = MagicMock(), MagicMock()
         target = self._targets(app).for_request(ResponsesRequest(model="m", input="hi", tools=[MCP_TOOL]), model)
-        assert target == McpAppTarget(app, model)
+        assert target == ResponsesAppTarget(app, model)
 
-    def test_a_model_that_selects_configured_servers_runs_on_the_mcp_app(self):
+    def test_a_model_that_selects_configured_servers_runs_on_the_responses_app(self):
         model, app = MagicMock(), MagicMock()
         targets = self._targets(app, servers={"m": ["dice"]})
-        assert targets.for_request(ResponsesRequest(model="m", input="hi"), model) == McpAppTarget(app, model)
+        assert targets.for_request(ResponsesRequest(model="m", input="hi"), model) == ResponsesAppTarget(app, model)
         assert targets.mcp_labels(ResponsesRequest(model="m", input="hi")) == {"dice"}
 
     def test_mcp_tools_while_the_app_isnt_ready_are_503(self):
         targets = self._targets()
         with pytest.raises(GatewayError) as exc:
             targets.for_request(ResponsesRequest(model="m", input="hi", tools=[MCP_TOOL]), MagicMock())
-        assert (exc.value.status_code, exc.value.error_type) == (503, "mcp_not_ready")
+        assert (exc.value.status_code, exc.value.error_type) == (503, "responses_not_ready")

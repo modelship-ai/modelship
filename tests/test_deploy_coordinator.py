@@ -728,7 +728,7 @@ class TestRouting:
                 "seq": seq,
                 "apps": {"b": _app_name(_raw("b"))},
                 "pipelines": {},
-                "mcp": {"app": McpConfig().deployment_name("g"), "servers": {}},
+                "responses": {"app": McpConfig().deployment_name("g"), "servers": {}},
             }
         }
         assert coord._running["g"].state == "switching"
@@ -795,8 +795,8 @@ class TestDiff:
         receipt = await coord.submit(_request(models=[_raw("c")]))
         await _settle()
         diff = await coord.diff(receipt["id"], "g")
-        mcp_app = McpConfig().deployment_name("g")
-        assert coord._running["g"].apps == diff.touched_apps() == {_app_name(_raw("c")), mcp_app}
+        responses_app = McpConfig().deployment_name("g")
+        assert coord._running["g"].apps == diff.touched_apps() == {_app_name(_raw("c")), responses_app}
 
     async def test_only_the_running_request_has_a_diff(self, workers, held):
         with pytest.raises(ValueError, match="not running"):
@@ -1011,8 +1011,8 @@ class TestRoutingVersionMcpServers:
         selecting = {"name": "a", "model": "org/a", "usecase": "generate", "loader": "llama_server"}
         served = Served([{**selecting, "mcp_servers": ["home", "docs"]}, {**selecting, "name": "b"}])
         version = deploy_coordinator._routing_version(deploy_coordinator._routing(1, served, "g"), "g")
-        assert version["mcp"] == {"app": McpConfig().deployment_name("g"), "servers": {"a": ["home", "docs"]}}
+        assert version["responses"] == {"app": McpConfig().deployment_name("g"), "servers": {"a": ["home", "docs"]}}
 
     def test_none_without_a_committed_version(self):
         version = deploy_coordinator._routing_version(deploy_coordinator._routing(1, None, "g"), "g")
-        assert version["mcp"]["servers"] == {}
+        assert version["responses"]["servers"] == {}

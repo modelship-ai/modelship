@@ -1,9 +1,9 @@
-"""The MCP app: one Serve deployment per gateway, `<gateway>.mcp`, which runs every `/v1/responses` request with `mcp`
-tools or to a model with `mcp_servers` (`openai/mcp/loop.py`): it lists and calls the MCP servers and calls the
-request's model, and the gateway relays its stream (`openai/mcp/relay.py`). A realtime session lists and calls
+"""The Responses app: one Serve deployment per gateway, `<gateway>.responses`, which runs every `/v1/responses` request
+with `mcp` tools or to a model with `mcp_servers` (`openai/mcp/loop.py`): it lists and calls the MCP servers and calls
+the request's model, and the gateway relays its stream (`openai/mcp/relay.py`). A realtime session lists and calls
 through it one request at a time (`list_tools`, `call_tool`), naming each server by a `ServerRef` and passing the
-replicas the session came through, so a listing or a call stops once one dies. Every gateway has
-it; it autoscales from zero by default, so it holds no replica until an MCP request comes.
+replicas the session came through, so a listing or a call stops once one dies. Every gateway has it, autoscaled like
+the gateway by default.
 
 The configured servers and each model's selection come with `user_config` (`McpAppConfig`), so a change reaches the
 running replicas. A server's bearer is never in it: a replica asks the deploy coordinator for the secret by name the
@@ -41,13 +41,13 @@ from modelship.openai.mcp.servers import (
     ServerRef,
 )
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
-from modelship.utils.config_schema import McpConfig, McpServerConfig, parse_mcp_app_name
+from modelship.utils.config_schema import McpConfig, McpServerConfig, parse_responses_app_name
 
 logger = get_logger("mcp")
 
 
 @serve.deployment
-class McpDeployment:
+class ResponsesDeployment:
     async def __init__(self, config: McpConfig):
         configure_logging()
         self.config = config
@@ -58,8 +58,8 @@ class McpDeployment:
         self._credentials = Credentials(_fetch_secret)
         # the model apps this replica has called, by app name
         self._models: dict[str, DeploymentHandle] = {}
-        stamp_gateway(parse_mcp_app_name(serve.get_replica_context().app_name) or "")
-        logger.info("MCP app: ready")
+        stamp_gateway(parse_responses_app_name(serve.get_replica_context().app_name) or "")
+        logger.info("Responses app: ready")
         await report_initialised(config.name)
 
     def reconfigure(self, user_config: dict) -> None:
@@ -69,7 +69,7 @@ class McpDeployment:
         self._servers = {config.name: _configured_server(config) for config in configs}
         self._selections = {model: list(names) for model, names in user_config.get("selections", {}).items()}
         logger.info(
-            "MCP app: allowed hosts %s; configured servers %s",
+            "Responses app: allowed hosts %s; configured servers %s",
             sorted(self._egress.allowed_hosts) or "any",
             sorted(self._servers) or "none",
         )

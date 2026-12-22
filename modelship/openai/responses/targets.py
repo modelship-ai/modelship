@@ -1,6 +1,7 @@
-"""Where a ``/v1/responses`` turn runs: on its model (:class:`ModelTarget`), or on the gateway's MCP app, which calls
-the model itself, when the request has `mcp` tools or its model selects configured servers (:class:`McpAppTarget`).
-:class:`TurnTargets` picks one from the gateway's routing table, for every transport alike."""
+"""Where a ``/v1/responses`` turn runs: on its model (:class:`ModelTarget`), or on the gateway's Responses app, which
+calls the model itself, when the request has `mcp` tools or its model selects configured servers
+(:class:`ResponsesAppTarget`). :class:`TurnTargets` picks one from the gateway's routing table, for every transport
+alike."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 
 from modelship.infer.infer_config import CallContext
 from modelship.openai.gateway_call import GatewayError
-from modelship.openai.mcp.relay import run_on_mcp_app
+from modelship.openai.mcp.relay import run_on_responses_app
 from modelship.openai.mcp.spec import mcp_labels, wants_mcp
 from modelship.openai.protocol import ErrorResponse, ResponseObject, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending
@@ -57,16 +58,16 @@ class ModelTarget(TurnTarget):
 
 
 @dataclass
-class McpAppTarget(TurnTarget):
-    """The turn runs on the gateway's MCP app, which lists and calls the MCP servers and calls *model*."""
+class ResponsesAppTarget(TurnTarget):
+    """The turn runs on the gateway's Responses app, which lists and calls the MCP servers and calls *model*."""
 
-    mcp_app: DeploymentHandle
+    app: DeploymentHandle
     model: DeploymentHandle
 
     def events(
         self, turn: ResponsesTurn, call: CallContext, response_id: str | None = None
     ) -> AsyncGenerator[Any, None]:
-        return run_on_mcp_app(self.mcp_app, self.model, turn.request, turn.context, call, response_id)
+        return run_on_responses_app(self.app, self.model, turn.request, turn.context, call, response_id)
 
 
 class TurnTargets:
@@ -81,19 +82,19 @@ class TurnTargets:
         return mcp_labels(request) | set(self._configured(request.model))
 
     def for_request(self, request: ResponsesRequest, model: DeploymentHandle) -> TurnTarget:
-        """Where *request* runs, *model* being its model's handle. The MCP app runs it when it has `mcp` tools or its
-        model selects configured servers; 503 while that app isn't ready, which is ready at zero replicas too, the
-        request then waiting for one to start. Called after every check of the request itself, so the MCP app's
+        """Where *request* runs, *model* being its model's handle. The Responses app runs it when it has `mcp` tools or
+        its model selects configured servers; 503 while that app isn't ready, which is ready at zero replicas too, the
+        request then waiting for one to start. Called after every check of the request itself, so the Responses app's
         readiness never hides a request error."""
         if not wants_mcp(request) and not self._configured(request.model):
             return ModelTarget(model)
-        mcp_app = self._routes.mcp.handle()
-        if mcp_app is None:
-            raise GatewayError(HTTPStatus.SERVICE_UNAVAILABLE, "mcp not ready", "mcp_not_ready")
-        return McpAppTarget(mcp_app, model)
+        app = self._routes.responses.handle()
+        if app is None:
+            raise GatewayError(HTTPStatus.SERVICE_UNAVAILABLE, "responses not ready", "responses_not_ready")
+        return ResponsesAppTarget(app, model)
 
     def _configured(self, model: str | None) -> list[str]:
-        return self._routes.mcp.servers(model)
+        return self._routes.responses.servers(model)
 
 
 async def _model_events(stream: DeploymentResponseGenerator[Any]) -> AsyncGenerator[Any, None]:
@@ -106,4 +107,4 @@ async def _model_events(stream: DeploymentResponseGenerator[Any]) -> AsyncGenera
             yield item
 
 
-__all__ = ["McpAppTarget", "ModelTarget", "TurnTarget", "TurnTargets"]
+__all__ = ["ModelTarget", "ResponsesAppTarget", "TurnTarget", "TurnTargets"]

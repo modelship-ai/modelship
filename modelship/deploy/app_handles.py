@@ -1,5 +1,5 @@
 """Serve handles by app name, for a replica that calls the apps its gateway's routing table names: the models, the
-pipelines and the MCP app. `GatewayRoutes` (`modelship/deploy/routes.py`) holds one and keeps it to the apps the
+pipelines and the Responses app. `GatewayRoutes` (`modelship/deploy/routes.py`) holds one and keeps it to the apps the
 table names."""
 
 from ray import serve

@@ -1,14 +1,14 @@
-"""`AppMcpCalls`: a replica's calls to the gateway's MCP app. No I/O; the app's handle is a fake."""
+"""`AppMcpCalls`: a replica's calls to the gateway's Responses app. No I/O; the app's handle is a fake."""
 
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from modelship.deploy.responses_route import ResponsesRoute
 from modelship.infer.callers import Caller
 from modelship.infer.pipelines.realtime.mcp.app_calls import AppMcpCalls
 from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome, ServerListing
 from modelship.openai.mcp.policy import ToolPolicy
-from modelship.openai.mcp.route import McpRoute
 from modelship.openai.mcp.servers import ClientServerRef, ClientTarget, ConfiguredServerRef
 
 REF = ClientServerRef("home", ClientTarget("https://ha.example/mcp"))
@@ -16,7 +16,7 @@ CALLERS = (Caller("gateway-replica", "gateway-handle"), Caller("pipeline-replica
 
 
 def _route(handle) -> MagicMock:
-    route = MagicMock(spec=McpRoute)
+    route = MagicMock(spec=ResponsesRoute)
     route.handle.return_value = handle
     route.servers.return_value = ["docs"]
     return route
@@ -46,8 +46,8 @@ async def test_without_an_app_a_listing_and_a_call_fail_with_the_reason():
     calls = AppMcpCalls(_route(None))
     listing = await calls.list_tools(REF)
     outcome = await calls.call_tool(REF, "read", "{}", None)
-    assert listing.outcome.error == "the MCP app isn't reachable."
-    assert outcome.error == "the MCP app isn't reachable."
+    assert listing.outcome.error == "the Responses app isn't reachable."
+    assert outcome.error == "the Responses app isn't reachable."
     assert outcome.failure is not None and outcome.failure.kind == "tool_execution_error"
 
 

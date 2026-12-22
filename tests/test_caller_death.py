@@ -1,6 +1,7 @@
 """A call stops when a replica it came through dies: a model call (`ModelDeployment._serve`), an MCP response
-(`McpDeployment.respond`), an MCP listing or tool call (`McpDeployment.list_tools`, `call_tool`) and a realtime session
-(`RealtimePipeline.realtime`), each through its `CallerGuard`; and the callers a call carries (`CallContext.via`)."""
+(`ResponsesDeployment.respond`), an MCP listing or tool call (`ResponsesDeployment.list_tools`, `call_tool`) and a
+realtime session (`RealtimePipeline.realtime`), each through its `CallerGuard`; and the callers a call carries
+(`CallContext.via`)."""
 
 import asyncio
 from unittest.mock import MagicMock, patch
@@ -8,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from ray.exceptions import ActorDiedError
 
-from modelship.infer import caller_guard, callers, mcp_deployment
+from modelship.infer import caller_guard, callers, responses_deployment
 from modelship.infer.caller_watch import CallerWatch
 from modelship.infer.callers import Caller, callers_from_here
 from modelship.infer.infer_config import CallContext
@@ -19,9 +20,9 @@ from modelship.infer.pipelines.relay import RealtimeOpened, RealtimeOpening
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.servers import ClientServerRef, ClientTarget
 from modelship.openai.protocol import ResponsesRequest
-from tests.test_mcp_app import _replica
 from tests.test_pipeline_replica import CHAT as _CHAT
 from tests.test_pipeline_replica import _Routes
+from tests.test_responses_app import _replica
 
 _ModelDeployment = ModelDeployment.func_or_class
 TICK = 0.01
@@ -147,11 +148,11 @@ class TestAnMcpResponse:
     @pytest.mark.asyncio
     async def test_a_dead_caller_stops_the_response(self, pings, monkeypatch):
         held = _Held()
-        monkeypatch.setattr(mcp_deployment, "stream_mcp_response", lambda *args, **kwargs: held.stream())
+        monkeypatch.setattr(responses_deployment, "stream_mcp_response", lambda *args, **kwargs: held.stream())
         call = CallContext({}, "req-1", "anon", (GATEWAY,))
         request = ResponsesRequest(model="m", input="hi")
 
-        with patch.object(mcp_deployment.serve, "get_app_handle", return_value=MagicMock()):
+        with patch.object(responses_deployment.serve, "get_app_handle", return_value=MagicMock()):
             items = asyncio.ensure_future(_collect(_replica().respond(request, "gw.m-1", McpLoopContext(), call)))
             await held.started.wait()
             pings.dead.add("gateway-handle")
@@ -166,11 +167,11 @@ class TestAnMcpResponse:
             forwarded.append(call)
             yield "done"
 
-        monkeypatch.setattr(mcp_deployment, "stream_mcp_response", respond)
-        monkeypatch.setattr(mcp_deployment, "this_replica", lambda: PIPELINE)
+        monkeypatch.setattr(responses_deployment, "stream_mcp_response", respond)
+        monkeypatch.setattr(responses_deployment, "this_replica", lambda: PIPELINE)
         call = CallContext({}, "req-1", "anon", (GATEWAY,))
 
-        with patch.object(mcp_deployment.serve, "get_app_handle", return_value=MagicMock()):
+        with patch.object(responses_deployment.serve, "get_app_handle", return_value=MagicMock()):
             request = ResponsesRequest(model="m", input="hi")
             await _collect(_replica().respond(request, "gw.m-1", McpLoopContext(), call))
         assert forwarded[0].callers == (GATEWAY, PIPELINE)
@@ -183,7 +184,7 @@ class TestAnMcpListingOrCall:
     @pytest.mark.asyncio
     async def test_a_dead_caller_stops_a_listing(self, pings, monkeypatch):
         held = _Held()
-        monkeypatch.setattr(mcp_deployment, "list_offered", lambda *args: held.result())
+        monkeypatch.setattr(responses_deployment, "list_offered", lambda *args: held.result())
         listing = asyncio.ensure_future(_replica().list_tools(REF, callers=(GATEWAY, PIPELINE)))
         await held.started.wait()
         pings.dead.add("pipeline-handle")
@@ -195,7 +196,7 @@ class TestAnMcpListingOrCall:
         held = _Held()
         executor = MagicMock()
         executor.return_value.call_tool = lambda *args: held.result()
-        monkeypatch.setattr(mcp_deployment, "LocalExecutor", executor)
+        monkeypatch.setattr(responses_deployment, "LocalExecutor", executor)
         outcome = asyncio.ensure_future(_replica().call_tool(REF, "roll", "{}", callers=(GATEWAY, PIPELINE)))
         await held.started.wait()
         pings.dead.add("gateway-handle")

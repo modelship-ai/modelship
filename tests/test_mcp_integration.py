@@ -70,7 +70,7 @@ def dice_server():
         yield url
 
 
-# The test exercises the gateway and the MCP app, not a loader: llama_server runs it on every variant.
+# The test exercises the gateway and the Responses app, not a loader: llama_server runs it on every variant.
 _MODEL = MODEL_CONFIGS["chat-llama-server-plain"]
 
 
@@ -243,7 +243,7 @@ _SMALL_CONTEXT = {
 @pytest.mark.integration
 @pytest.mark.llama_server
 class TestMcpRefusalIntegration:
-    """A model's refusal once a streamed response has begun, through the real gateway and MCP app."""
+    """A model's refusal once a streamed response has begun, through the real gateway and Responses app."""
 
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer, dice_server):

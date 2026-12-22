@@ -70,7 +70,7 @@ class McpServer:
 
 @dataclass(frozen=True)
 class ClientServerRef:
-    """How a caller outside the MCP app names a server a client gave: its label, where it is (credentials
+    """How a caller outside the Responses app names a server a client gave: its label, where it is (credentials
     included) and the policy its tools follow."""
 
     label: str
@@ -80,7 +80,7 @@ class ClientServerRef:
 
 @dataclass(frozen=True)
 class ConfiguredServerRef:
-    """How a caller outside the MCP app names a server of the operator's ``mcp.servers``: by name only; the app
+    """How a caller outside the Responses app names a server of the operator's ``mcp.servers``: by name only; the app
     holds its URL, policy and secret."""
 
     name: str

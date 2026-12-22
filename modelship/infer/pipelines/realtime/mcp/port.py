@@ -1,4 +1,4 @@
-"""How a session reaches MCP servers: through the gateway's MCP app, which checks egress, holds the operator's
+"""How a session reaches MCP servers: through the gateway's Responses app, which checks egress, holds the operator's
 configured servers and their secrets, and does every request. The pipeline replica implements it
 (`mcp/app_calls.py`), so a session never touches Ray."""
 

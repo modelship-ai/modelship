@@ -1,4 +1,5 @@
-"""`McpListings`: what a session keeps of a server's tools while it lists it again. No I/O; the MCP app is a fake."""
+"""`McpListings`: what a session keeps of a server's tools while it lists it again. No I/O; the Responses app is a
+fake."""
 
 import asyncio
 

@@ -18,7 +18,14 @@ from modelship.deploy.actor_options import build_cache_env_vars, build_deploymen
 from modelship.deploy.config import resolve_all_model_sources
 from modelship.deploy.diff import Diff, Rescale, ServiceConfig
 from modelship.deploy.ledger import DeployRequest, Served, to_config
-from modelship.deploy.strategy import LiveApp, live_app, rescale_app, submit_app, submit_service_app, update_mcp_app
+from modelship.deploy.strategy import (
+    LiveApp,
+    live_app,
+    rescale_app,
+    submit_app,
+    submit_service_app,
+    update_responses_app,
+)
 from modelship.infer.infer_config import ModelshipConfig, ModelshipModelConfig
 from modelship.logging import configure_logging, get_logger, serve_logging_config
 from modelship.state import state_store_env_var
@@ -151,7 +158,7 @@ def roll_back(
     switch_timeout: float,
 ) -> list[str]:
     """Routes the gateway back to its committed version, deletes each of its apps that version doesn't name, gives
-    the apps it names that version's replica-count fields, and the MCP app that version's block."""
+    the apps it names that version's replica-count fields, and the Responses app that version's block."""
     routing = ledger.reset_routing(gateway_name)
     if switching and not replicas.wait_switched(gateway_name, routing, switch_timeout):
         logger.warning(
@@ -166,14 +173,14 @@ def roll_back(
     if diff.leftovers:
         logger.info("Rolling back gateway %s: deleting %s", gateway_name, ", ".join(diff.leftovers))
     delete_apps(diff.leftovers, read_until_readable)
-    restore_live(gateway_name, _live_changes(gateway_name, diff.rescales(), diff.mcp_steps.updates))
+    restore_live(gateway_name, _live_changes(gateway_name, diff.rescales(), diff.responses_steps.updates))
     return diff.leftovers
 
 
 @dataclass(frozen=True)
 class _LiveChange:
     """A re-submit of a live app under its version, which keeps its running replicas: a rescale, or an update of
-    the MCP app's block."""
+    the Responses app's block."""
 
     kind: AppKind
     name: str
@@ -198,10 +205,10 @@ def _live_changes(gateway_name: str, rescales: list[Rescale], updates: list[McpC
         app = config.deployment_name(gateway_name)
         changes.append(
             _LiveChange(
-                AppKind.mcp,
+                AppKind.responses,
                 config.name,
                 app,
-                lambda live, app=app, config=config: update_mcp_app(app, live, config, serve_logging_config()),
+                lambda live, app=app, config=config: update_responses_app(app, live, config, serve_logging_config()),
                 "updated",
             )
         )
@@ -295,8 +302,8 @@ class Run:
         self._lines = diff.lines()
         for kind, actions in self._actions_by_kind(diff):
             for name, action in actions.items():
-                # every request decides on the MCP app, so it is reported only when changed
-                if action != "remove" and not (kind is AppKind.mcp and action == "keep"):
+                # every request decides on the Responses app, so it is reported only when changed
+                if action != "remove" and not (kind is AppKind.responses and action == "keep"):
                     self._results[kind.label(name)] = _STARTS_AS[action]
         self._log(diff)
 
@@ -311,8 +318,8 @@ class Run:
             delete_apps(diff.retired, self._read)
         self._bring_up(diff.deploys, AppKind.model)
         self._rescale(diff.scale_ups)
-        self._bring_up(diff.mcp_steps.deploys, AppKind.mcp)
-        self._change_live(_live_changes(request.gateway, [], diff.mcp_steps.updates))
+        self._bring_up(diff.responses_steps.deploys, AppKind.responses)
+        self._change_live(_live_changes(request.gateway, [], diff.responses_steps.updates))
         self._bring_up(diff.pipeline_steps.deploys, AppKind.pipeline)
         self._rescale(diff.pipeline_steps.rescales)
         if diff.commits:
@@ -328,7 +335,7 @@ class Run:
     def _actions_by_kind(diff: Diff) -> list[tuple[AppKind, dict[str, str]]]:
         return [
             (AppKind.model, diff.actions),
-            (AppKind.mcp, diff.mcp_steps.actions),
+            (AppKind.responses, diff.responses_steps.actions),
             (AppKind.pipeline, diff.pipeline_steps.actions),
         ]
 
@@ -485,7 +492,7 @@ class Run:
 
     def _fail(self, kind: AppKind, name: str, reason: str) -> NoReturn:
         self._results[kind.label(name)] = f"failed: {reason}"
-        what = "the mcp app" if kind is AppKind.mcp else f"{kind.value} {name!r}"
+        what = "the responses app" if kind is AppKind.responses else f"{kind.value} {name!r}"
         raise RequestFailedError(f"{what}: {reason}")
 
     def _switch_and_commit(self, served: Served) -> None:

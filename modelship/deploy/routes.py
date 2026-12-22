@@ -1,7 +1,7 @@
 """A replica's view of its gateway's routing: the model -> app table the gateway coordinator computes, the models the
-gateway expects, its pipelines and its MCP app. Gateway replicas and pipeline replicas each hold one, which follows
-the coordinator's changes and reports, on every poll, the routing version its table was built from, so a deploy's
-switch waits for every replica that routes."""
+gateway expects, its pipelines and its Responses app. Gateway replicas and pipeline replicas each hold one, which
+follows the coordinator's changes and reports, on every poll, the routing version its table was built from, so a
+deploy's switch waits for every replica that routes."""
 
 import asyncio
 from abc import ABC, abstractmethod
@@ -11,8 +11,8 @@ from typing import Any, Literal, cast
 from ray.serve.handle import DeploymentHandle
 
 from modelship.deploy.app_handles import AppHandles
+from modelship.deploy.responses_route import ResponsesRoute
 from modelship.logging import get_logger
-from modelship.openai.mcp.route import McpRoute
 
 logger = get_logger("routing")
 
@@ -57,7 +57,7 @@ class GatewayRoutes:
         self._expected: list[str] = []
         # pipeline name -> {"config": raw pipeline, "app": its app, "ready": whether it can serve}
         self._pipelines: dict[str, dict] = {}
-        self.mcp = McpRoute(self._handles)
+        self.responses = ResponsesRoute(self._handles)
         self._generation = 0
         self._routing: int | None = None
         self._coordinator: Any = None
@@ -136,7 +136,7 @@ class GatewayRoutes:
         """Takes *snapshot*'s table. An app that can't be reached yet stays out and the call raises, with the
         generation where it was, so the next poll asks for the table again. Await-free, so a request never sees half
         a table."""
-        self.mcp.update(snapshot.get("mcp"))
+        self.responses.update(snapshot.get("responses"))
         self._expected = list(snapshot.get("expected", []))
         self._pipelines = dict(snapshot.get("pipelines", {}))
         models: dict[str, str] = {}
@@ -152,8 +152,8 @@ class GatewayRoutes:
         self._log_changes(models)
         self._models = models
         live = set(models.values()) | {route["app"] for route in self._pipelines.values()}
-        if (mcp_app := self.mcp.app()) is not None:
-            live.add(mcp_app)
+        if (responses_app := self.responses.app()) is not None:
+            live.add(responses_app)
         self._handles.keep(live)
         if failed:
             raise RuntimeError(f"apps not reachable yet: {failed}")

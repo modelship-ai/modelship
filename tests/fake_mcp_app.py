@@ -1,4 +1,5 @@
-"""`FakeMcpApp`: the gateway's MCP app as a realtime session sees it, answering from tools it was given. No I/O."""
+"""`FakeMcpApp`: the gateway's Responses app as a realtime session sees it, answering from tools it was given.
+No I/O."""
 
 import asyncio
 from dataclasses import dataclass, field

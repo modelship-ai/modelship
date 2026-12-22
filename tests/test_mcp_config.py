@@ -6,8 +6,9 @@ import pytest
 from pydantic import ValidationError
 
 from modelship import launcher
-from modelship.deploy.actor_options import MCP_GRACEFUL_SHUTDOWN_S, build_mcp_deployment_options
+from modelship.deploy.actor_options import RESPONSES_GRACEFUL_SHUTDOWN_S, build_responses_deployment_options
 from modelship.deploy.config import parse_raw_mcp, resolve_input_mcp, validate_models
+from modelship.deploy.gateway_sizing import GATEWAY_SIZING_ENV_VARS, gateway_sizing
 from modelship.deploy.strategy import serve_scaling
 from modelship.utils.cli import parse_args
 from modelship.utils.config_schema import (
@@ -16,12 +17,12 @@ from modelship.utils.config_schema import (
     McpConfig,
     ModelshipConfig,
     app_kind,
-    mcp_app_name,
     parse_deployment_name,
     parse_gateway_app_name,
-    parse_mcp_app_name,
     parse_pipeline,
     parse_pipeline_app_name,
+    parse_responses_app_name,
+    responses_app_name,
 )
 from modelship.utils.model_flags import flag_locations
 
@@ -38,11 +39,13 @@ class TestDefaults:
     def test_no_block_or_an_empty_one_is_the_defaults(self, mcp):
         assert _config([_EMBED], mcp).mcp == McpConfig()
 
-    def test_the_default_autoscales_from_zero_to_four(self):
-        mcp = McpConfig()
-        assert mcp.autoscaling_config == AutoscalingConfig(min_replicas=0, max_replicas=4)
-        assert serve_scaling(mcp)["min_replicas"] == 0
-        assert mcp.autoscaling_config.initial_replicas is None
+    def test_the_default_is_the_gateways_sizing(self, monkeypatch):
+        for name in GATEWAY_SIZING_ENV_VARS:
+            monkeypatch.delenv(name, raising=False)
+        mcp, gateway = McpConfig(), gateway_sizing()
+        assert mcp.autoscaling_config == AutoscalingConfig(min_replicas=1, max_replicas=4, target_ongoing_requests=64)
+        assert mcp.autoscaling_config.to_serve_dict() == gateway["autoscaling_config"]
+        assert mcp.max_ongoing_requests == gateway["max_ongoing_requests"]
 
     def test_num_replicas_alone_pins_the_count(self):
         assert serve_scaling(McpConfig(num_replicas=2)) == {"num_replicas": 2}
@@ -80,32 +83,32 @@ class TestSchema:
 
 
 class TestAppName:
-    def test_it_reads_back_as_the_mcp_app_and_nothing_else(self):
+    def test_it_reads_back_as_the_responses_app_and_nothing_else(self):
         name = McpConfig().deployment_name("modelship")
-        assert name == mcp_app_name("modelship") == "modelship.mcp"
+        assert name == responses_app_name("modelship") == "modelship.responses"
         assert McpConfig(node_selector={"rack": "r1"}).deployment_name("modelship") == name
-        assert parse_mcp_app_name(name) == "modelship"
+        assert parse_responses_app_name(name) == "modelship"
         assert parse_deployment_name(name) is None
         assert parse_pipeline_app_name(name) is None
-        assert parse_gateway_app_name(name) == ("modelship", "mcp")
-        assert app_kind(name) is AppKind.mcp
+        assert parse_gateway_app_name(name) == ("modelship", "responses")
+        assert app_kind(name) is AppKind.responses
 
-    def test_a_model_named_mcp_is_a_model(self):
-        raw = {**_EMBED, "name": "mcp"}
+    def test_a_model_named_responses_is_a_model(self):
+        raw = {**_EMBED, "name": "responses"}
         name = _config([raw]).models[0].deployment_name("modelship")
-        assert parse_mcp_app_name(name) is None
+        assert parse_responses_app_name(name) is None
         assert app_kind(name) is AppKind.model
 
     def test_a_pipeline_named_mcp_is_a_pipeline(self):
         name = parse_pipeline({"name": "mcp", "type": "realtime", "realtime_config": {"llm": "a"}}).deployment_name("g")
-        assert parse_mcp_app_name(name) is None
+        assert parse_responses_app_name(name) is None
         assert app_kind(name) is AppKind.pipeline
 
     def test_labels(self):
-        assert (AppKind.model.label("a"), AppKind.pipeline.label("v"), AppKind.mcp.label("mcp")) == (
+        assert (AppKind.model.label("a"), AppKind.pipeline.label("v"), AppKind.responses.label("mcp")) == (
             "a",
             "pipeline v",
-            "mcp app",
+            "responses app",
         )
 
 
@@ -205,17 +208,17 @@ class TestYaml:
 
 class TestActorOptions:
     def test_no_cpu_or_gpu_and_any_variant(self):
-        opts = build_mcp_deployment_options(McpConfig(max_ongoing_requests=50), {})
+        opts = build_responses_deployment_options(McpConfig(max_ongoing_requests=50), {})
         actor = opts["ray_actor_options"]
         assert (actor["num_gpus"], actor["num_cpus"]) == (0, 0)
         assert "label_selector" not in actor
         assert opts["max_ongoing_requests"] == 50
 
     def test_its_node_selector_alone_narrows_it(self):
-        opts = build_mcp_deployment_options(McpConfig(node_selector={"modelship/hostname": "head"}), {})
+        opts = build_responses_deployment_options(McpConfig(node_selector={"modelship/hostname": "head"}), {})
         assert opts["ray_actor_options"]["label_selector"] == {"modelship/hostname": "head"}
 
     def test_its_settings_go_in_user_config_and_a_response_outlives_a_stop(self):
-        opts = build_mcp_deployment_options(McpConfig(allowed_hosts=["ha.lan"]), {})
+        opts = build_responses_deployment_options(McpConfig(allowed_hosts=["ha.lan"]), {})
         assert opts["user_config"] == {"allowed_hosts": ["ha.lan"], "servers": []}
-        assert opts["graceful_shutdown_timeout_s"] == MCP_GRACEFUL_SHUTDOWN_S == 600
+        assert opts["graceful_shutdown_timeout_s"] == RESPONSES_GRACEFUL_SHUTDOWN_S == 600

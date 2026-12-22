@@ -1,5 +1,5 @@
-"""The gateway's side of a ``/v1/responses`` request with ``mcp`` tools: the MCP app runs it
-(``mcp/loop.py``, ``infer/mcp_deployment.py``) and this relays its stream, for ``ResponsesTurn.events``, as what a
+"""The gateway's side of a ``/v1/responses`` request with ``mcp`` tools: the Responses app runs it
+(``mcp/loop.py``, ``infer/responses_deployment.py``) and this relays its stream, for ``ResponsesTurn.events``, as what a
 model's stream gives the gateway's three transports (HTTP, background, WebSocket): event dicts when
 ``request.stream`` is truthy, a single ``ResponseObject`` when falsy, an ``ErrorResponse`` first for a refusal.
 """
@@ -28,8 +28,10 @@ logger = get_logger("openai.mcp.relay")
 FIRST_ITEM_TIMEOUT_S = 30
 
 
-def mcp_not_ready() -> ErrorResponse:
-    return create_error_response("mcp not ready", err_type="api_error", status_code=HTTPStatus.SERVICE_UNAVAILABLE)
+def responses_not_ready() -> ErrorResponse:
+    return create_error_response(
+        "responses not ready", err_type="api_error", status_code=HTTPStatus.SERVICE_UNAVAILABLE
+    )
 
 
 async def relay_events(
@@ -53,7 +55,7 @@ async def relay_events(
         yield ResponseObject.model_validate(terminal)
 
 
-async def run_on_mcp_app(
+async def run_on_responses_app(
     app: DeploymentHandle,
     model: DeploymentHandle,
     request: ResponsesRequest,
@@ -74,10 +76,10 @@ async def run_on_mcp_app(
         try:
             first = await asyncio.wait_for(anext(items), FIRST_ITEM_TIMEOUT_S)
         except TimeoutError:
-            logger.warning("MCP app sent nothing in %d s for request %s", FIRST_ITEM_TIMEOUT_S, req_id)
+            logger.warning("Responses app sent nothing in %d s for request %s", FIRST_ITEM_TIMEOUT_S, req_id)
             # before the yield: a caller that stops at an error never resumes or closes this generator
             items.cancel()
-            yield mcp_not_ready()
+            yield responses_not_ready()
             return
         except StopAsyncIteration:
             return
@@ -92,4 +94,4 @@ async def _prepend(first: Any, rest: AsyncIterator[Any]) -> AsyncGenerator[Any, 
         yield item
 
 
-__all__ = ["FIRST_ITEM_TIMEOUT_S", "mcp_not_ready", "relay_events", "run_on_mcp_app"]
+__all__ = ["FIRST_ITEM_TIMEOUT_S", "relay_events", "responses_not_ready", "run_on_responses_app"]

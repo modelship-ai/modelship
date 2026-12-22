@@ -23,7 +23,7 @@ from modelship.openai.protocol import create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 from modelship.openai.responses.websocket import ResponsesSocket
 from modelship.state import MemoryStoreActor
-from tests.conftest import CancellableStream, InProcessMcpApp, build_gateway, route_models, wire_mcp_app
+from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
 from tests.test_mcp_loop import _created, _in_progress, _message_events, _tool_call_events
 from tests.test_mcp_loop import _terminal as _inner_terminal
 
@@ -75,7 +75,7 @@ def _wire(api, model: str, gen):
     handle = MagicMock()
     handle.respond.options.return_value.remote.return_value = CancellableStream(gen)
     route_models(api, {model: handle})
-    wire_mcp_app(api, InProcessMcpApp(handle))
+    wire_responses_app(api, InProcessResponsesApp(handle))
     return handle
 
 
@@ -185,13 +185,13 @@ class TestWsTurns:
         assert ws.types == ["response.completed"]
 
     @pytest.mark.asyncio
-    async def test_mcp_tool_routes_through_the_mcp_app_not_handle_respond(self, api):
+    async def test_mcp_tool_routes_through_the_responses_app_not_handle_respond(self, api):
         handle = _wire(api, "m", _events())  # unused if wiring is correct
         app = MagicMock()
         app.respond.options.return_value.remote.side_effect = lambda *args: _events(
             {"type": "response.created", "sequence_number": 0}, McpOutcome(asked=None), _terminal("resp_mcp")
         )
-        wire_mcp_app(api, app)
+        wire_responses_app(api, app)
         ws = _FakeWebSocket()
 
         frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "https://x"}], store=False)
@@ -204,14 +204,14 @@ class TestWsTurns:
     @pytest.mark.asyncio
     async def test_mcp_tools_get_an_error_frame_while_the_app_isnt_ready(self, api):
         _wire(api, "m", _events())
-        api.routes.mcp.update({"app": "gw.mcp", "ready": False})
+        api.routes.responses.update({"app": "gw.responses", "ready": False})
         ws = _FakeWebSocket()
 
         frame = _frame(tools=[{"type": "mcp", "server_label": "s", "server_url": "https://x"}], store=False)
         await _turn(api, ws, frame, {}, "req-1")
 
         assert ws.types == ["error"]
-        assert (ws.events[0]["status"], ws.events[0]["error"]["message"]) == (503, "mcp not ready")
+        assert (ws.events[0]["status"], ws.events[0]["error"]["message"]) == (503, "responses not ready")
 
 
 class TestMcpRefusal:
@@ -385,7 +385,7 @@ class TestPreviousResponseIdResolution:
         _wire(api, "m", _events())
         app = MagicMock()
         app.respond.options.return_value.remote.side_effect = respond
-        wire_mcp_app(api, app)
+        wire_responses_app(api, app)
         ws = _FakeWebSocket()
         conn_cache: dict = {}
         for n, previous in enumerate([None, "resp_1", "resp_2"]):

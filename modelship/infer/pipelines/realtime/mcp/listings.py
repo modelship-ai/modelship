@@ -1,5 +1,5 @@
-"""The listings of a session's MCP servers: each label's tools, listed through the MCP app and kept while the server
-is the same one. A `session.update` lists its entries again, and a listing's events are the Realtime API's
+"""The listings of a session's MCP servers: each label's tools, listed through the Responses app and kept while the
+server is the same one. A `session.update` lists its entries again, and a listing's events are the Realtime API's
 `mcp_list_tools` item and its `in_progress`, `completed` and `failed` events."""
 
 import asyncio
@@ -53,7 +53,7 @@ class Listing:
         return self.policy.filter(self.tools)
 
     def server(self, label: str) -> McpServer:
-        """The server as an offer names it. A configured server's address and credentials stay in the MCP app: the
+        """The server as an offer names it. A configured server's address and credentials stay in the Responses app: the
         session knows its name and policy."""
         if isinstance(self.ref, ClientServerRef):
             return McpServer(label, self.ref.target, self.policy, description=self.description)

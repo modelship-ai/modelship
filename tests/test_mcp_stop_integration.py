@@ -1,4 +1,4 @@
-"""A `/v1/responses` request to a model with a configured MCP server runs in the gateway's MCP app: a client that
+"""A `/v1/responses` request to a model with a configured MCP server runs in the gateway's Responses app: a client that
 leaves, or cancels a background response, stops the app's MCP call and its model call; a gateway replica that dies
 mid-response stops both too; and an app replica that dies mid-response fails the response, stops its model call and
 is replaced for the next request."""
@@ -34,7 +34,7 @@ class _SlowServer:
         self.url, self.started = url, started
 
     def open_calls(self) -> int:
-        """The server's established connections: a call the MCP app hasn't closed."""
+        """The server's established connections: a call the Responses app hasn't closed."""
         return sum(
             conn.laddr.port == _PORT and conn.status == psutil.CONN_ESTABLISHED
             for conn in psutil.net_connections(kind="tcp")
@@ -101,9 +101,9 @@ def _background(body: dict):
         httpx.post(f"{OPENAI_API_BASE}/responses/{resp.json()['id']}/cancel", timeout=30).raise_for_status()
 
 
-def _mcp_replica() -> dict:
-    """The MCP app's one running replica."""
-    (deployment,) = serve_apps()["modelship.mcp"]["deployments"].values()
+def _responses_replica() -> dict:
+    """The Responses app's one running replica."""
+    (deployment,) = serve_apps()["modelship.responses"]["deployments"].values()
     (replica,) = (replica for replica in deployment["replicas"] if replica["state"] == "RUNNING")
     return replica
 
@@ -127,7 +127,7 @@ class TestAnMcpResponseStops:
         with drop(_calling(slow_server)):
             assert slow_server.started.wait(60), "the model never called the tool"
             assert slow_server.open_calls() >= 1
-        assert _poll(lambda: slow_server.open_calls() == 0, _CALL_ENDS_WITHIN_S), "the MCP app kept the call open"
+        assert _poll(lambda: slow_server.open_calls() == 0, _CALL_ENDS_WITHIN_S), "the Responses app kept the call open"
 
     @pytest.mark.parametrize("drop", [_stream, _websocket, _background], ids=["stream", "websocket", "background"])
     def test_a_client_that_leaves_stops_the_model_call(self, slow_server, drop):
@@ -145,7 +145,7 @@ class TestAnMcpResponseStops:
                 closed = _poll(lambda: slow_server.open_calls() == 0, _CALL_ENDS_WITHIN_S)
         finally:
             wait_replaced(GATEWAY_APP, killed, 2)
-        assert closed, "the MCP app kept the call open for a dead gateway replica"
+        assert closed, "the Responses app kept the call open for a dead gateway replica"
 
     def test_a_dead_gateway_replica_stops_the_model_call(self, slow_server):
         killed: set[str] = set()
@@ -165,7 +165,7 @@ class TestAnMcpResponseStops:
             lines = resp.iter_lines()
             next(line for line in lines if line.startswith("data: "))
             assert _poll(lambda: _llama_processing() >= 1, 60), "the request never reached the engine"
-            killed = _mcp_replica()
+            killed = _responses_replica()
             psutil.Process(killed["pid"]).kill()
             events = [line for line in lines if line.startswith("data: ")]
         assert not any('"response.completed"' in event for event in events), "a dead app's response completed"
@@ -175,4 +175,4 @@ class TestAnMcpResponseStops:
         resp = httpx.post(f"{OPENAI_API_BASE}/responses", json=short, timeout=120)
         assert resp.status_code == 200, resp.text
         assert resp.json()["output"][0]["type"] == "mcp_list_tools"
-        assert _mcp_replica()["replica_id"] != killed["replica_id"]
+        assert _responses_replica()["replica_id"] != killed["replica_id"]

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from modelship.deploy.responses_route import ResponsesRoute
 from modelship.infer import base_infer
 from modelship.infer.deployment_base import DeploymentBase
 from modelship.infer.model_deployment import ModelDeployment
@@ -16,7 +17,6 @@ from modelship.infer.pipelines import relay
 from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline, RelayChannel
 from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, RealtimeOpening
-from modelship.openai.mcp.route import McpRoute
 from modelship.openai.protocol import ErrorInfo, ErrorResponse, SttStreamOptions, SttStreamText
 from modelship.utils import downloads, smart_turn
 from modelship.utils.config_schema import RealtimePipelineConfig
@@ -83,7 +83,7 @@ class TestRelayChannel:
 class _Routes:
     def __init__(self, ready: bool = True) -> None:
         self._ready = ready
-        self.mcp = McpRoute()
+        self.responses = ResponsesRoute()
 
     async def ready(self) -> bool:
         return self._ready

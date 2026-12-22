@@ -1,4 +1,5 @@
-"""Counts the replicas of each model, pipeline and MCP app that die before running, and decides which apps to stop.
+"""Counts the replicas of each model, pipeline and Responses app that die before running, and decides which apps to
+stop.
 
 Used by the deploy coordinator. Serve gives up on a deployment by itself only until one of its replicas has run;
 after that it restarts a replica that dies in its constructor forever, so the deploy coordinator stops an app no

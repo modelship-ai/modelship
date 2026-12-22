@@ -172,8 +172,8 @@ class RealtimePipeline(BasePipeline):
         )
 
     def _mcp(self, opening: RealtimeOpening) -> McpCalls:
-        """How the session *opening* reaches MCP servers: through the gateway's MCP app."""
-        return AppMcpCalls(self.routes.mcp, self._callers(opening))
+        """How the session *opening* reaches MCP servers: through the gateway's Responses app."""
+        return AppMcpCalls(self.routes.responses, self._callers(opening))
 
     def _calls(self, opening: RealtimeOpening) -> PipelineCalls:
         """How the session *opening* opens calls the pipeline's models."""

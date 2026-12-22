@@ -61,8 +61,8 @@ class GatewayCoordinator:
         # Nothing else configures logging here; without it the logger falls back to Python's lastResort handler.
         configure_logging()
         self._routing: dict[str, Routing] = {}
-        # gateway -> {"seq": int, "apps": {model: app}, "pipelines": {name: {"config", "app"}}, "mcp": {"app"} |
-        # None}, as the deploy coordinator last gave it
+        # gateway -> {"seq": int, "apps": {model: app}, "pipelines": {name: {"config", "app"}},
+        # "responses": {"app", "servers"} | None}, as the deploy coordinator last gave it
         self._versions: dict[str, dict[str, Any]] = {}
         # gateway -> the routing seq its published table was computed from
         self._seqs: dict[str, int] = {}
@@ -103,11 +103,13 @@ class GatewayCoordinator:
         for gateway in gateways:
             if (version := self._versions.get(gateway)) is None:
                 continue
-            routing = compute_routing(gateway, version["apps"], apps, version.get("pipelines"), version.get("mcp"))
+            routing = compute_routing(
+                gateway, version["apps"], apps, version.get("pipelines"), version.get("responses")
+            )
             if routing is None:
                 continue
-            # pipeline replicas call the models too, so a switch waits for them as for the gateway's; the MCP app
-            # calls no model
+            # pipeline replicas call the models too, so a switch waits for them as for the gateway's; the
+            # Responses app calls no model
             callers = [gateway, *(pipeline["app"] for pipeline in routing.pipelines.values())]
             self._replicas[gateway] = set().union(*(running.get(app, set()) for app in callers))
             self._publish(gateway, routing, version["seq"])
@@ -145,11 +147,11 @@ class GatewayCoordinator:
     def _publish(self, gateway: str, routing: Routing, seq: int) -> None:
         previous = self._routing.get(gateway)
         self._routing[gateway] = routing
-        changed = previous is None or (previous.models, previous.expected, previous.pipelines, previous.mcp) != (
+        changed = previous is None or (previous.models, previous.expected, previous.pipelines, previous.responses) != (
             routing.models,
             routing.expected,
             routing.pipelines,
-            routing.mcp,
+            routing.responses,
         )
         if changed or seq != self._seqs.get(gateway):
             self._bump(gateway)
@@ -162,7 +164,7 @@ class GatewayCoordinator:
             event.set()
 
     async def get_routing(self, gateway_name: str) -> dict:
-        """The gateway's model table (app -> model), expected models, pipelines, MCP app, generation and routing
+        """The gateway's model table (app -> model), expected models, pipelines, Responses app, generation and routing
         seq."""
         self._watched.add(gateway_name)
         await asyncio.wait_for(self._computed.wait(), _FIRST_PASS_TIMEOUT_S)
@@ -171,7 +173,7 @@ class GatewayCoordinator:
             "models": dict(routing.models) if routing else {},
             "expected": list(routing.expected) if routing else [],
             "pipelines": dict(routing.pipelines) if routing else {},
-            "mcp": routing.mcp if routing else None,
+            "responses": routing.responses if routing else None,
             "generation": self._generation.get(gateway_name, self._first_generation),
             "routing": self._seqs.get(gateway_name),
         }

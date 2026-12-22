@@ -1,4 +1,4 @@
-"""The gateway's relay of an MCP response the MCP app runs (`modelship/openai/mcp/relay.py`)."""
+"""The gateway's relay of an MCP response the Responses app runs (`modelship/openai/mcp/relay.py`)."""
 
 import asyncio
 from unittest.mock import MagicMock
@@ -57,7 +57,7 @@ def _model() -> MagicMock:
 async def _run(stream: _Stream, *, stream_events=True, context=None):
     context = context if context is not None else McpLoopContext()
     request = ResponsesRequest(model="m", input="hi", stream=stream_events)
-    gen = relay.run_on_mcp_app(_app(stream), _model(), request, context, CallContext({}, "req_1", "anon"))
+    gen = relay.run_on_responses_app(_app(stream), _model(), request, context, CallContext({}, "req_1", "anon"))
     return [item async for item in gen], context
 
 
@@ -87,7 +87,7 @@ class TestRelay:
         app = _app(stream)
         request = ResponsesRequest(model="m", input="hi", stream=True)
         call = CallContext({}, "req_1", "anon")
-        gen = relay.run_on_mcp_app(app, _model(), request, McpLoopContext(), call, "resp_1")
+        gen = relay.run_on_responses_app(app, _model(), request, McpLoopContext(), call, "resp_1")
         [item async for item in gen]
         args = app.respond.options.return_value.remote.call_args.args
         assert (args[1], args[3], args[4]) == ("gw.m-0123456789", call, "resp_1")
@@ -99,11 +99,11 @@ class TestNoFirstItem:
         monkeypatch.setattr(relay, "FIRST_ITEM_TIMEOUT_S", 0.01)
         stream = _Stream(CREATED, hang=True)
         request = ResponsesRequest(model="m", input="hi", stream=True)
-        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), CallContext({}, "r", "a"))
+        gen = relay.run_on_responses_app(_app(stream), _model(), request, McpLoopContext(), CallContext({}, "r", "a"))
         # read as the HTTP caller does: it stops at the error and never resumes or closes the generator
         first = await gen.__anext__()
         assert isinstance(first, ErrorResponse)
-        assert (first._http_status, first.error.message) == (503, "mcp not ready")
+        assert (first._http_status, first.error.message) == (503, "responses not ready")
         assert stream.cancelled
 
 
@@ -119,7 +119,7 @@ class TestFailures:
     async def test_a_client_that_leaves_cancels_the_apps_stream(self):
         stream = _Stream(CREATED, COMPLETED)
         request = ResponsesRequest(model="m", input="hi", stream=True)
-        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), CallContext({}, "r", "a"))
+        gen = relay.run_on_responses_app(_app(stream), _model(), request, McpLoopContext(), CallContext({}, "r", "a"))
         assert await gen.__anext__() == CREATED
         await gen.aclose()
         assert stream.cancelled
@@ -128,7 +128,7 @@ class TestFailures:
     async def test_a_client_that_leaves_after_the_terminal_event_leaves_the_stream_alone(self):
         stream = _Stream(CREATED, COMPLETED)
         request = ResponsesRequest(model="m", input="hi", stream=True)
-        gen = relay.run_on_mcp_app(_app(stream), _model(), request, McpLoopContext(), CallContext({}, "r", "a"))
+        gen = relay.run_on_responses_app(_app(stream), _model(), request, McpLoopContext(), CallContext({}, "r", "a"))
         assert [await gen.__anext__(), await gen.__anext__()] == [CREATED, COMPLETED]
         await gen.aclose()
         assert not stream.cancelled

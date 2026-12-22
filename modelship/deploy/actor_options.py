@@ -1,4 +1,5 @@
-"""Ray Serve actor options for model deployments, pipelines' apps and the MCP app: GPU allocation and runtime_env."""
+"""Ray Serve actor options for model deployments, pipelines' apps and the Responses app: GPU allocation and
+runtime_env."""
 
 from __future__ import annotations
 
@@ -130,7 +131,7 @@ PIPELINE_MAX_ONGOING_REQUESTS = 1000
 
 # A replica Serve stops (a `node_selector` change, a scale-down) finishes the MCP responses it runs first; Serve's
 # default is 20 s.
-MCP_GRACEFUL_SHUTDOWN_S = 600
+RESPONSES_GRACEFUL_SHUTDOWN_S = 600
 
 
 def build_pipeline_deployment_options(pipeline: PipelineConfig, env: dict[str, str] | None = None) -> dict:
@@ -141,12 +142,12 @@ def build_pipeline_deployment_options(pipeline: PipelineConfig, env: dict[str, s
     return _service_options(env_vars, label_selector, PIPELINE_MAX_ONGOING_REQUESTS)
 
 
-def build_mcp_deployment_options(mcp: McpConfig, env: dict[str, str] | None = None) -> dict:
-    """kwargs for the MCP app's `Deployment.options(**...)`: no CPU or GPU, so a replica always fits, on any variant,
-    `thin` included, narrowed only by its `node_selector`; its settings in `user_config`; *env* as for
+def build_responses_deployment_options(mcp: McpConfig, env: dict[str, str] | None = None) -> dict:
+    """kwargs for the Responses app's `Deployment.options(**...)`: no CPU or GPU, so a replica always fits, on any
+    variant, `thin` included, narrowed only by its `node_selector`; its settings in `user_config`; *env* as for
     `build_deployment_options`."""
     options = _service_options(_service_env_vars(env), mcp.node_selector, mcp.max_ongoing_requests)
-    return options | {"user_config": mcp.user_config(), "graceful_shutdown_timeout_s": MCP_GRACEFUL_SHUTDOWN_S}
+    return options | {"user_config": mcp.user_config(), "graceful_shutdown_timeout_s": RESPONSES_GRACEFUL_SHUTDOWN_S}
 
 
 def _service_env_vars(env: dict[str, str] | None) -> dict[str, str]:

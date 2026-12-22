@@ -71,7 +71,7 @@ class CallOutcome:
 class ServerListing:
     """One listing of *server*: the tools it offers a response (its policy's allowed ones, less a configured
     server's declined ones) and the policy that decides which of them ask for approval; or why it couldn't be
-    listed, in ``outcome``. ``description`` is the server's, which a caller outside the MCP app can't know for a
+    listed, in ``outcome``. ``description`` is the server's, which a caller outside the Responses app can't know for a
     configured server."""
 
     outcome: ListOutcome
