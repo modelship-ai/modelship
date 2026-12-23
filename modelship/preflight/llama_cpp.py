@@ -45,13 +45,10 @@ class _FitError(Exception):
     """fit-params gave no usable answer; the message says why."""
 
 
-def batch_args(config: ModelshipModelConfig, server_config: LlamaServerConfig) -> list[str]:
-    """llama.cpp's batch flags. An `embed` model gets only the fields that preflight or the user set, so that
-    llama.cpp's own defaults hold otherwise."""
-    fields = {"n_batch": "-b", "ubatch_size": "-ub"}
-    if config.usecase == ModelUsecase.embed:
-        fields = {field: flag for field, flag in fields.items() if field in server_config.model_fields_set}
-    return [arg for field, flag in fields.items() for arg in (flag, str(getattr(server_config, field)))]
+def batch_args(server_config: LlamaServerConfig) -> list[str]:
+    """llama.cpp's batch flags. An unset field passes none, so that llama.cpp's own default holds."""
+    flags = {"-b": server_config.n_batch, "-ub": server_config.ubatch_size}
+    return [arg for flag, value in flags.items() if value is not None for arg in (flag, str(value))]
 
 
 class LlamaServerPreflight(BasePreflight):
@@ -99,7 +96,7 @@ class LlamaServerPreflight(BasePreflight):
             model_path,
             "--parallel",
             str(server_config.parallel),
-            *batch_args(config, server_config),
+            *batch_args(server_config),
             "-fa",
             server_config.flash_attn,
             "-ctk",

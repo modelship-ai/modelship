@@ -90,7 +90,7 @@ def serve_args(
     args = [
         "-m",
         model_path,
-        *batch_args(model_config, config),
+        *batch_args(config),
         "-fa",
         config.flash_attn,
         "-lzm",

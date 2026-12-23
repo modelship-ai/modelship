@@ -803,4 +803,4 @@ class TestEmbeddingBatch:
     def test_another_usecase_is_not_asked_about(self, preflight):
         rec, fit_args = preflight(usecase=ModelUsecase.generate)
         assert "ubatch_size" not in rec
-        assert fit_args[fit_args.index("-ub") + 1] == "512"
+        assert not {"-b", "-ub"} & set(fit_args)

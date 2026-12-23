@@ -175,7 +175,8 @@ class LlamaServerConfig(_StrictModel):
 
     # Per slot. Unset, preflight sizes it, else llama-server's own fit does.
     n_ctx: int | None = Field(default=None, ge=1)
-    n_batch: int = 512
+    # Unset, preflight sizes both batch fields for an encoder; otherwise llama.cpp's defaults hold.
+    n_batch: int | None = None
     # Preflight recommends a concrete count, so this default rarely launches; any
     # negative value means llama-server's own auto-fit to free device memory.
     n_gpu_layers: int = -1
@@ -192,7 +193,7 @@ class LlamaServerConfig(_StrictModel):
     cache_reuse: int = Field(default=0, ge=0)
     context_shift: bool = False
     cache_ram_mib: int = Field(default=0, ge=-1)
-    ubatch_size: int = Field(default=512, ge=1)
+    ubatch_size: int | None = Field(default=None, ge=1)
     flash_attn: Literal["on", "off", "auto"] = "auto"
     # llama.cpp's `--lazy-mode`: reading the engram table (per-layer embeddings) from disk on demand. Under `auto`
     # llama.cpp decides, by the table's size and the GPU.

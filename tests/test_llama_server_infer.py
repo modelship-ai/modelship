@@ -141,25 +141,17 @@ class TestFitMargin:
 
 
 class TestBatchArgs:
-    """An `embed` model's batch flags are only what preflight or the user set."""
+    """An unset batch field is llama-server's to default."""
 
-    @staticmethod
-    def _args(usecase: ModelUsecase, **server_kwargs) -> list[str]:
-        config = _make_config().model_copy(update={"usecase": usecase})
-        return llama_server_infer.serve_args("/m.gguf", config, LlamaServerConfig(**server_kwargs), None)
+    def test_unset_passes_no_flag(self):
+        assert not {"-b", "-ub"} & set(
+            llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(), None)
+        )
 
-    def test_embed_passes_nothing_unset(self):
-        assert not {"-b", "-ub"} & set(self._args(ModelUsecase.embed))
-
-    def test_embed_passes_what_is_set(self):
-        args = self._args(ModelUsecase.embed, ubatch_size=2048)
+    def test_each_set_field_passes_its_flag(self):
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(ubatch_size=2048), None)
         assert args[args.index("-ub") + 1] == "2048"
         assert "-b" not in args
-
-    def test_generate_passes_the_defaults(self):
-        args = self._args(ModelUsecase.generate)
-        assert args[args.index("-b") + 1] == "512"
-        assert args[args.index("-ub") + 1] == "512"
 
 
 class TestSpecArgs:
