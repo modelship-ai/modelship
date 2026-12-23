@@ -65,10 +65,12 @@ class TestEnsureModels:
         assert downloads.asked == []
 
     def test_downloads_into_the_engines_cache(self, downloads, tmp_path, monkeypatch):
-        monkeypatch.delenv("HF_HOME", raising=False)
+        monkeypatch.setenv("HF_HOME", "/elsewhere")
+        monkeypatch.setenv("HF_HUB_CACHE", "/elsewhere/hub")
         monkeypatch.setenv("MSHIP_CACHE_DIR", "/cache")
         ensure_models("start", "--config", _config(tmp_path, models=[_CHAT]))
         assert downloads.env["HF_HOME"] == "/cache/huggingface"
+        assert downloads.env["HF_HUB_CACHE"] == "/cache/huggingface/hub"
 
     def test_a_failed_download_fails_the_test_and_is_tried_again(self, downloads, tmp_path):
         config = _config(tmp_path, models=[_CHAT])

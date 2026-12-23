@@ -5,11 +5,13 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from string import Template
 
 import pytest
 
+from modelship.deploy.actor_options import build_cache_env_vars
 from modelship.deploy.config import resolve_input_models, resolve_input_pipelines
-from modelship.utils.cache import resolve_cache_root
+from modelship.utils.cache import resolve_cache_root, resolve_node_cache_root
 from modelship.utils.cli import parse_args
 
 _REPO = Path(__file__).parent.parent
@@ -26,10 +28,11 @@ def _source_key(entry: dict) -> str:
 
 
 def _download_env() -> dict[str, str]:
-    """The environment `modelship.driver.run` gives the engine's downloads. huggingface_hub reads it once, at import,
-    so it is set before the download process starts."""
-    engine = {"HF_HOME": f"{resolve_cache_root()}/huggingface", "HF_HUB_DISABLE_XET": "1"}
-    return {**engine, **os.environ}
+    """The environment a replica downloads in, whose cache paths win over the caller's. huggingface_hub reads them once,
+    at import, so they are set before the download process starts."""
+    roots = {"MSHIP_CACHE_DIR": resolve_cache_root(), "MSHIP_NODE_CACHE_DIR": resolve_node_cache_root()}
+    replica = {name: Template(value).substitute(roots) for name, value in build_cache_env_vars().items()}
+    return {**os.environ, **replica}
 
 
 def ensure_models(command: str, *args: str) -> None:
