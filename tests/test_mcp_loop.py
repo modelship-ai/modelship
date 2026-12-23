@@ -7,14 +7,15 @@ Ray cluster, no real MCP network calls: a FakeExecutor stands in for the servers
 """
 
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
 
-from modelship.openai.mcp import loop as mcp_loop
 from modelship.openai.mcp.approvals import Approval
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.executor import McpExecutor
+from modelship.openai.mcp.limits import MAX_REFUSED_TURNS, MAX_TURNS
 from modelship.openai.mcp.outcomes import CallOutcome, ListOutcome
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import ErrorResponse, create_error_response
@@ -599,13 +600,13 @@ def _two_servers(executor):
     executor.tools_of = {"ask": listed("gated", "gated_too"), "auto": listed("free")}
 
 
-def _calls_turn(*names: str, nameless_first: bool = False):
-    """One inner turn calling *names* in order. With *nameless_first* the first
+def _calls_turn(*names: str, turn: int = 0, nameless_first: bool = False):
+    """One inner turn calling *names* in order; ``call_<turn>_<n>`` is its n-th call. With *nameless_first* the first
     call's name arrives only with its output_item.done, as some loaders send it."""
     events, items, seq = [], [], 2
     for i, name in enumerate(names):
         tc_events, tc_item, seq = _tool_call_events(
-            call_id=f"call_{i}", fc_id=f"fc_{i}", name=name, arguments=f'{{"i":{i}}}', oi=i, start_seq=seq
+            call_id=f"call_{turn}_{i}", fc_id=f"fc_{turn}_{i}", name=name, arguments=f'{{"i":{i}}}', oi=i, start_seq=seq
         )
         if nameless_first and i == 0:
             tc_events[0] = {**tc_events[0], "item": {**tc_events[0]["item"], "name": ""}}
@@ -702,63 +703,159 @@ class TestClientFunctionCallMixedWithMcp:
         assert added["item"]["name"] == "client_tool"
 
 
-class TestCaps:
+def _rolls(count: int, *, first: int = 0) -> list[list]:
+    """*count* model turns, each calling the dice server's ``roll`` once."""
+    return [_calls_turn("mcp_dice__roll", turn=turn) for turn in range(first, first + count)]
+
+
+def _terminal_event(result: list) -> dict:
+    [event] = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
+    return event
+
+
+def _read_by_model(handle: FakeHandle, turn: int) -> list[tuple]:
+    """The calls and results the model read in *turn*'s input, after the request's own."""
+    read = []
+    for item in handle.remote_calls[turn][0][0].input[1:]:
+        if item["type"] == "function_call_output":
+            read.append(("result", item["call_id"], json.loads(item["output"])))
+        elif item["type"] in ("function_call", "mcp_call"):
+            read.append((item["type"], item["name"]))
+    return read
+
+
+_AT_LIMIT_1 = {"error": "max_tool_calls_reached", "limit": 1}
+
+
+class TestMaxToolCalls:
     @pytest.mark.asyncio
-    async def test_turn_cap_hit_terminates_incomplete(self):
-        turns = []
-        for i in range(mcp_loop.DEFAULT_TURN_CAP):
-            tc_events, tc_item, seq = _tool_call_events(
-                call_id=f"call_{i}", fc_id=f"fc_{i}", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
-            )
-            turns.append([_created(f"i{i}"), _in_progress(f"i{i}"), *tc_events, _terminal(f"i{i}", [tc_item], seq=seq)])
-        handle = FakeHandle(turns)
-
-        result = await _run(handle, _req())
-
-        terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
-        assert len(terminals) == 1
-        assert terminals[0]["type"] == "response.incomplete"
-        assert terminals[0]["response"]["incomplete_details"]["reason"] == "max_tool_calls"
-        assert handle._calls == mcp_loop.DEFAULT_TURN_CAP
-
-    @pytest.mark.asyncio
-    async def test_max_tool_calls_caps_before_turn_limit(self):
-        tc_events, tc_item, seq = _tool_call_events(
-            call_id="call_1", fc_id="fc_1", name="mcp_dice__roll", arguments="{}", oi=0, start_seq=2
-        )
-        turn1 = [_created("i1"), _in_progress("i1"), *tc_events, _terminal("i1", [tc_item], seq=seq)]
-        handle = FakeHandle([turn1])
+    async def test_a_call_past_the_limit_is_refused_and_the_model_answers(self, executor):
+        handle = FakeHandle([*_rolls(2), _answer_turn("I hit the limit.")])
 
         result = await _run(handle, _req(max_tool_calls=1))
 
-        terminals = [e for e in result if e["type"] in ("response.completed", "response.incomplete")]
-        assert terminals[0]["type"] == "response.incomplete"
-        assert terminals[0]["response"]["incomplete_details"]["reason"] == "max_tool_calls"
-        assert terminals[0]["response"]["completed_at"] is None
-        assert handle._calls == 1
+        assert executor.calls.await_count == 1
+        response = _terminal_event(result)["response"]
+        assert (response["status"], response["incomplete_details"]) == ("completed", None)
+        assert [item["type"] for item in response["output"]] == ["mcp_list_tools", "mcp_call", "message"]
+        assert _read_by_model(handle, 2) == [
+            ("mcp_call", "roll"),
+            ("function_call", "mcp_dice__roll"),
+            ("result", "call_1_0", _AT_LIMIT_1),
+        ]
 
     @pytest.mark.asyncio
-    async def test_an_approved_call_counts_toward_max_tool_calls(self):
-        handle = FakeHandle([_answer_turn("never asked")])
+    async def test_a_refused_call_sends_no_event(self):
+        handle = FakeHandle([*_rolls(2), _answer_turn("I hit the limit.")])
+
+        result = await _run(handle, _req(max_tool_calls=1))
+
+        assert [e["sequence_number"] for e in result] == list(range(len(result)))
+        added = [e["item"]["type"] for e in result if e["type"] == "response.output_item.added"]
+        assert added == ["mcp_list_tools", "mcp_call", "message"]
+        assert [e["output_index"] for e in result if e["type"] == "response.output_item.added"] == [0, 1, 2]
+
+    @pytest.mark.asyncio
+    async def test_the_limit_holds_within_one_turn(self, executor):
+        handle = FakeHandle([_calls_turn(*["mcp_dice__roll"] * 3), _answer_turn("One roll.")])
+
+        result = await _run(handle, _req(max_tool_calls=1))
+
+        assert executor.calls.await_count == 1
+        assert [item["type"] for item in _output(result)] == ["mcp_list_tools", "mcp_call", "message"]
+        assert _read_by_model(handle, 1) == [
+            ("mcp_call", "roll"),
+            ("function_call", "mcp_dice__roll"),
+            ("result", "call_0_1", _AT_LIMIT_1),
+            ("function_call", "mcp_dice__roll"),
+            ("result", "call_0_2", _AT_LIMIT_1),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_model_keeps_its_tools_past_the_limit(self):
+        handle = FakeHandle([*_rolls(2), _answer_turn("I hit the limit.")])
+
+        await _run(handle, _req(max_tool_calls=1))
+
+        last = handle.remote_calls[-1][0][0]
+        assert [tool["name"] for tool in last.tools] == ["mcp_dice__roll"]
+        assert last.tool_choice == "auto"
+
+    @pytest.mark.asyncio
+    async def test_a_model_that_keeps_calling_is_stopped(self, executor):
+        handle = FakeHandle(_rolls(1 + MAX_REFUSED_TURNS))
+
+        result = await _run(handle, _req(max_tool_calls=1))
+
+        response = _terminal_event(result)["response"]
+        assert (response["status"], response["incomplete_details"]) == ("incomplete", {"reason": "max_tool_calls"})
+        assert response["completed_at"] is None
+        assert executor.calls.await_count == 1
+        assert handle._calls == 1 + MAX_REFUSED_TURNS
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_needs_approval_is_refused_without_asking(self):
+        dice = {"type": "mcp", "server_label": "dice", "server_url": "https://fake/mcp", "require_approval": "never"}
+        ask = {"type": "mcp", "server_label": "ask", "server_url": "https://fake/mcp", "require_approval": "always"}
+        handle = FakeHandle(
+            [_calls_turn("mcp_dice__roll", "mcp_ask__roll"), _answer_turn("I couldn't ask for the second roll.")]
+        )
+        context = McpLoopContext()
+
+        result = await _run(handle, _req(tools=[dice, ask], max_tool_calls=1), context=context)
+
+        assert _terminal_status(result) == "completed"
+        assert "mcp_approval_request" not in [item["type"] for item in _output(result)]
+        assert context.next_state().pending is None
+        assert _read_by_model(handle, 1)[-1] == ("result", "call_0_1", _AT_LIMIT_1)
+
+    @pytest.mark.asyncio
+    async def test_an_approved_call_counts(self, executor):
+        handle = FakeHandle([*_rolls(1), _answer_turn("I hit the limit.")])
         request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)], max_tool_calls=1)
+
         result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1"))))
 
-        assert [o["type"] for o in _output(result)] == ["mcp_list_tools", "mcp_call"]
-        terminal = next(e for e in result if e["type"] == "response.incomplete")
-        assert terminal["response"]["incomplete_details"]["reason"] == "max_tool_calls"
-        assert handle._calls == 0
+        assert executor.calls.await_count == 1
+        assert _terminal_status(result) == "completed"
+        assert [item["type"] for item in _output(result)] == ["mcp_list_tools", "mcp_call", "message"]
 
     @pytest.mark.asyncio
-    async def test_an_approved_call_does_not_run_past_max_tool_calls(self, executor):
-        handle = FakeHandle([_answer_turn("never asked")])
-        request = _req(previous_response_id="resp_prior", input=[_answer("mcpr_1", True)], max_tool_calls=0)
-        result = await _run(handle, request, context=_resume(_approved(_ask("mcpr_1"))))
+    async def test_a_client_function_past_the_limit_goes_to_the_client(self):
+        handle = FakeHandle([*_rolls(1), _calls_turn("client_tool", turn=1)])
+        tools = [*_req().tools, {"type": "function", "name": "client_tool", "parameters": {}}]
 
-        executor.calls.assert_not_called()
-        assert [o["type"] for o in _output(result)] == ["mcp_list_tools"]
-        terminal = next(e for e in result if e["type"] == "response.incomplete")
-        assert terminal["response"]["incomplete_details"]["reason"] == "max_tool_calls"
-        assert handle._calls == 0
+        result = await _run(handle, _req(tools=tools, max_tool_calls=1))
+
+        assert _terminal_status(result) == "completed"
+        assert [item["type"] for item in _output(result)] == ["mcp_list_tools", "mcp_call", "function_call"]
+
+
+class TestMaxTurns:
+    @pytest.mark.asyncio
+    async def test_calls_past_the_last_turn_are_refused_and_the_model_answers(self, executor):
+        handle = FakeHandle([*_rolls(MAX_TURNS + 1), _answer_turn("That was a lot of rolls.")])
+
+        result = await _run(handle, _req())
+
+        assert executor.calls.await_count == MAX_TURNS
+        assert _terminal_status(result) == "completed"
+        assert _read_by_model(handle, MAX_TURNS + 1)[-1] == (
+            "result",
+            f"call_{MAX_TURNS}_0",
+            {"error": "max_turns_reached", "limit": MAX_TURNS},
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_model_that_never_stops_calling_is_stopped(self, executor):
+        handle = FakeHandle(_rolls(MAX_TURNS + MAX_REFUSED_TURNS))
+
+        result = await _run(handle, _req())
+
+        response = _terminal_event(result)["response"]
+        assert (response["status"], response["incomplete_details"]) == ("incomplete", {"reason": "max_tool_calls"})
+        assert executor.calls.await_count == MAX_TURNS
+        assert handle._calls == MAX_TURNS + MAX_REFUSED_TURNS
 
 
 def _cut_off_terminal(inner_id: str, output: list, *, seq: int, reason: str = "max_output_tokens"):

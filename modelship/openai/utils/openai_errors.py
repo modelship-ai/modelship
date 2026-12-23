@@ -92,6 +92,13 @@ def problem_of(error: ErrorDetails, param: str, list_of: str = "") -> Problem:
             f"Invalid {param!r}: string does not match pattern. Expected a string that matches the pattern {pattern!r}."
         )
         return Problem(message, "invalid_value", param)
+    minimum = error.get("ctx", {}).get("ge")
+    if kind == "greater_than_equal" and isinstance(minimum, int):
+        message = (
+            f"Invalid {param!r}: integer below minimum value. Expected a value >= {minimum}, but got {error['input']} "
+            "instead."
+        )
+        return Problem(message, "integer_below_min_value", param)
     if kind == "literal_error":
         values = str(error.get("ctx", {}).get("expected")).replace(" or ", " and ")
         return Problem(f"Invalid value: {error['input']!r}. Supported values are: {values}.", "invalid_value", param)

@@ -773,12 +773,16 @@ class TestRequestValidationErrors:
         from fastapi.testclient import TestClient
 
         from modelship.openai.app import build_app
-        from modelship.openai.protocol import ChatCompletionRequest, ImageEditRequest
+        from modelship.openai.protocol import ChatCompletionRequest, ImageEditRequest, ResponsesRequest
 
         app = build_app()
 
         @app.post("/v1/chat/completions")
         async def chat(request: ChatCompletionRequest):
+            return {}
+
+        @app.post("/v1/responses")
+        async def respond(request: ResponsesRequest):
             return {}
 
         @app.post("/v1/images/edits")
@@ -810,6 +814,20 @@ class TestRequestValidationErrors:
                 "invalid_type",
                 "temperature",
                 "Invalid type for 'temperature': expected a number, but got a string instead.",
+            ),
+            (
+                "/v1/responses",
+                {"model": "m", "input": "hi", "max_tool_calls": 0},
+                "integer_below_min_value",
+                "max_tool_calls",
+                "Invalid 'max_tool_calls': integer below minimum value. Expected a value >= 1, but got 0 instead.",
+            ),
+            (
+                "/v1/responses",
+                {"model": "m", "input": "hi", "max_tool_calls": -3},
+                "integer_below_min_value",
+                "max_tool_calls",
+                "Invalid 'max_tool_calls': integer below minimum value. Expected a value >= 1, but got -3 instead.",
             ),
         ],
     )

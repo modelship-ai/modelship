@@ -261,6 +261,21 @@ class TestFrameValidation:
         assert request_outcomes() == [("", "create_response_ws", "error", "http_400")]
 
     @pytest.mark.asyncio
+    async def test_a_max_tool_calls_below_one_is_refused_as_openai_refuses_it(self, api):
+        ws = _FakeWebSocket()
+        await _turn(api, ws, _frame(max_tool_calls=0), {}, "req-1")
+        assert ws.types == ["error"]
+        error = ws.events[0]["error"]
+        assert (error["type"], error["code"], error["param"]) == (
+            "invalid_request_error",
+            "integer_below_min_value",
+            "max_tool_calls",
+        )
+        assert error["message"] == (
+            "Invalid 'max_tool_calls': integer below minimum value. Expected a value >= 1, but got 0 instead."
+        )
+
+    @pytest.mark.asyncio
     async def test_unknown_model_yields_error_frame(self, api, request_outcomes):
         ws = _FakeWebSocket()
         await _turn(api, ws, _frame(model="nope"), {}, "req-1")
