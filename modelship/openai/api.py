@@ -272,11 +272,11 @@ class ModelshipAPI:
 
     async def _start_background(self, turn: ResponsesTurn, call: GatewayCall) -> Response:
         """Hands *turn* to the Responses app as a background run: its `queued` response, or its events followed from
-        the store when the request streams. The app records how the run ends."""
+        the store when the request streams. The app records the request's outcome when the run ends; the gateway
+        records only a start that fails."""
         streamed = bool(turn.request.stream)
         starter = self._targets.for_background(turn.request, call.handle)
         queued = await starter.start(turn, call.context, self._state_store, buffered=streamed)
-        call.tracker.finish("ok")
         if streamed:
             events = follow(self._state_store, call.identity, queued["id"])
             return StreamingResponse(frame_sse(events), media_type="text/event-stream")

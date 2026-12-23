@@ -126,7 +126,7 @@ groups:
       - alert: ModelshipHighP99Latency
         expr: |
           histogram_quantile(0.99,
-            sum(rate(ray_modelship_request_duration_seconds_bucket{status="ok"}[5m])) by (gateway, model, operation, le)
+            sum(rate(ray_modelship_request_duration_seconds_bucket{status="ok", operation!="background_response"}[5m])) by (gateway, model, operation, le)
           ) > 30
         for: 5m
         labels:
@@ -178,7 +178,7 @@ groups:
             evicted and recomputed.
 
       - alert: ModelshipClientDisconnects
-        expr: sum(rate(ray_modelship_request_total{status="cancelled"}[5m])) > 0.0167
+        expr: sum(rate(ray_modelship_request_total{status="cancelled", operation!="background_response"}[5m])) > 0.0167
         for: 5m
         labels:
           severity: warning
