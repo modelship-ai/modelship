@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -13,9 +14,9 @@ from ray.serve.handle import DeploymentHandle
 
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
-from modelship.openai.protocol import ErrorResponse
 from modelship.openai.protocol.base import random_uuid
-from modelship.openai.responses.errors import ResponsesApiError, responses_not_ready_error
+from modelship.openai.protocol.responses.adapter import build_response_object
+from modelship.openai.responses.errors import responses_not_ready_error, store_unavailable_error
 from modelship.openai.state import responses as responses_state
 from modelship.state import StateStore, StateStoreUnavailableError
 
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
 
 logger = get_logger("openai.responses.background_start")
 
-# How long the app may take to store a run and answer its `queued` response, a replica's cold start included.
+# How long the app may take to start a run, a replica's cold start included.
 START_TIMEOUT_S = 30
 
 
@@ -47,23 +48,54 @@ class BackgroundStarter:
     async def start(
         self, turn: ResponsesTurn, call: CallContext, store: StateStore, *, buffered: bool
     ) -> dict[str, Any]:
-        """Starts *turn* in the app, which keeps it in *store*; its `queued` response. *buffered* also buffers its
-        events, for a client that follows them. Raises a 503 when the app doesn't answer in time or the run can't be
-        stored."""
-        response_id = f"resp_{random_uuid()}"
-        response = self.app.start_background.remote(turn, self.target, call, response_id, buffered)
+        """Stores *turn*'s `queued` record in *store* and starts it in the app; its `queued` response. *buffered* also
+        buffers its events, for a client that follows them. Raises a 503 when the run can't be stored or the app
+        doesn't answer in time."""
+        queued = await _store_queued(store, call.identity, turn)
+        response = self.app.start_background.remote(turn, self.target, call, queued["id"], buffered)
         try:
-            started = await asyncio.wait_for(response, START_TIMEOUT_S)
-        except TimeoutError:
-            logger.warning("Responses app didn't start background request %s in %d s", call.request_id, START_TIMEOUT_S)
+            await asyncio.wait_for(response, START_TIMEOUT_S)
+        except Exception as exc:
             response.cancel()
-            # the app may have started the run already, its answer late: a run whose record is gone stops itself
+            # no client learns this id, and a run the app starts all the same stops itself once its record is gone
             with contextlib.suppress(StateStoreUnavailableError):
-                await responses_state.delete_async(store, call.identity, response_id)
+                await responses_state.delete_async(store, call.identity, queued["id"])
+            if not isinstance(exc, TimeoutError):
+                raise
+            logger.warning("Responses app didn't start background request %s in %d s", call.request_id, START_TIMEOUT_S)
             raise responses_not_ready_error() from None
-        if isinstance(started, ErrorResponse):
-            raise ResponsesApiError(started)
-        return started
+        return queued
+
+
+async def _store_queued(store: StateStore, identity: str, turn: ResponsesTurn) -> dict[str, Any]:
+    """Stores *turn*'s `queued` record, with its approval state, under a new response id; the response it holds."""
+    response_id = f"resp_{random_uuid()}"
+    response = build_response_object(
+        turn.request,
+        status="queued",
+        output=[],
+        usage=None,
+        incomplete=None,
+        response_id=response_id,
+        created_at=int(time.time()),
+        background=True,
+    ).model_dump(mode="json")
+    try:
+        # the key first, so a record never exists without one
+        await responses_state.heartbeat(store, identity, response_id)
+        await responses_state.write_background(
+            store,
+            identity,
+            response_id,
+            response=response,
+            parent=turn.parent.position if turn.parent is not None else None,
+            input_items=turn.stored_input,
+            mcp=turn.context.next_state(),
+        )
+    except StateStoreUnavailableError:
+        logger.exception("State store unavailable creating background response %s", response_id)
+        raise store_unavailable_error() from None
+    return response
 
 
 __all__ = ["START_TIMEOUT_S", "BackgroundStarter", "BackgroundTarget"]

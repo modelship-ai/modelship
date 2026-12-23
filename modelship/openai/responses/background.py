@@ -1,28 +1,26 @@
 """Background runs (``background: true``), in the Responses app's replicas: :class:`BackgroundRuns` starts each as a
 detached task that drives its turn to the end and stores its every transition, and a replica stopping waits for them.
-The gateway hands them over (``background_start``) and answers for them from the store: following a run's events is
-``background_stream``; cancelling, deleting and reading one back is ``stored_responses``."""
+The gateway stores each run's `queued` record and starts it (``background_start``), and answers for it from the store:
+following a run's events is ``background_stream``; cancelling, deleting and reading one back is
+``stored_responses``."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import time
 
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
 from modelship.openai.protocol import ErrorResponse, response_error_code, server_error
-from modelship.openai.protocol.responses.adapter import build_response_object
 from modelship.openai.responses.background_stream import EventBuffer
-from modelship.openai.responses.errors import store_unavailable_error
 from modelship.openai.responses.persistence import CompleteRecord
 from modelship.openai.responses.stored_responses import failed_response
 from modelship.openai.responses.targets import TurnTarget
 from modelship.openai.responses.turn import ResponsesTurn, TurnOutcome
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils.remote_stream import validation_error_of
-from modelship.state import StateStore, StateStoreUnavailableError
+from modelship.state import StateStore
 
 logger = get_logger("openai.responses.background")
 
@@ -40,7 +38,7 @@ class BackgroundRuns:
     def running(self) -> set[asyncio.Task]:
         return set(self._tasks)
 
-    async def start(
+    def start(
         self,
         turn: ResponsesTurn,
         target: TurnTarget,
@@ -49,10 +47,9 @@ class BackgroundRuns:
         *,
         response_id: str,
         buffered: bool,
-    ) -> dict:
-        """Stores *turn*'s `queued` record as *response_id* and starts running it on *target*; the response to send
-        back at once. *buffered* also buffers its events, for a client that follows them."""
-        response = await _create(self._store, call.identity, response_id, turn)
+    ) -> None:
+        """Starts running *turn* on *target* as *response_id*, whose `queued` record the gateway has stored.
+        *buffered* also buffers its events, for a client that follows them."""
         task = asyncio.ensure_future(
             run_background(
                 turn, target, call, store=self._store, response_id=response_id, tracker=tracker, buffered=buffered
@@ -60,46 +57,12 @@ class BackgroundRuns:
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return response
 
     async def drain(self) -> None:
         """Waits for every run to end."""
         if running := list(self._tasks):
             logger.info("Responses app: waiting for %d background response(s) before this replica stops", len(running))
             await asyncio.gather(*running, return_exceptions=True)
-
-
-async def _create(store: StateStore, identity: str, response_id: str, turn: ResponsesTurn) -> dict:
-    """Persist *turn*'s initial `queued` placeholder with its
-    approval state, and return the serialized `ResponseObject` to send back to the
-    client immediately."""
-    response = build_response_object(
-        turn.request,
-        status="queued",
-        output=[],
-        usage=None,
-        incomplete=None,
-        response_id=response_id,
-        created_at=int(time.time()),
-        background=True,
-    )
-    response_dict = response.model_dump(mode="json")
-    try:
-        # the key first, so a record never exists without one
-        await responses_state.heartbeat(store, identity, response_id)
-        await responses_state.write_background(
-            store,
-            identity,
-            response_id,
-            response=response_dict,
-            parent=turn.parent.position if turn.parent is not None else None,
-            input_items=turn.stored_input,
-            mcp=turn.context.next_state(),
-        )
-    except StateStoreUnavailableError:
-        logger.exception("State store unavailable creating background response %s", response_id)
-        raise store_unavailable_error() from None
-    return response_dict
 
 
 async def run_background(

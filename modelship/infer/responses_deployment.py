@@ -45,11 +45,9 @@ from modelship.openai.mcp.servers import (
     McpServer,
     ServerRef,
 )
-from modelship.openai.protocol import ErrorResponse
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.openai.responses.background import BackgroundRuns
 from modelship.openai.responses.background_start import BackgroundTarget
-from modelship.openai.responses.errors import ResponsesApiError
 from modelship.openai.responses.targets import McpLoopTarget, ModelTarget, TurnTarget
 from modelship.openai.responses.turn import ResponsesTurn
 from modelship.state import get_state_store
@@ -109,23 +107,20 @@ class ResponsesDeployment:
 
     async def start_background(
         self, turn: ResponsesTurn, target: BackgroundTarget, call: CallContext, response_id: str, buffered: bool
-    ) -> dict[str, Any] | ErrorResponse:
-        """Starts *turn* as a background run of this replica on *target*, for *call*, with the id *response_id*; its
-        `queued` response, or the refusal of a run that can't be stored. *buffered* also buffers its events, for a
-        client that follows them. The run's calls depend on this replica alone, so it outlives the gateway replica
+    ) -> None:
+        """Starts *turn* as a background run of this replica on *target*, for *call*, with the id *response_id*,
+        whose `queued` record the gateway has stored. *buffered* also buffers its events, for a client that follows
+        them. The run's calls depend on this replica alone, so it outlives the gateway replica
         that handed it over."""
         tag_logs(call.request_id, call.identity)
-        try:
-            return await self._background.start(
-                turn,
-                self._turn_target(target),
-                replace(call, callers=callers_from_here()),
-                RequestTracker(turn.request.model or "", "background_response"),
-                response_id=response_id,
-                buffered=buffered,
-            )
-        except ResponsesApiError as refusal:
-            return refusal.err
+        self._background.start(
+            turn,
+            self._turn_target(target),
+            replace(call, callers=callers_from_here()),
+            RequestTracker(turn.request.model or "", "background_response"),
+            response_id=response_id,
+            buffered=buffered,
+        )
 
     def _turn_target(self, target: BackgroundTarget) -> TurnTarget:
         model = self._model(target.model_app)

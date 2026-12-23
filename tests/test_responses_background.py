@@ -4,6 +4,7 @@ route before asserting on the stored snapshot."""
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -161,6 +162,10 @@ def _hanging_gen_factory(started: asyncio.Event, release: asyncio.Event):
         return gen()
 
     return _make_gen
+
+
+async def _raises(exc: Exception):
+    raise exc
 
 
 async def _drain_background_tasks(api):
@@ -564,6 +569,35 @@ class TestStartInTheResponsesApp:
         assert exc.value.status_code == 503
         assert response._task.cancelled()
         assert request_outcomes() == [("m", "create_response", "error", "responses_not_ready")]
+
+    @pytest.mark.asyncio
+    async def test_a_start_that_fails_leaves_no_record(self, api, request_outcomes):
+        _wire(api, _background_gen_factory())
+        app = MagicMock()
+        app.start_background.remote.side_effect = lambda *_: InProcessResponse(_raises(RuntimeError("replica died")))
+        wire_responses_app(api, app)
+
+        with pytest.raises(RuntimeError):
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        assert api._state_store.list("responses") == []
+        assert request_outcomes() == [("m", "create_response", "error", "unhandled")]
+
+    @pytest.mark.asyncio
+    async def test_a_run_started_after_the_gateway_gave_up_stops_and_leaves_no_record(self, api, monkeypatch):
+        monkeypatch.setattr(background_start, "START_TIMEOUT_S", 0.01)
+        monkeypatch.setattr(responses_state, "HEARTBEAT_INTERVAL_S", 0.01)
+        _wire(api, _hanging_gen_factory(asyncio.Event(), asyncio.Event()))
+        app = api.routes.responses.handle()
+        calls = []
+        hangs = SimpleNamespace(remote=lambda *args: calls.append(args) or InProcessResponse(asyncio.sleep(60)))
+        monkeypatch.setattr(app, "start_background", hangs)
+        with pytest.raises(HTTPException):
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        await app.replica.start_background(*calls[0])
+        await asyncio.wait_for(_drain_background_tasks(api), 2)
+        assert api._state_store.list("responses") == []
 
     @pytest.mark.asyncio
     async def test_a_run_whose_start_was_answered_too_late_stops(self, api, monkeypatch):
