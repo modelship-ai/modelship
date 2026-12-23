@@ -47,7 +47,7 @@ def _pings(client: redis.Redis) -> bool:
 def _redis_server():
     binary = shutil.which("redis-server")
     if binary is None:
-        pytest.fail("redis-server is not on PATH")
+        pytest.skip("redis-server is not on PATH: install it to run the Redis state store tests")
     port = _free_port()
     with tempfile.TemporaryDirectory() as data_dir:
         server = subprocess.Popen(

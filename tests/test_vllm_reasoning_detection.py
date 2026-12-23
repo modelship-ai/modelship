@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("vllm")
-
-from tests.test_vllm_tool_detection import detected_parsers
+from tests.bootstrapped_envs import ParserDetector
 
 _PICKS = [
     ("Qwen/Qwen3-0.6B", "qwen3"),
@@ -37,5 +35,5 @@ _PICKS = [
 @pytest.mark.integration
 @pytest.mark.vllm
 @pytest.mark.parametrize(("model", "parser"), _PICKS)
-def test_the_reasoning_parser_detected_for(model: str, parser: str | None) -> None:
-    assert detected_parsers(model)[1] == parser
+def test_the_reasoning_parser_detected_for(parser_detector: ParserDetector, model: str, parser: str | None) -> None:
+    assert parser_detector.detect(model)[1] == parser

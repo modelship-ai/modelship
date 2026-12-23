@@ -78,6 +78,8 @@ Under `tests/`, `pytest-asyncio` for async. Tests **mock out Ray Serve** — the
 
 An integration test that runs only on some variants is marked with each of them (`cuda`, `vulkan`, `metal`); one with no variant mark runs on every variant. `make integration VARIANT=<variant>` runs the unmarked tests plus that variant's; pass the variant `make bootstrap` installed.
 
+A test skips when the box can't run it (no `redis-server`, a loader environment `make bootstrap` didn't install, a Ray node already running) and never for a fault in modelship; `make integration` lists every skip and its reason at the end. **Agents: always read that list and report it with the result.** A skipped test is not a passing one: install what is missing, or say what wasn't tested.
+
 ## Releases
 
 `make release-{patch,minor,major}` is the only supported path — refuses off `main` or dirty tree, bumps `pyproject.toml`, runs `uv lock`, generates CHANGELOG from Conventional Commits, commits, tags `vX.Y.Z`, pushes. `release.yml` then publishes Docker + PyPI. **Don't bump versions by hand.** Commit message prefixes (`feat:`, `fix:`, `refactor:|perf:|docs:|chore:|build:|ci:|style:|test:`) are parsed into CHANGELOG sections, so use them; a `!` (`feat!:`) puts the commit under Breaking.
