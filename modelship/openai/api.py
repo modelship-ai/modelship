@@ -275,7 +275,7 @@ class ModelshipAPI:
         the store when the request streams. The app records how the run ends."""
         streamed = bool(turn.request.stream)
         hand_off = self._targets.for_background(turn.request, call.handle)
-        queued = await hand_off.start(turn, call.context, buffered=streamed)
+        queued = await hand_off.start(turn, call.context, self._state_store, buffered=streamed)
         call.tracker.finish("ok")
         if streamed:
             events = follow(self._state_store, call.identity, queued["id"])

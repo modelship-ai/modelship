@@ -13,7 +13,6 @@ from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.metrics import RequestTracker
 from modelship.openai.protocol import ErrorResponse, response_error_code, server_error
-from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.adapter import build_response_object
 from modelship.openai.responses.background_stream import EventBuffer
 from modelship.openai.responses.errors import store_unavailable_error
@@ -42,14 +41,21 @@ class BackgroundRuns:
         return set(self._tasks)
 
     async def start(
-        self, turn: ResponsesTurn, target: TurnTarget, call: CallContext, tracker: RequestTracker, *, buffered: bool
+        self,
+        turn: ResponsesTurn,
+        target: TurnTarget,
+        call: CallContext,
+        tracker: RequestTracker,
+        *,
+        response_id: str,
+        buffered: bool,
     ) -> dict:
-        """Stores *turn*'s `queued` record and starts running it on *target*; the response to send back at once.
-        *buffered* also buffers its events, for a client that follows them."""
-        response = await _create(self._store, call.identity, turn)
+        """Stores *turn*'s `queued` record as *response_id* and starts running it on *target*; the response to send
+        back at once. *buffered* also buffers its events, for a client that follows them."""
+        response = await _create(self._store, call.identity, response_id, turn)
         task = asyncio.ensure_future(
             run_background(
-                turn, target, call, store=self._store, response_id=response["id"], tracker=tracker, buffered=buffered
+                turn, target, call, store=self._store, response_id=response_id, tracker=tracker, buffered=buffered
             )
         )
         self._tasks.add(task)
@@ -63,11 +69,10 @@ class BackgroundRuns:
             await asyncio.gather(*running, return_exceptions=True)
 
 
-async def _create(store: StateStore, identity: str, turn: ResponsesTurn) -> dict:
-    """Mint a response id, persist *turn*'s initial `queued` placeholder with its
+async def _create(store: StateStore, identity: str, response_id: str, turn: ResponsesTurn) -> dict:
+    """Persist *turn*'s initial `queued` placeholder with its
     approval state, and return the serialized `ResponseObject` to send back to the
     client immediately."""
-    response_id = f"resp_{random_uuid()}"
     response = build_response_object(
         turn.request,
         status="queued",

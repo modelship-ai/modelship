@@ -108,11 +108,12 @@ class ResponsesDeployment:
                 logger.info("MCP response for request %s stopped: %s", call.request_id, died)
 
     async def start_background(
-        self, turn: ResponsesTurn, target: BackgroundTarget, call: CallContext, buffered: bool
+        self, turn: ResponsesTurn, target: BackgroundTarget, call: CallContext, response_id: str, buffered: bool
     ) -> dict[str, Any] | ErrorResponse:
-        """Starts *turn* as a background run of this replica on *target*, for *call*; its `queued` response, or the
-        refusal of a run that can't be stored. *buffered* also buffers its events, for a client that follows them.
-        The run's calls depend on this replica alone, so it outlives the gateway replica that handed it over."""
+        """Starts *turn* as a background run of this replica on *target*, for *call*, with the id *response_id*; its
+        `queued` response, or the refusal of a run that can't be stored. *buffered* also buffers its events, for a
+        client that follows them. The run's calls depend on this replica alone, so it outlives the gateway replica
+        that handed it over."""
         tag_logs(call.request_id, call.identity)
         try:
             return await self._background.start(
@@ -120,6 +121,7 @@ class ResponsesDeployment:
                 self._turn_target(target),
                 replace(call, callers=callers_from_here()),
                 RequestTracker(turn.request.model or "", "background_response"),
+                response_id=response_id,
                 buffered=buffered,
             )
         except ResponsesApiError as refusal:

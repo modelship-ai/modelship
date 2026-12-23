@@ -155,9 +155,9 @@ class InProcessResponsesApp:
     def background_runs(self) -> set[asyncio.Task]:
         return self.replica._background.running
 
-    def _start_background(self, turn, target, call, buffered):
+    def _start_background(self, turn, target, call, response_id, buffered):
         turn = pickle.loads(pickle.dumps(turn))
-        return InProcessResponse(self.replica.start_background(turn, target, call, buffered))
+        return InProcessResponse(self.replica.start_background(turn, target, call, response_id, buffered))
 
     def options(self, **_):
         return self

@@ -104,7 +104,7 @@ def tools(tools_server):
     return url, seen, bearers
 
 
-def _configuredresponses_replica(url: str, **fields) -> object:
+def _configured_replica(url: str, **fields) -> object:
     home = {"name": "home", "url": url, "authorization": {"secret": "ha_token"}, **fields}
     return responses_replica(McpAppConfig(servers=[home]))
 
@@ -133,7 +133,7 @@ class TestListTools:
     @pytest.mark.asyncio
     async def test_a_configured_server_offers_its_tools_less_the_declined_with_its_policy(self, tools):
         url, _, bearers = tools
-        replica = _configuredresponses_replica(url, declined_tools=["flip"], require_approval="never")
+        replica = _configured_replica(url, declined_tools=["flip"], require_approval="never")
         listing = await replica.list_tools(ConfiguredServerRef("home"))
         assert [tool.name for tool in listing.outcome.tools] == ["roll"]
         assert listing.policy == McpServerConfig(name="home", url=url, require_approval="never").policy()
@@ -148,7 +148,7 @@ class TestListTools:
     @pytest.mark.asyncio
     async def test_a_configured_servers_listing_carries_its_description(self, tools):
         url, _, _ = tools
-        replica = _configuredresponses_replica(url, description="Use for dice.")
+        replica = _configured_replica(url, description="Use for dice.")
         listing = await replica.list_tools(ConfiguredServerRef("home"))
         assert listing.description == "Use for dice."
 
@@ -174,9 +174,7 @@ class TestCallTool:
     @pytest.mark.asyncio
     async def test_a_configured_servers_call_carries_its_bearer(self, tools):
         url, _, bearers = tools
-        outcome = await _configuredresponses_replica(url).call_tool(
-            ConfiguredServerRef("home"), "roll", '{"num_dice": 2}'
-        )
+        outcome = await _configured_replica(url).call_tool(ConfiguredServerRef("home"), "roll", '{"num_dice": 2}')
         assert (outcome.output, outcome.error) == ("total: 6", None)
         assert set(bearers) == {"Bearer token"}
 

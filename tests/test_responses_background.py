@@ -566,6 +566,30 @@ class TestHandOff:
         assert request_outcomes() == [("m", "create_response", "error", "responses_not_ready")]
 
     @pytest.mark.asyncio
+    async def test_a_run_whose_start_was_answered_too_late_stops(self, api, monkeypatch):
+        monkeypatch.setattr(handoff, "START_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(responses_state, "HEARTBEAT_INTERVAL_S", 0.01)
+        started = asyncio.Event()
+        _wire(api, _hanging_gen_factory(started, asyncio.Event()))
+        app = api.routes.responses.handle()
+        start = app.replica.start_background
+
+        async def answers_late(*args):
+            # detached from the hand-off's cancel, as a start that ended just before it
+            answer = await asyncio.shield(asyncio.ensure_future(start(*args)))
+            await asyncio.sleep(60)
+            return answer
+
+        app.replica.start_background = answers_late
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        assert exc.value.status_code == 503
+        assert started.is_set()
+        await asyncio.wait_for(_drain_background_tasks(api), 2)
+        assert api._state_store.list("responses") == []
+
+    @pytest.mark.asyncio
     async def test_the_model_call_keeps_the_conversations_key_and_drops_the_gateway_as_a_caller(self, api):
         gateway, app = Caller("gateway-replica", None), Caller("app-replica", None)  # type: ignore[arg-type]
         handle = _wire(api, _background_gen_factory())
