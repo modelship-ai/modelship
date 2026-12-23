@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from modelship.infer.pipelines.realtime.conversation import CALL_PENDING, Conversation, as_input
+from modelship.infer.pipelines.realtime.conversation import Conversation, as_input
 from modelship.infer.pipelines.realtime.mcp.approvals import McpApprovals
 from modelship.infer.pipelines.realtime.mcp.calls import McpCallRunner, PendingCall
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
@@ -37,10 +37,10 @@ def _pending(call: McpCall, index: int = 0, failure: McpFailure | None = None) -
 
 
 class TestHistory:
-    def test_a_call_that_has_not_ended_reads_as_the_pending_placeholder(self):
+    def test_a_call_that_has_not_ended_reads_as_in_progress(self):
         found = as_input([_call()])
         assert found[0]["name"] == "mcp_home__turn_on"
-        assert found[1] == {"type": "function_call_output", "call_id": "mcp_1", "output": CALL_PENDING}
+        assert found[1] == {"type": "function_call_output", "call_id": "mcp_1", "output": '{"status": "in_progress"}'}
 
     def test_a_call_that_ended_reads_as_its_output_or_its_errors_message(self):
         ok = as_input([_call(output="on")])[1]["output"]

@@ -15,6 +15,7 @@ from cryptography.fernet import InvalidToken
 from modelship.logging import get_logger
 from modelship.openai import compaction_crypto
 from modelship.openai.protocol.chat import ChatCompletionRequest, StreamOptions
+from modelship.openai.protocol.responses.call_notices import call_rejected
 from modelship.openai.protocol.responses.schemas import (
     McpApprovalRequestItem,
     McpCallItem,
@@ -244,9 +245,6 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
     return messages
 
 
-DENIED_CALL_RESULT = "Tool call was rejected."
-
-
 def mcp_function_name(server_label: str, tool_name: str) -> str:
     """The name an MCP server's tool carries as a function the model calls: the label scopes it, so two servers may
     each offer a tool of one name."""
@@ -257,7 +255,6 @@ def _denied_call_messages(request: dict[str, Any], reason: Any, reasoning: dict[
     """An MCP call the client denied, as the model sees it: its tool call and a
     result saying it was rejected, with the client's reason when given."""
     call_id = request["id"]
-    result = f"{DENIED_CALL_RESULT} {reason}" if isinstance(reason, str) and reason else DENIED_CALL_RESULT
     return [
         {
             "role": "assistant",
@@ -274,7 +271,11 @@ def _denied_call_messages(request: dict[str, Any], reason: Any, reasoning: dict[
             ],
             **reasoning,
         },
-        {"role": "tool", "tool_call_id": call_id, "content": result},
+        {
+            "role": "tool",
+            "tool_call_id": call_id,
+            "content": call_rejected(reason if isinstance(reason, str) else None),
+        },
     ]
 
 

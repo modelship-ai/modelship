@@ -476,7 +476,7 @@ def _rejected(messages: list[dict]) -> list[str]:
     return [
         message["content"]
         for message in messages
-        if message["role"] == "tool" and str(message.get("content", "")).startswith("Tool call was rejected.")
+        if message["role"] == "tool" and str(message.get("content", "")).startswith('{"error": "tool_call_rejected"')
     ]
 
 
@@ -537,8 +537,8 @@ class TestOneApproval:
         assert denied.items == [("message", None)]
         assert later.items == [("message", None)]
         assert ran == []
-        assert _rejected(model.saw(1)) == ["Tool call was rejected. not now"]
-        assert _rejected(model.saw(2)) == ["Tool call was rejected. not now"]
+        assert _rejected(model.saw(1)) == ['{"error": "tool_call_rejected", "reason": "not now"}']
+        assert _rejected(model.saw(2)) == ['{"error": "tool_call_rejected", "reason": "not now"}']
 
     @pytest.mark.asyncio
     async def test_answering_from_the_asking_response_again_runs_the_call_again(self, api, client, tools, ran):
