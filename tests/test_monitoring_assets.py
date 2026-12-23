@@ -83,6 +83,21 @@ def test_every_alert_is_documented():
     assert [rule["alert"] for rule in alert_rules() if f"`{rule['alert']}`" not in docs] == []
 
 
+def test_disconnect_and_latency_alerts_leave_background_runs_out():
+    exprs = {rule["alert"]: rule["expr"] for rule in alert_rules()}
+
+    for alert in ("ModelshipHighP99Latency", "ModelshipClientDisconnects"):
+        assert 'operation!="background_response"' in exprs[alert]
+
+
+def test_disconnect_panels_leave_background_runs_out():
+    panels = [p for p in json.loads(DASHBOARD.read_text())["panels"] if p["title"] == "Client Disconnects"]
+
+    assert len(panels) == 2
+    for panel in panels:
+        assert all('operation!="background_response"' in target["expr"] for target in panel["targets"])
+
+
 def test_dashboard_panel_ids_are_unique():
     ids = [panel["id"] for panel in json.loads(DASHBOARD.read_text())["panels"]]
 
