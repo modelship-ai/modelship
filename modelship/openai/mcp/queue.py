@@ -1,7 +1,8 @@
 """The MCP loop's call queue: the calls of a model turn, handed over one by one
 in the model's order, or the one call a client approved. A free MCP call runs;
-one that needs approval asks for it and ends the turn; a client function call
-goes to the client and ends the turn. ``mcp/loop.py`` makes one per response and
+one that needs approval asks for it and ends the turn; either is refused once the
+response is past its limits (``mcp/limits.py``); a client function call goes to
+the client and ends the turn. ``mcp/loop.py`` makes one per response and
 gives it to ``mcp/stitch.py`` as the turn's :class:`~modelship.openai.mcp.stitch.CallHandler`.
 """
 
@@ -13,6 +14,7 @@ from functools import partial
 from typing import Any
 
 from modelship.openai.mcp.executor import McpExecutor
+from modelship.openai.mcp.limits import CallLimits
 from modelship.openai.mcp.offer import Ask, CutOff, ForClient, McpOffer, Run
 from modelship.openai.mcp.outcomes import CallOutcome
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
@@ -37,23 +39,23 @@ class ApprovedCall:
 
 @dataclass
 class QueueOutcome:
-    """What the queue did in this response: how many calls ran, the approval
-    request it asked, and whether a client call ended its turn."""
+    """What the queue did in this response: the approval request it asked, and
+    whether a client call ended its turn."""
 
-    ran: int = 0
     asked: dict[str, Any] | None = None
     client_call: bool = False
 
 
 @dataclass
 class CallQueue(CallHandler):
-    """Handles calls in order, emitting each as it goes. ``outcome`` adds up over
-    the response."""
+    """Handles calls in order, emitting each as it goes. ``outcome`` and
+    ``limits`` add up over the response."""
 
     offer: McpOffer
     executor: McpExecutor
     stamper: EventStamper
     output: ResponseOutput
+    limits: CallLimits
     outcome: QueueOutcome = field(default_factory=QueueOutcome)
 
     @property
@@ -74,9 +76,15 @@ class CallQueue(CallHandler):
 
     async def handle(self, call: ModelCall) -> AsyncGenerator[dict[str, Any], None]:
         """Handle one call a model turn finished: a client function goes to the
-        client and ends the turn; an MCP call that needs approval asks for it and
-        ends the turn; a free one runs."""
-        match self.offer.decide(call.name, complete=not call.cut_off):
+        client and ends the turn; an MCP call past the response's limits is
+        refused; one that needs approval asks for it and ends the turn; a free
+        one runs."""
+        decision = self.offer.decide(call.name, complete=not call.cut_off)
+        if isinstance(decision, Ask | Run) and (refusal := self.limits.refusal()) is not None:
+            self.output.add_refused(call.item, refusal)
+            self.limits.call_refused()
+            return
+        match decision:
             case ForClient():
                 for event in self._to_client(call):
                     yield event
@@ -122,7 +130,7 @@ class CallQueue(CallHandler):
         else:
             item = item.model_copy(update={"arguments": arguments, "error": result.error, "status": "failed"})
             ended = "response.mcp_call.failed"
-        self.outcome.ran += 1
+        self.limits.call_ran()
         done = item.model_dump(mode="json")
         self.output.put(oi, done)
         yield stamp("response.mcp_call_arguments.done", oi, item_id=item.id, arguments=arguments)

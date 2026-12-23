@@ -2341,7 +2341,7 @@ class TestTruncate:
             ("user", 0, 0, "invalid_value", "item_id"),
             ("answer", 1, 0, "invalid_value", "content_index"),
             ("answer", 0, 901, "invalid_value", "audio_end_ms"),
-            ("answer", 0, -1, "invalid_value", "audio_end_ms"),
+            ("answer", 0, -1, "integer_below_min_value", "audio_end_ms"),
         ],
     )
     def test_a_truncate_it_cannot_do_is_refused(self, target, content_index, audio_end_ms, code, param):

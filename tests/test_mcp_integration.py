@@ -115,6 +115,20 @@ class TestMcpIntegration:
 
         assert resp.output_text.strip()
 
+    def test_a_call_past_max_tool_calls_is_refused_and_the_model_answers(self, client):
+        resp = client.responses.create(
+            model=_MODEL["name"],
+            input="Use the roll tool to roll 2 dice, then use it again to roll 3 dice. Then tell me each total.",
+            tool_choice="required",
+            max_tool_calls=1,
+            temperature=0,
+            max_output_tokens=512,
+        )
+
+        assert [item.type for item in resp.output].count("mcp_call") == 1, resp.output
+        assert resp.status == "completed", resp.incomplete_details
+        assert resp.output_text.strip()
+
     def test_streaming_model_discovers_and_calls_real_mcp_tool(self, client):
         stream = client.responses.create(
             model=_MODEL["name"],

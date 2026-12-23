@@ -2,7 +2,6 @@
 in-process: the request, answering it, rejecting it, the order of several, and what deleting items does. The model and
 the Responses app are fakes."""
 
-from modelship.openai.protocol.responses.adapter import DENIED_CALL_RESULT
 from tests.fake_mcp_app import FakeMcpApp
 from tests.test_realtime_mcp_calls import (
     HOME,
@@ -120,7 +119,7 @@ class TestRequest:
         assert done["status"] == "completed"
         assert mcp.called == []
 
-    def test_the_model_reads_a_call_waiting_for_approval_as_still_running(self):
+    def test_the_model_reads_a_call_waiting_for_approval_as_in_progress(self):
         llm = _Llm(_calls((TURN_ON, "{}")), _answer("Fine."))
         with _session(llm, FakeMcpApp({"home": LIGHTS})) as ws:
             _asking(ws)
@@ -129,7 +128,7 @@ class TestRequest:
             _respond(ws)
         output = llm.requests[1].input[-1]
         assert output["type"] == "function_call_output"
-        assert output["output"].startswith("Waiting for the tool result")
+        assert output["output"] == '{"status": "in_progress"}'
 
 
 class TestRejection:
@@ -146,9 +145,11 @@ class TestRejection:
             _respond(ws)
         assert (answer["approve"], answer["reason"]) == (False, "the codeword is PINEAPPLE")
         assert mcp.called == []
-        assert llm.requests[1].input[-2]["output"] == f"{DENIED_CALL_RESULT} the codeword is PINEAPPLE"
+        assert llm.requests[1].input[-2]["output"] == (
+            '{"error": "tool_call_rejected", "reason": "the codeword is PINEAPPLE"}'
+        )
 
-    def test_a_rejection_without_a_reason_reads_as_the_plain_text(self):
+    def test_a_rejection_without_a_reason_reads_as_the_error_alone(self):
         llm = _Llm(_calls((TURN_ON, "{}")), _answer("Understood."))
         with _session(llm, FakeMcpApp({"home": LIGHTS})) as ws:
             _asking(ws)
@@ -157,7 +158,7 @@ class TestRejection:
             _answer_with(ws, request["id"], False)
             _answered(ws)
             _respond(ws)
-        assert llm.requests[1].input[-1]["output"] == DENIED_CALL_RESULT
+        assert llm.requests[1].input[-1]["output"] == '{"error": "tool_call_rejected"}'
 
 
 class TestAnswers:

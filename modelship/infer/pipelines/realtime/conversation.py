@@ -12,18 +12,12 @@ from modelship.openai.protocol.realtime import (
     UserMessage,
     server_event,
 )
-from modelship.openai.protocol.responses.adapter import DENIED_CALL_RESULT, mcp_function_name
+from modelship.openai.protocol.responses.adapter import mcp_function_name
+from modelship.openai.protocol.responses.call_notices import CALL_IN_PROGRESS, call_rejected
 from modelship.utils import random_uuid
 
 # each audio part as the text part of its transcript
 _AS_TEXT = {"input_audio": "input_text", "output_audio": "output_text"}
-
-# what the model reads as the result of an MCP call that hasn't ended, in the words OpenAI's Realtime API gives it
-CALL_PENDING = (
-    "Waiting for the tool result, please politely inform the user that this tool call is still running if they ask "
-    "about it. This exact tool call is already running; do not call this tool or any replacement tool for the same "
-    "work again. Do not use this placeholder as a final result."
-)
 
 
 def _input_part(part: dict[str, Any]) -> dict[str, Any] | None:
@@ -35,17 +29,17 @@ def _input_part(part: dict[str, Any]) -> dict[str, Any] | None:
 
 def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
     """An `mcp_call` as the function call the model made and the output it got: the tool's result, the error's own
-    message when the call failed, `DENIED_CALL_RESULT` with the client's reason when the client rejected it, or
-    `CALL_PENDING` while it waits or runs. The item id is the call's id."""
+    message when the call failed, `call_rejected` with the client's reason when the client rejected it, or
+    `CALL_IN_PROGRESS` while it waits or runs. The item id is the call's id."""
     name = mcp_function_name(call.server_label, call.name)
     if call.rejection is not None:
-        output = f"{DENIED_CALL_RESULT} {call.rejection}" if call.rejection else DENIED_CALL_RESULT
+        output = call_rejected(call.rejection)
     elif call.output is not None:
         output = call.output
     elif call.error is not None:
         output = str(call.error.get("message", ""))
     else:
-        output = CALL_PENDING
+        output = CALL_IN_PROGRESS
     return [
         {"type": "function_call", "call_id": call.id, "name": name, "arguments": call.arguments},
         {"type": "function_call_output", "call_id": call.id, "output": output},

@@ -26,8 +26,8 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     label: str = Field(min_length=1)
-    count: int | None = None
-    ratio: float | None = None
+    count: int | None = Field(default=None, ge=1)
+    ratio: float | None = Field(default=None, ge=0.5)
     on: bool | None = None
     names: list[str] | None = None
     inner: _Inner | None = None
@@ -132,6 +132,16 @@ class TestProblemOf:
         code, _, message = _problem(label="")
         assert code == "empty_string"
         assert message.endswith("Expected a string with minimum length 1, but got an empty string instead.")
+
+    def test_an_integer_below_its_minimum(self):
+        assert _problem(count=0) == (
+            "integer_below_min_value",
+            "p.count",
+            "Invalid 'p.count': integer below minimum value. Expected a value >= 1, but got 0 instead.",
+        )
+
+    def test_a_number_below_its_minimum_is_not_called_an_integer(self):
+        assert _problem(ratio=0)[0] == "invalid_value"
 
     def test_a_pattern_mismatch(self):
         code, param, message = _problem(inner={"name": "A"})

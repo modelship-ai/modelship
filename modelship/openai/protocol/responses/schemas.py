@@ -51,7 +51,7 @@ class ResponsesRequest(OpenAIBaseModel):
     store: bool | None = None
     previous_response_id: str | None = None
     background: bool | None = None
-    max_tool_calls: int | None = None
+    max_tool_calls: int | None = Field(default=None, ge=1)
 
 
 class CompactRequest(OpenAIBaseModel):

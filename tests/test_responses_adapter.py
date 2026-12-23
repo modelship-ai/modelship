@@ -640,7 +640,12 @@ class TestMcpInputItems:
         assert chat.messages == []
 
     @pytest.mark.parametrize(
-        ("reason", "content"), [(None, "Tool call was rejected."), ("not now", "Tool call was rejected. not now")]
+        ("reason", "content"),
+        [
+            (None, '{"error": "tool_call_rejected"}'),
+            ("not now", '{"error": "tool_call_rejected", "reason": "not now"}'),
+            ("nu încă", '{"error": "tool_call_rejected", "reason": "nu încă"}'),
+        ],
     )
     def test_a_denied_approval_becomes_a_rejected_tool_call(self, reason, content):
         # A denied call has no mcp_call item; this pair is the model's only record of it.

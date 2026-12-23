@@ -76,6 +76,7 @@ class ResponseOutput:
         self._response_id = response_id
         self._created_at = int(time.time())
         self._items: list[dict[str, Any] | None] = []
+        self._refused: dict[int, list[dict[str, Any]]] = {}  # by the output_index the next item takes
         self.usage: ResponseUsage | None = None
 
     def claim(self) -> int:
@@ -92,6 +93,21 @@ class ResponseOutput:
         index = self.claim()
         self.put(index, item)
         return index
+
+    def add_refused(self, call: dict[str, Any], result: str) -> None:
+        """Keep the function call item *call*, which was refused, and the *result* the model reads for it: the model
+        sees both in :meth:`as_input`, the response's output has neither."""
+        answer = {"type": "function_call_output", "call_id": call.get("call_id"), "output": result}
+        self._refused.setdefault(len(self._items), []).extend([call, answer])
+
+    def as_input(self) -> list[dict[str, Any]]:
+        """What the model's next turn reads of this response: the finished items and the refused calls, in order."""
+        found: list[dict[str, Any]] = []
+        for index, item in enumerate([*self._items, None]):
+            found.extend(self._refused.get(index, []))
+            if item is not None:
+                found.append(item)
+        return found
 
     def items(self) -> list[dict[str, Any]]:
         """The finished items, in order."""

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import enum
+import itertools
 from collections.abc import AsyncGenerator
 from http import HTTPStatus
 from typing import Any, cast
@@ -38,6 +39,7 @@ from modelship.logging import get_logger
 from modelship.openai.mcp.context import McpLoopContext, McpOutcome
 from modelship.openai.mcp.egress import EgressPolicy
 from modelship.openai.mcp.executor import LocalExecutor, McpExecutor, list_offered
+from modelship.openai.mcp.limits import CallLimits
 from modelship.openai.mcp.offer import McpOffer
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
 from modelship.openai.mcp.queue import ApprovedCall, CallQueue
@@ -59,9 +61,6 @@ from modelship.openai.utils import affinity
 from modelship.openai.utils.remote_stream import RemoteStream
 
 logger = get_logger("openai.mcp.loop")
-
-# Loader turns per response; matches LocalAI's agent.max_iterations default.
-DEFAULT_TURN_CAP = 10
 
 
 def _mcp_error(message: str) -> ResponsesApiError:
@@ -95,7 +94,7 @@ def _stored_instructions(listing: dict | None) -> str | None:
 class TurnOutcome(enum.Enum):
     """How a model turn left the response."""
 
-    CONTINUE = enum.auto()  # its MCP calls ran: the model goes again
+    CONTINUE = enum.auto()  # its MCP calls ran or were refused: the model goes again
     FOR_CLIENT = enum.auto()  # it ended at a call the client must answer
     DONE = enum.auto()  # it made no call
     INCOMPLETE = enum.auto()
@@ -134,7 +133,8 @@ class McpResponse:
         self._output = ResponseOutput(request, response_id)
         self._offer = McpOffer()
         self._executor = executor
-        self._queue = CallQueue(self._offer, executor, self._stamper, self._output)
+        self._limits = CallLimits(request.max_tool_calls)
+        self._queue = CallQueue(self._offer, executor, self._stamper, self._output, self._limits)
         self._stitcher = Stitcher(self._stamper, self._output)
         self._servers: list[McpServer] = []
         self._other_tools: list[Any] = []
@@ -224,13 +224,12 @@ class McpResponse:
             self._fail(collision.message, SERVER_ERROR if collision.operator else INVALID_PROMPT)
 
     async def resume(self) -> AsyncGenerator[dict[str, Any], None]:
-        """Run the call the client approved; a denied one runs nothing (the
-        model learns of it from the input)."""
+        """Run the call the client approved, always within ``max_tool_calls``
+        as the response's first; a denied one runs nothing (the model learns of
+        it from the input)."""
         for approval in self._context.approvals:
             if not approval.approve:
                 continue
-            if self._cap_reached():
-                return
             request = approval.request
             call = ApprovedCall(
                 name=request.get("name", ""),
@@ -243,28 +242,21 @@ class McpResponse:
                 yield event
 
     async def _turns(self) -> AsyncGenerator[dict[str, Any], None]:
-        """Model turns until one ends the response, within the response's limits."""
-        for turn in range(DEFAULT_TURN_CAP):
-            if self._cap_reached():
-                return
+        """Model turns until one ends the response, its output budget is spent, or the model keeps calling past the
+        response's limits."""
+        for turn in itertools.count():
             budget = self._output_budget()
             if budget is not None and budget <= 0:
                 self._incomplete_reason = "max_output_tokens"
                 return
+            self._limits.turn_started()
             async for event in self.model_turn(turn, budget):
                 yield event
             if self.outcome is not TurnOutcome.CONTINUE:
                 return
-        self._incomplete_reason = "max_tool_calls"
-
-    def _cap_reached(self) -> bool:
-        """Whether the response ran ``max_tool_calls`` calls, approved ones
-        included; checked before each call or turn, it ends the response."""
-        max_tool_calls = self._request.max_tool_calls
-        if max_tool_calls is None or self._queue.outcome.ran < max_tool_calls:
-            return False
-        self._incomplete_reason = "max_tool_calls"
-        return True
+            if self._limits.exhausted:
+                self._incomplete_reason = "max_tool_calls"
+                return
 
     def _output_budget(self) -> int | None:
         budget = self._request.max_output_tokens
@@ -278,7 +270,7 @@ class McpResponse:
         inner_request = self._request.model_copy(
             update={
                 "instructions": self._offer.instructions(self._request.instructions),
-                "input": [*self._input, *self._output.items()],
+                "input": [*self._input, *self._output.as_input()],
                 "tools": [*self._other_tools, *self._offer.functions()],
                 # A forced tool_choice is a one-shot nudge, not a standing constraint —
                 # reapplying it every turn would force tool calls forever.
@@ -369,7 +361,6 @@ async def stream_mcp_response(
 
 
 __all__ = [
-    "DEFAULT_TURN_CAP",
     "McpResponse",
     "stream_mcp_response",
 ]
