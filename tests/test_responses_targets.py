@@ -9,7 +9,7 @@ from modelship.deploy.routes import GatewayRoutes
 from modelship.openai.gateway_call import GatewayError
 from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.protocol import ResponseObject, ResponsesRequest, create_error_response
-from modelship.openai.responses.handoff import BackgroundTarget, HandOff
+from modelship.openai.responses.background_start import BackgroundStarter, BackgroundTarget
 from modelship.openai.responses.targets import McpLoopTarget, ModelTarget, ResponsesAppTarget, TurnTargets
 from modelship.openai.responses.turn import ResponsesTurn
 from tests.conftest import route_models, wire_responses_app
@@ -148,8 +148,8 @@ class TestForBackground:
     def test_every_run_goes_to_the_responses_app(self, tools, servers, mcp):
         model, app = MagicMock(app_name="gw.m-1"), MagicMock()
         request = ResponsesRequest(model="m", input="hi", background=True, tools=tools)
-        hand_off = _targets(app, servers=servers).for_background(request, model)
-        assert hand_off == HandOff(app, BackgroundTarget("gw.m-1", mcp=mcp))
+        starter = _targets(app, servers=servers).for_background(request, model)
+        assert starter == BackgroundStarter(app, BackgroundTarget("gw.m-1", mcp=mcp))
 
     def test_a_run_while_the_app_isnt_ready_is_503(self):
         with pytest.raises(GatewayError) as exc:

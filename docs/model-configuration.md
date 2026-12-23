@@ -363,7 +363,7 @@ How a request reaches it:
 How a deploy treats it:
 
 - A request with an `mcp:` block replaces the committed block whole, in any mode: keys it leaves out go back to their defaults. Without one, `mship deploy` keeps the committed block, and `deploy --reconcile` and `mship start` with models reset it to the defaults. A request with nothing in it, a bare `mship deploy` or `mship start`, keeps the block, as it keeps the committed models. So `mship deploy --mcp.node-selector '{modelship/hostname: head}'` sets the node selector and resets any other key sent before.
-- A change updates the running app in place: only a `node_selector` change restarts its replicas. A replica that stops, on a restart or a scale-down, finishes the responses it runs first, for up to 10 minutes.
+- A change updates the running app in place: only a `node_selector` change restarts its replicas. A replica that stops, on a restart or a scale-down, finishes the responses it runs first, background ones included, for up to 10 minutes. A deploy that changes the `node_selector` ends only once the replicas it stops are gone, so it can wait that long.
 - The app comes up or updates in step 6, with the pipelines, after the models. A switch doesn't wait for its replicas. A request that fails or is cancelled puts the committed block back.
 
 From the command line, `--mcp MAP` sets the whole block and `--mcp.<key>` flags set its keys, anywhere on the line, on `mship start` and `mship deploy` alike; they and `--config` are mutually exclusive. The flags describe the whole block, which replaces the committed one:

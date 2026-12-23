@@ -22,7 +22,6 @@ LLAMA = {
     "loader": "llama_server",
     "num_cpus": 6,
 }
-RESPONSES_APP = f"{GATEWAY_APP}.responses"
 PROMPT = "Repeat the word 'hello' forever, separated by spaces. Never stop."
 MAX_TOKENS = {VLLM["name"]: 30000, LLAMA["name"]: 4000}
 
@@ -83,7 +82,7 @@ def _websocket(model: str):
         yield
 
 
-def _start_background(model: str, **fields) -> str:
+def start_background(model: str, **fields) -> str:
     body = {**_response(model), "background": True, **fields}
     resp = httpx.post(f"{OPENAI_API_BASE}/responses", json=body, timeout=30)
     resp.raise_for_status()
@@ -92,7 +91,7 @@ def _start_background(model: str, **fields) -> str:
 
 @contextlib.contextmanager
 def _background(model: str):
-    response_id = _start_background(model)
+    response_id = start_background(model)
     try:
         yield
     finally:
@@ -101,17 +100,11 @@ def _background(model: str):
 
 @contextlib.contextmanager
 def _background_deleted(model: str):
-    response_id = _start_background(model)
+    response_id = start_background(model)
     try:
         yield
     finally:
         httpx.delete(f"{OPENAI_API_BASE}/responses/{response_id}", timeout=30).raise_for_status()
-
-
-def _status(response_id: str) -> str:
-    resp = httpx.get(f"{OPENAI_API_BASE}/responses/{response_id}", timeout=30)
-    resp.raise_for_status()
-    return resp.json()["status"]
 
 
 # The engine finishes a request nothing stopped within this; a test waits for it so the next one starts idle.
@@ -119,8 +112,8 @@ _ENGINE_DRAINS_S = 600
 
 
 class _TheEngineStops:
-    """The engine stops a request nobody waits for any more; a background one runs in the Responses app, so it stops
-    with that app's replica and not with the gateway's."""
+    """The engine stops a request nobody waits for any more. A background one doesn't depend on its gateway replica:
+    test_background_runs_integration.py."""
 
     MODEL: dict
 
@@ -163,33 +156,6 @@ class _TheEngineStops:
         finally:
             wait_replaced(GATEWAY_APP, killed, 2)
         assert stopped, "the engine kept generating for a dead gateway replica"
-
-    def test_when_the_replica_running_a_background_response_dies(self):
-        model = self.MODEL["name"]
-        engine, idle_within_s = ENGINES[model]
-        response_id = _start_background(model)
-        assert _poll(lambda: engine() >= 1, deadline_s=30), "the request never reached the engine"
-        killed = kill_replicas(RESPONSES_APP)
-        try:
-            assert _poll(lambda: engine() == 0, deadline_s=idle_within_s), "the engine kept generating"
-        finally:
-            wait_replaced(RESPONSES_APP, killed, 1)
-        # its heartbeat key expires after 60 s, and a reader looks again 10 s later
-        assert _poll(lambda: _status(response_id) == "failed", deadline_s=90), "the dead run wasn't marked failed"
-
-    def test_not_for_a_background_response_whose_gateway_replica_dies(self):
-        model = self.MODEL["name"]
-        engine, _ = ENGINES[model]
-        # far longer than the kill takes, and short enough to wait for
-        response_id = _start_background(model, max_output_tokens=2000)
-        assert _poll(lambda: engine() >= 1, deadline_s=30), "the request never reached the engine"
-        killed = kill_replicas(GATEWAY_APP)
-        wait_replaced(GATEWAY_APP, killed, 2)
-
-        assert _poll(lambda: _status(response_id) not in ("queued", "in_progress"), deadline_s=300)
-        response = httpx.get(f"{OPENAI_API_BASE}/responses/{response_id}", timeout=30).json()
-        assert response["status"] in ("completed", "incomplete"), response
-        assert response["usage"]["output_tokens"] > 0
 
 
 @pytest.mark.integration

@@ -20,8 +20,8 @@ from modelship.openai.mcp.relay import relay_events, run_on_responses_app
 from modelship.openai.mcp.spec import mcp_labels, wants_mcp
 from modelship.openai.protocol import ErrorResponse, ResponseObject, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending
+from modelship.openai.responses.background_start import BackgroundStarter, BackgroundTarget
 from modelship.openai.responses.errors import responses_not_ready_error
-from modelship.openai.responses.handoff import BackgroundTarget, HandOff
 from modelship.openai.utils import affinity
 from modelship.openai.utils.remote_stream import RemoteStream
 
@@ -108,10 +108,10 @@ class TurnTargets:
             return ModelTarget(model)
         return ResponsesAppTarget(self._responses_app(), model)
 
-    def for_background(self, request: ResponsesRequest, model: DeploymentHandle) -> HandOff:
-        """The hand-off of the background run *request* asks for, *model* being its model's handle: always to the
+    def for_background(self, request: ResponsesRequest, model: DeploymentHandle) -> BackgroundStarter:
+        """What starts the background run *request* asks for, *model* being its model's handle: always in the
         Responses app, so 503 while that isn't ready, whatever *request*'s tools."""
-        return HandOff(self._responses_app(), BackgroundTarget(model.app_name, mcp=self._runs_mcp(request)))
+        return BackgroundStarter(self._responses_app(), BackgroundTarget(model.app_name, mcp=self._runs_mcp(request)))
 
     def _runs_mcp(self, request: ResponsesRequest) -> bool:
         return wants_mcp(request) or bool(self._configured(request.model))

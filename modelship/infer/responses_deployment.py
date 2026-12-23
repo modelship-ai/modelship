@@ -48,8 +48,8 @@ from modelship.openai.mcp.servers import (
 from modelship.openai.protocol import ErrorResponse
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.openai.responses.background import BackgroundRuns
+from modelship.openai.responses.background_start import BackgroundTarget
 from modelship.openai.responses.errors import ResponsesApiError
-from modelship.openai.responses.handoff import BackgroundTarget
 from modelship.openai.responses.targets import McpLoopTarget, ModelTarget, TurnTarget
 from modelship.openai.responses.turn import ResponsesTurn
 from modelship.state import get_state_store

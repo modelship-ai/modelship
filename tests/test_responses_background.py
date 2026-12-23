@@ -16,7 +16,7 @@ from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.mcp.outcomes import ListOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
-from modelship.openai.responses import background, background_stream, handoff, stored_responses
+from modelship.openai.responses import background, background_start, background_stream, stored_responses
 from modelship.openai.responses.background_stream import EventBuffer, follow
 from modelship.openai.state import responses as responses_state
 from modelship.openai.utils import affinity
@@ -532,7 +532,7 @@ class TestCancel:
         assert exc.value.status_code == 503
 
 
-class TestHandOff:
+class TestStartInTheResponsesApp:
     """The gateway hands a background run to the Responses app and answers what the app returns."""
 
     @pytest.mark.asyncio
@@ -551,7 +551,7 @@ class TestHandOff:
     async def test_an_app_that_doesnt_answer_in_time_is_503_and_its_call_cancelled(
         self, api, monkeypatch, request_outcomes
     ):
-        monkeypatch.setattr(handoff, "START_TIMEOUT_S", 0.01)
+        monkeypatch.setattr(background_start, "START_TIMEOUT_S", 0.01)
         response = InProcessResponse(asyncio.sleep(60))
         app = MagicMock()
         app.start_background.remote.return_value = response
@@ -567,7 +567,7 @@ class TestHandOff:
 
     @pytest.mark.asyncio
     async def test_a_run_whose_start_was_answered_too_late_stops(self, api, monkeypatch):
-        monkeypatch.setattr(handoff, "START_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(background_start, "START_TIMEOUT_S", 0.05)
         monkeypatch.setattr(responses_state, "HEARTBEAT_INTERVAL_S", 0.01)
         started = asyncio.Event()
         _wire(api, _hanging_gen_factory(started, asyncio.Event()))
@@ -575,7 +575,7 @@ class TestHandOff:
         start = app.replica.start_background
 
         async def answers_late(*args):
-            # detached from the hand-off's cancel, as a start that ended just before it
+            # detached from the starter's cancel, as a start that ended just before it
             answer = await asyncio.shield(asyncio.ensure_future(start(*args)))
             await asyncio.sleep(60)
             return answer

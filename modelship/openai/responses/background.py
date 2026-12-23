@@ -1,6 +1,6 @@
 """Background runs (``background: true``), in the Responses app's replicas: :class:`BackgroundRuns` starts each as a
 detached task that drives its turn to the end and stores its every transition, and a replica stopping waits for them.
-The gateway hands them over (``handoff``) and answers for them from the store: following a run's events is
+The gateway hands them over (``background_start``) and answers for them from the store: following a run's events is
 ``background_stream``; cancelling, deleting and reading one back is ``stored_responses``."""
 
 from __future__ import annotations

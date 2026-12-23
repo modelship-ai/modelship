@@ -1,5 +1,5 @@
-"""Handing a background run (``background: true``) to the gateway's Responses app, which runs it
-(``ResponsesDeployment.start_background``): :class:`HandOff` is the gateway's side of the call, and
+"""Starting a background run (``background: true``) in the gateway's Responses app, which runs it
+(``ResponsesDeployment.start_background``): :class:`BackgroundStarter` is the gateway's side of the call, and
 :class:`BackgroundTarget` tells the app where the turn runs."""
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from modelship.state import StateStore, StateStoreUnavailableError
 if TYPE_CHECKING:
     from modelship.openai.responses.turn import ResponsesTurn
 
-logger = get_logger("openai.responses.handoff")
+logger = get_logger("openai.responses.background_start")
 
 # How long the app may take to store a run and answer its `queued` response, a replica's cold start included.
 START_TIMEOUT_S = 30
@@ -38,8 +38,8 @@ class BackgroundTarget:
 
 
 @dataclass
-class HandOff:
-    """One background run on its way to the Responses app *app*, to run on *target*."""
+class BackgroundStarter:
+    """Starts one background run in the Responses app *app*, to run on *target*."""
 
     app: DeploymentHandle
     target: BackgroundTarget
@@ -66,4 +66,4 @@ class HandOff:
         return started
 
 
-__all__ = ["START_TIMEOUT_S", "BackgroundTarget", "HandOff"]
+__all__ = ["START_TIMEOUT_S", "BackgroundStarter", "BackgroundTarget"]
