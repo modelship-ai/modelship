@@ -29,6 +29,7 @@ from modelship.utils.model_flags import GENERATED_MODEL_ARGS
 from openai import OpenAI
 from tests.bootstrapped_envs import ParserDetector, require_loader_env
 from tests.cluster_record import ClusterRecord, stop_leftover_cluster
+from tests.model_downloads import ensure_models
 
 # These import vLLM at collection; a node without it (metal) skips them.
 if importlib.util.find_spec("vllm") is None:
@@ -773,6 +774,7 @@ def _fail_deploy(log_path: Path, code: int, expected: int) -> None:
 
 class _DeployProcess:
     def __init__(self, args: list[str], log_path: Path) -> None:
+        ensure_models("deploy", *args)
         self._log_path = log_path
         self._log_file = open(log_path, "w")  # noqa: SIM115 — closed in wait()
         self._proc = subprocess.Popen(
@@ -853,6 +855,7 @@ class _Deployer:
     def run(self, *args: str, log_name: str, expect_code: int = 0) -> str:
         """Runs `mship deploy --wait` with *args*; returns its log, failing the test on any other exit code."""
         self._current = None
+        ensure_models("deploy", *args)
         log_path = self._tmp / f"{log_name}.log"
         with open(log_path, "w") as log_file:
             result = subprocess.run(

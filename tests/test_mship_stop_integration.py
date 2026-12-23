@@ -12,6 +12,7 @@ import yaml
 
 from modelship.deploy.local_nodes import local_nodes
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT, wait_for_no_ray_node
+from tests.model_downloads import ensure_models
 from tests.test_cluster_join import _poll, _terminate_process_group
 
 _GCS_PORT = 6580
@@ -50,6 +51,7 @@ class _Cluster:
         return proc
 
     def head(self, *node_args: str) -> subprocess.Popen:
+        ensure_models("start", "--config", str(self._config))
         ports = ["--gcs-port", str(_GCS_PORT), "--ray-dashboard-port", str(_DASHBOARD_PORT)]
         args = ["start", "--config", str(self._config), *node_args, *ports, "--openai-api-port", str(_API_PORT)]
         head = self._spawn("head", [*args, "--prune-ray-sessions", "false"])

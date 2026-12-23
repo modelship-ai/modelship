@@ -11,6 +11,7 @@ import yaml
 from modelship.deploy.serve_utils import local_ray_clusters
 from openai import OpenAI
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT
+from tests.model_downloads import ensure_models
 from tests.test_cluster_join import _poll, _terminate_process_group
 from tests.test_responses_store_integration import _api_answers, _redis_server
 
@@ -68,6 +69,7 @@ def client(request, tmp_path_factory):
             "MSHIP_GATEWAY_MAX_REPLICAS": "2",
         }
         env.pop("RAY_AUTH_MODE", None)  # Ray 2.60's ray.init leaks RAY_AUTH_MODE into the session env
+        ensure_models(*args)
         with open(log_path, "a") as log_file:
             head = subprocess.Popen(
                 [*MSHIP, *args],
