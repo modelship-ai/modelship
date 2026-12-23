@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import Form, HTTPException, Request, WebSocket
+from fastapi import Form, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from ray import serve
 
@@ -49,7 +49,6 @@ from modelship.openai.protocol.responses.streaming import with_error_events
 from modelship.openai.realtime_relay import ServePipelineSession, serve_relay
 from modelship.openai.replies import reply, responses_failure_frames
 from modelship.openai.responses import stored_responses
-from modelship.openai.responses.background import BackgroundRuns
 from modelship.openai.responses.background_stream import follow
 from modelship.openai.responses.errors import background_store_false_error
 from modelship.openai.responses.history import StoreHistory, as_input_items, resolve_previous
@@ -117,7 +116,6 @@ class ModelshipAPI:
         # request. The gateway owns this rather than the loaders: GET/DELETE carry no
         # model, so they could not be routed to one.
         self._state_store = get_state_store()
-        self._background = BackgroundRuns(self._state_store)
         stamp_gateway(gateway_name)
         # The routing table comes from the gateway coordinator, which every replica follows, restarted and
         # autoscaled ones included; a push from the driver would reach only one replica.
@@ -129,8 +127,6 @@ class ModelshipAPI:
     async def __del__(self):
         if routes := getattr(self, "routes", None):
             await routes.close()
-        if background := getattr(self, "_background", None):
-            await background.drain()
 
     @contextlib.asynccontextmanager
     async def _gateway_call(
@@ -252,8 +248,6 @@ class ModelshipAPI:
             turn = await ResponsesTurn.prepare(
                 request, StoreHistory(self._state_store, call.identity), self._targets.mcp_labels(request)
             )
-            target = self._targets.for_request(request, call.handle)
-
             logger.info(
                 "responses model=%s input_items=%s max_output_tokens=%s stream=%s store=%s previous_response_id=%s"
                 " background=%s",
@@ -267,20 +261,26 @@ class ModelshipAPI:
             )
 
             if request.background:
-                # Captured before the run forces request.stream=True.
-                wants_stream = bool(request.stream)
-                response = await self._background.start(turn, target, call.context, call.tracker, buffered=wants_stream)
-                if wants_stream:
-                    events = follow(self._state_store, call.identity, response["id"])
-                    return StreamingResponse(frame_sse(events), media_type="text/event-stream")
-                return JSONResponse(content=response, status_code=200)
+                return await self._start_background(turn, call)
 
-            events = target.events(turn, call.context)
+            events = self._targets.for_request(request, call.handle).events(turn, call.context)
             if request.store is not False:
                 events = turn.persisted(events, self._state_store, call.identity)
             # SSE-frame + [DONE] happen here, after persistence, so persist_response still sees plain event dicts.
             framed = frame_sse(with_error_events(events))
             return await reply(framed, call.tracker, failure=responses_failure_frames)
+
+    async def _start_background(self, turn: ResponsesTurn, call: GatewayCall) -> Response:
+        """Hands *turn* to the Responses app as a background run: its `queued` response, or its events followed from
+        the store when the request streams. The app records how the run ends."""
+        streamed = bool(turn.request.stream)
+        starter = self._targets.for_background(turn.request, call.handle)
+        queued = await starter.start(turn, call.context, self._state_store, buffered=streamed)
+        call.tracker.finish("ok")
+        if streamed:
+            events = follow(self._state_store, call.identity, queued["id"])
+            return StreamingResponse(frame_sse(events), media_type="text/event-stream")
+        return JSONResponse(content=queued)
 
     @app.websocket("/v1/responses")
     async def responses_ws(self, websocket: WebSocket):

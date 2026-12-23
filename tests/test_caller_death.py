@@ -20,9 +20,9 @@ from modelship.infer.pipelines.relay import RealtimeOpened, RealtimeOpening
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.servers import ClientServerRef, ClientTarget
 from modelship.openai.protocol import ResponsesRequest
+from tests.conftest import responses_replica
 from tests.test_pipeline_replica import CHAT as _CHAT
 from tests.test_pipeline_replica import _Routes
-from tests.test_responses_app import _replica
 
 _ModelDeployment = ModelDeployment.func_or_class
 TICK = 0.01
@@ -153,7 +153,9 @@ class TestAnMcpResponse:
         request = ResponsesRequest(model="m", input="hi")
 
         with patch.object(responses_deployment.serve, "get_app_handle", return_value=MagicMock()):
-            items = asyncio.ensure_future(_collect(_replica().respond(request, "gw.m-1", McpLoopContext(), call)))
+            items = asyncio.ensure_future(
+                _collect(responses_replica().respond(request, "gw.m-1", McpLoopContext(), call))
+            )
             await held.started.wait()
             pings.dead.add("gateway-handle")
             assert await asyncio.wait_for(items, 2) == ["first"]
@@ -173,7 +175,7 @@ class TestAnMcpResponse:
 
         with patch.object(responses_deployment.serve, "get_app_handle", return_value=MagicMock()):
             request = ResponsesRequest(model="m", input="hi")
-            await _collect(_replica().respond(request, "gw.m-1", McpLoopContext(), call))
+            await _collect(responses_replica().respond(request, "gw.m-1", McpLoopContext(), call))
         assert forwarded[0].callers == (GATEWAY, PIPELINE)
 
 
@@ -185,7 +187,7 @@ class TestAnMcpListingOrCall:
     async def test_a_dead_caller_stops_a_listing(self, pings, monkeypatch):
         held = _Held()
         monkeypatch.setattr(responses_deployment, "list_offered", lambda *args: held.result())
-        listing = asyncio.ensure_future(_replica().list_tools(REF, callers=(GATEWAY, PIPELINE)))
+        listing = asyncio.ensure_future(responses_replica().list_tools(REF, callers=(GATEWAY, PIPELINE)))
         await held.started.wait()
         pings.dead.add("pipeline-handle")
         assert (await asyncio.wait_for(listing, 2)).outcome.error == "its caller replica pipeline-replica died"
@@ -197,7 +199,7 @@ class TestAnMcpListingOrCall:
         executor = MagicMock()
         executor.return_value.call_tool = lambda *args: held.result()
         monkeypatch.setattr(responses_deployment, "LocalExecutor", executor)
-        outcome = asyncio.ensure_future(_replica().call_tool(REF, "roll", "{}", callers=(GATEWAY, PIPELINE)))
+        outcome = asyncio.ensure_future(responses_replica().call_tool(REF, "roll", "{}", callers=(GATEWAY, PIPELINE)))
         await held.started.wait()
         pings.dead.add("gateway-handle")
         done = await asyncio.wait_for(outcome, 2)

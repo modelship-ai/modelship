@@ -1,25 +1,35 @@
-"""Route-level tests for `background:true` on /v1/responses. The drain task runs
+"""Route-level tests for `background:true` on /v1/responses, the runs in an in-process Responses app. A run is
 detached, so most tests call `_drain_background_tasks(api)` after triggering the
 route before asserting on the stored snapshot."""
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 from ray.exceptions import RayTaskError
 
+from modelship.infer.callers import Caller
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.mcp.outcomes import ListOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
-from modelship.openai.responses import background, background_stream, stored_responses
+from modelship.openai.responses import background, background_start, background_stream, stored_responses
 from modelship.openai.responses.background_stream import EventBuffer, follow
 from modelship.openai.state import responses as responses_state
+from modelship.openai.utils import affinity
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
-from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
+from tests.conftest import (
+    CancellableStream,
+    InProcessResponse,
+    InProcessResponsesApp,
+    build_gateway,
+    route_models,
+    wire_responses_app,
+)
 
 _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -68,13 +78,15 @@ async def _stored_background(api, response_id="resp_1", identity="unscoped", sta
 
 
 def _wire(api, side_effect):
-    """Wire `handle.respond.options(...).remote(...)` to `side_effect`, its stream cancellable as a Serve one."""
+    """Wire `handle.respond.options(...).remote(...)` to `side_effect`, its stream cancellable as a Serve one, and a
+    ready Responses app to run it."""
     handle = MagicMock()
     if callable(side_effect):
         handle.respond.options.return_value.remote.side_effect = lambda *a, **k: CancellableStream(side_effect(*a, **k))
     else:
         handle.respond.options.return_value.remote.side_effect = side_effect
     route_models(api, {"m": handle})
+    wire_responses_app(api, InProcessResponsesApp(handle, store=api._state_store))
     return handle
 
 
@@ -152,10 +164,12 @@ def _hanging_gen_factory(started: asyncio.Event, release: asyncio.Event):
     return _make_gen
 
 
+async def _raises(exc: Exception):
+    raise exc
+
+
 async def _drain_background_tasks(api):
-    tasks = list(api._background.running)
-    if tasks:
-        await asyncio.gather(*tasks)
+    await asyncio.gather(*api.routes.responses.handle().background_runs)
 
 
 class TestBackgroundCreate:
@@ -214,7 +228,7 @@ class TestBackgroundCreate:
 
         result = await api.create_response(request, _raw_request())
         response_id = json.loads(bytes(result.body))["id"]
-        assert request_outcomes() == []
+        assert request_outcomes() == [("m", "create_response", "ok", None)]
 
         await _drain_background_tasks(api)
 
@@ -223,7 +237,7 @@ class TestBackgroundCreate:
         assert body["status"] == "completed"
         assert body["output"][0]["content"][0]["text"] == "hello background!"
         assert "_mship" not in body
-        assert request_outcomes() == [("m", "create_response", "ok", None)]
+        assert request_outcomes()[1:] == [("m", "background_response", "ok", None)]
 
     @pytest.mark.asyncio
     async def test_a_dispatch_failure_is_recorded_and_fails_the_response(self, api, request_outcomes):
@@ -238,7 +252,7 @@ class TestBackgroundCreate:
         body = json.loads(bytes(get_result.body))
         assert body["status"] == "failed"
         assert body["error"]["code"] == "server_error"
-        assert request_outcomes() == [("m", "create_response", "error", "unhandled")]
+        assert ("m", "background_response", "error", "unhandled") in request_outcomes()
 
     @pytest.mark.asyncio
     async def test_a_validation_error_is_recorded_and_stored_with_its_text(self, api, request_outcomes):
@@ -256,17 +270,15 @@ class TestBackgroundCreate:
         get_result = await api.get_response(response_id, _raw_request())
         body = json.loads(bytes(get_result.body))
         assert body["error"] == {"code": "invalid_prompt", "message": "bad input"}
-        assert request_outcomes() == [("m", "create_response", "error", "validation_error")]
+        assert request_outcomes()[1:] == [("m", "background_response", "error", "validation_error")]
 
 
-def _mcp_app(output: list | None = None, seen: dict | None = None):
-    """A ready Responses app's handle whose stream completes the response with *output*; *seen* gets each call's
-    args."""
-    app = MagicMock()
+def _mcp_loop(output: list, seen: dict):
+    """Replaces the app's MCP loop with one that completes the response with *output*; *seen* gets its context and
+    response id."""
 
-    async def respond(request, model_app, context, call, response_id=None):
-        if seen is not None:
-            seen.update(context=context, response_id=response_id)
+    async def loop(_model, _request, _call, *, context, response_id, **_settings):
+        seen.update(context=context, response_id=response_id)
         yield {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}}
         yield McpOutcome(asked=None)
         yield {
@@ -277,22 +289,20 @@ def _mcp_app(output: list | None = None, seen: dict | None = None):
                 "object": "response",
                 "status": "completed",
                 "background": True,
-                "output": output or [],
+                "output": output,
             },
         }
 
-    app.respond.options.return_value.remote.side_effect = respond
-    return app
+    return patch("modelship.infer.responses_deployment.stream_mcp_response", loop)
 
 
 class TestMcpBackgroundWiring:
-    """run_background sends a request with `mcp` tools to the Responses app and stores what comes back; the loop itself
-    is covered by test_mcp_loop.py and test_mcp_approvals_e2e.py."""
+    """A background run with `mcp` tools goes through the Responses app's own MCP loop, and what it ends with is
+    stored; the loop itself is covered by test_mcp_loop.py and test_mcp_approvals_e2e.py."""
 
     @pytest.mark.asyncio
-    async def test_background_mcp_goes_to_the_app_and_persists_its_output(self, api):
-        handle = MagicMock()
-        route_models(api, {"m": handle})
+    async def test_background_mcp_runs_the_loop_and_persists_its_output(self, api):
+        handle = _wire(api, _background_gen_factory())
         asked = {
             "type": "mcp_approval_request",
             "id": "mcpr_1",
@@ -301,17 +311,16 @@ class TestMcpBackgroundWiring:
             "server_label": "dice",
         }
         seen: dict = {}
-        wire_responses_app(api, _mcp_app([asked], seen))
-
         request = ResponsesRequest(
             model="m",
             input="roll some dice",
             background=True,
             tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
         )
-        result = await api.create_response(request, _raw_request())
-        response_id = json.loads(bytes(result.body))["id"]
-        await _drain_background_tasks(api)
+        with _mcp_loop([asked], seen):
+            result = await api.create_response(request, _raw_request())
+            response_id = json.loads(bytes(result.body))["id"]
+            await _drain_background_tasks(api)
 
         assert seen["response_id"] == response_id
         handle.respond.options.return_value.remote.assert_not_called()
@@ -330,7 +339,7 @@ class TestMcpBackgroundWiring:
 
         handle.respond.options.return_value.remote.return_value = CancellableStream(refuses())
         route_models(api, {"m": handle})
-        wire_responses_app(api, InProcessResponsesApp(handle))
+        wire_responses_app(api, InProcessResponsesApp(handle, store=api._state_store))
 
         async def fake_list(_self, _server):
             return ListOutcome(tools=[McpListToolsTool(name="roll", input_schema={"type": "object"})])
@@ -353,10 +362,8 @@ class TestMcpBackgroundWiring:
 
     @pytest.mark.asyncio
     async def test_the_loop_context_comes_from_the_stored_chain(self, api):
-        handle = MagicMock()
-        route_models(api, {"m": handle})
+        _wire(api, _background_gen_factory())
         seen: dict = {}
-        wire_responses_app(api, _mcp_app(seen=seen))
         asked = {
             "type": "mcp_approval_request",
             "id": "mcpr_1",
@@ -374,8 +381,9 @@ class TestMcpBackgroundWiring:
             tools=[{"type": "mcp", "server_label": "dice", "server_url": "http://x"}],
         )
 
-        await api.create_response(request, _raw_request())
-        await _drain_background_tasks(api)
+        with _mcp_loop([], seen):
+            await api.create_response(request, _raw_request())
+            await _drain_background_tasks(api)
 
         context = seen["context"]
         assert [(a.request["id"], a.approve) for a in context.approvals] == [("mcpr_1", True)]
@@ -396,7 +404,7 @@ class TestMcpBackgroundWiring:
             await api.create_response(request, _raw_request())
 
         assert exc.value.status_code == 503
-        assert api._background.running == set()
+        assert api._state_store.list("responses") == []
 
 
 class TestGuards:
@@ -424,7 +432,7 @@ class TestGuards:
         with pytest.raises(HTTPException) as exc:
             await api.create_response(request, _raw_request())
         assert exc.value.status_code == 400
-        assert api._background.running == set()
+        assert api.routes.responses.handle().background_runs == set()
 
     @pytest.mark.asyncio
     async def test_previous_response_id_in_progress_is_400(self, api):
@@ -472,7 +480,7 @@ class TestCancel:
 
         get_result = await api.get_response(response_id, _raw_request())
         assert json.loads(bytes(get_result.body))["status"] == "cancelled"
-        assert request_outcomes() == [("m", "create_response", "cancelled", None)]
+        assert request_outcomes()[1:] == [("m", "background_response", "cancelled", None)]
 
     @pytest.mark.asyncio
     async def test_cancel_wins_race_against_a_genuine_completion(self, api):
@@ -529,6 +537,108 @@ class TestCancel:
         assert exc.value.status_code == 503
 
 
+class TestStartInTheResponsesApp:
+    """The gateway hands a background run to the Responses app and answers what the app returns."""
+
+    @pytest.mark.asyncio
+    async def test_a_run_without_mcp_is_503_and_not_stored_while_the_app_isnt_ready(self, api, request_outcomes):
+        _wire(api, _background_gen_factory())
+        api.routes.responses.update({"app": "gw.responses", "ready": False})
+
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        assert exc.value.status_code == 503
+        assert api._state_store.list("responses") == []
+        assert request_outcomes() == [("m", "create_response", "error", "responses_not_ready")]
+
+    @pytest.mark.asyncio
+    async def test_an_app_that_doesnt_answer_in_time_is_503_and_its_call_cancelled(
+        self, api, monkeypatch, request_outcomes
+    ):
+        monkeypatch.setattr(background_start, "START_TIMEOUT_S", 0.01)
+        response = InProcessResponse(asyncio.sleep(60))
+        app = MagicMock()
+        app.start_background.remote.return_value = response
+        _wire(api, _background_gen_factory())
+        wire_responses_app(api, app)
+
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        assert exc.value.status_code == 503
+        assert response._task.cancelled()
+        assert request_outcomes() == [("m", "create_response", "error", "responses_not_ready")]
+
+    @pytest.mark.asyncio
+    async def test_a_start_that_fails_leaves_no_record(self, api, request_outcomes):
+        _wire(api, _background_gen_factory())
+        app = MagicMock()
+        app.start_background.remote.side_effect = lambda *_: InProcessResponse(_raises(RuntimeError("replica died")))
+        wire_responses_app(api, app)
+
+        with pytest.raises(RuntimeError):
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        assert api._state_store.list("responses") == []
+        assert request_outcomes() == [("m", "create_response", "error", "unhandled")]
+
+    @pytest.mark.asyncio
+    async def test_a_run_started_after_the_gateway_gave_up_stops_and_leaves_no_record(self, api, monkeypatch):
+        monkeypatch.setattr(background_start, "START_TIMEOUT_S", 0.01)
+        monkeypatch.setattr(responses_state, "HEARTBEAT_INTERVAL_S", 0.01)
+        _wire(api, _hanging_gen_factory(asyncio.Event(), asyncio.Event()))
+        app = api.routes.responses.handle()
+        calls = []
+        hangs = SimpleNamespace(remote=lambda *args: calls.append(args) or InProcessResponse(asyncio.sleep(60)))
+        monkeypatch.setattr(app, "start_background", hangs)
+        with pytest.raises(HTTPException):
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        await app.replica.start_background(*calls[0])
+        await asyncio.wait_for(_drain_background_tasks(api), 2)
+        assert api._state_store.list("responses") == []
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_start_was_answered_too_late_stops(self, api, monkeypatch):
+        monkeypatch.setattr(background_start, "START_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(responses_state, "HEARTBEAT_INTERVAL_S", 0.01)
+        started = asyncio.Event()
+        _wire(api, _hanging_gen_factory(started, asyncio.Event()))
+        app = api.routes.responses.handle()
+        start = app.replica.start_background
+
+        async def answers_late(*args):
+            # detached from the starter's cancel, as a start that ended just before it
+            answer = await asyncio.shield(asyncio.ensure_future(start(*args)))
+            await asyncio.sleep(60)
+            return answer
+
+        app.replica.start_background = answers_late
+        with pytest.raises(HTTPException) as exc:
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        assert exc.value.status_code == 503
+        assert started.is_set()
+        await asyncio.wait_for(_drain_background_tasks(api), 2)
+        assert api._state_store.list("responses") == []
+
+    @pytest.mark.asyncio
+    async def test_the_model_call_keeps_the_conversations_key_and_drops_the_gateway_as_a_caller(self, api):
+        gateway, app = Caller("gateway-replica", None), Caller("app-replica", None)  # type: ignore[arg-type]
+        handle = _wire(api, _background_gen_factory())
+        with (
+            patch("modelship.openai.api.callers_from_here", return_value=(gateway,)),
+            patch("modelship.infer.responses_deployment.callers_from_here", return_value=(app,)),
+        ):
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+            await _drain_background_tasks(api)
+
+        key = affinity.responses_key(ResponsesRequest(model="m", input="hi"), "unscoped")
+        handle.respond.options.assert_called_once_with(stream=True, session_id=key)
+        assert handle.respond.options.return_value.remote.call_args.args[1].callers == (app,)
+
+
 class TestReplicaShutdown:
     @pytest.mark.asyncio
     async def test_a_stopping_replica_waits_for_its_background_runs(self, api):
@@ -544,8 +654,9 @@ class TestReplicaShutdown:
         response_id = json.loads(bytes(result.body))["id"]
         await started.wait()
 
-        # The class @serve.ingress wraps; the wrapper's own __del__ also stops the ASGI lifespan.
-        stopping = asyncio.create_task(_ModelshipAPI.__bases__[0].__del__(api))
+        with patch("modelship.infer.responses_deployment.report_stopping"):
+            stopping = asyncio.create_task(api.routes.responses.handle().replica.__del__())
+            await asyncio.sleep(0)
         _, pending = await asyncio.wait({stopping}, timeout=0.1)
         assert stopping in pending
 
