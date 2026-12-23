@@ -27,6 +27,8 @@ from modelship.deploy.serve_utils import local_ray_clusters
 from modelship.utils.loader_envs import OPTIONAL_LOADERS
 from modelship.utils.model_flags import GENERATED_MODEL_ARGS
 from openai import OpenAI
+from tests.bootstrapped_envs import ParserDetector, require_loader_env
+from tests.cluster_record import ClusterRecord, stop_leftover_cluster
 
 # These import vLLM at collection; a node without it (metal) skips them.
 if importlib.util.find_spec("vllm") is None:
@@ -337,6 +339,13 @@ def pytest_collection_modifyitems(config, items):
             "integration tests run the mship that `make bootstrap` installs: run them with `make integration`"
         )
     items.sort(key=lambda item: item.get_closest_marker("own_head") is None)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtestloop(session):
+    # Before the own_head tests, which skip while a Ray node runs.
+    if not session.config.option.collectonly and any(item.get_closest_marker("integration") for item in session.items):
+        stop_leftover_cluster()
 
 
 def wait_for_no_ray_node(timeout_s: float = 120) -> set[str]:
@@ -753,6 +762,10 @@ def _model_flags(config: dict) -> list[str]:
     return flags
 
 
+# What `mship start` and `mship deploy` log once their request is in the gateway's deploy queue.
+_DEPLOY_SENT = re.compile(r"Deploy (\w+) sent to gateway")
+
+
 def _fail_deploy(log_path: Path, code: int, expected: int) -> None:
     tail = log_path.read_text()[-4000:]
     pytest.fail(f"mship deploy exited {code}, expected {expected}.\nLog file: {log_path}\nLast 4KB:\n{tail}")
@@ -778,7 +791,7 @@ class _DeployProcess:
         """The deploy request's id, once the deploy has printed it."""
         end = time.time() + timeout
         while time.time() < end:
-            if match := re.search(r"Deploy (\w+) sent to gateway", self.log()):
+            if match := _DEPLOY_SENT.search(self.log()):
                 return match.group(1)
             time.sleep(0.5)
         pytest.fail(f"mship deploy printed no request id within {timeout:.0f}s.\nLog file: {self._log_path}")
@@ -817,8 +830,12 @@ class _Deployer:
         self._loaders: frozenset[str] | None = None
 
     def require_loaders(self, models: list[dict]) -> None:
-        """Fails the test at once when a model's loader runs in an environment no node has: its deploy would wait
-        for such a node to join, until the deploy timeout."""
+        """Skips the test when a model's loader runs in an environment the bootstrapped mship lacks. Fails it at once
+        when the environment is installed and no node has it: the deploy would wait for such a node to join, until the
+        deploy timeout."""
+        needed = sorted({m["loader"] for m in models if m.get("loader") in OPTIONAL_LOADERS})
+        for loader in needed:
+            require_loader_env(loader)
         if self._loaders is None:
             labels = run_on_cluster(
                 "import json\n"
@@ -826,11 +843,8 @@ class _Deployer:
             )
             prefix = "modelship/loader-"
             self._loaders = frozenset(k.removeprefix(prefix) for k in json.loads(labels) if k.startswith(prefix))
-        if missing := sorted({m["loader"] for m in models if m.get("loader") in OPTIONAL_LOADERS} - self._loaders):
-            pytest.fail(
-                f"no node of the test cluster has the {', '.join(missing)} environment: "
-                f"run make bootstrap VARIANT=<variant> EXTRA_LOADERS=all"
-            )
+        if missing := [loader for loader in needed if loader not in self._loaders]:
+            pytest.fail(f"no node of the test cluster has the installed {', '.join(missing)} environment")
 
     def forget(self) -> None:
         """Marks the deployed set unknown, so the next deploy() runs."""
@@ -947,8 +961,15 @@ def mship_cluster(tmp_path_factory, pytestconfig):
     empty_config = tmp_dir / "empty-models.yaml"
     log_path = tmp_dir / "mship_start.log"
 
-    # `start` refuses while another Ray node runs on this machine.
-    subprocess.run(["ray", "stop", "--force"], check=False)
+    # `start` refuses while another Ray node runs on this machine; an own_head test's may still be stopping.
+    if running := wait_for_no_ray_node():
+        owner = ClusterRecord.read()
+        whose = f"test run {owner.run.pid}'s" if owner is not None else "not one the integration suite started"
+        pytest.exit(
+            f"a Ray node already runs on this machine (GCS at {', '.join(sorted(running))}; {whose}): "
+            "stop it or wait for it, then run the suite again",
+            returncode=1,
+        )
 
     with open(empty_config, "w") as f:
         yaml.dump({"models": []}, f)
@@ -982,7 +1003,9 @@ def mship_cluster(tmp_path_factory, pytestconfig):
         stdout=log_file,
         stderr=subprocess.STDOUT,
         text=True,
+        start_new_session=True,
     )
+    record = ClusterRecord.write(proc.pid)
 
     def cleanup():
         log_file.close()
@@ -993,7 +1016,7 @@ def mship_cluster(tmp_path_factory, pytestconfig):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=10)
-        subprocess.run(["ray", "stop", "--force"], check=False)
+        record.stop()
 
     try:
         deadline = time.time() + 120
@@ -1001,12 +1024,11 @@ def mship_cluster(tmp_path_factory, pytestconfig):
         while time.time() < deadline:
             if proc.poll() is not None:
                 break
-            try:
-                if httpx.get(HEALTH_URL).status_code == 200:
-                    ready = True
-                    break
-            except Exception:
-                pass
+            # The gateway answers before `start` queues its reconcile to no models, which would remove what a test
+            # had deployed by then.
+            if _healthy() and _DEPLOY_SENT.search(log_path.read_text()):
+                ready = True
+                break
             time.sleep(2)
 
         if not ready:
@@ -1037,3 +1059,11 @@ def model_deployer(mship_cluster) -> _Deployer:
 @pytest.fixture(scope="session")
 def client(mship_cluster) -> OpenAI:
     return OpenAI(base_url=OPENAI_API_BASE, api_key="not-needed")
+
+
+@pytest.fixture(scope="session")
+def parser_detector(tmp_path_factory):
+    """The parsers the vllm loader picks for a model, detected in the bootstrapped vllm environment."""
+    detector = ParserDetector(tmp_path_factory.mktemp("parser-detector") / "detect_parsers.log")
+    yield detector
+    detector.close()

@@ -24,7 +24,7 @@ integration:
 	@bin=$$(uv run python -c "import os, sys; print(os.path.dirname(sys.executable))") && \
 	env -u MSHIP_LLAMA_SERVER_BIN -u MSHIP_SD_SERVER_BIN PATH="$$bin:$$PATH" MSHIP_HOME=$(BOOTSTRAP_DIR)/home \
 		MSHIP_TEST_BIN=$(BOOTSTRAP_DIR)/venv/bin/mship \
-		"$$bin/python" -m pytest -v -m "integration$(if $(VARIANT), and ($(VARIANT_TESTS)))$(if $(MARK), and ($(MARK)))" $(ARGS)
+		"$$bin/python" -m pytest -v -rs -m "integration$(if $(VARIANT), and ($(VARIANT_TESTS)))$(if $(MARK), and ($(MARK)))" $(ARGS)
 
 wheel:
 	rm -rf dist
