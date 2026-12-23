@@ -331,7 +331,7 @@ A pipeline deploys with the models, through the same request:
 
 ## The Responses app
 
-Every gateway has one Responses app, a deployment named `<gateway>.responses`, and it runs every `/v1/responses` request that has `mcp` tools: it lists and calls the MCP servers and calls the request's model, and the gateway relays its events to the client (see [Server-side MCP](architecture.md#server-side-mcp-tools-type-mcp-)). The deploy path brings it up with the gateway's first deploy and never removes it. It reserves no CPU or GPU, and by default it autoscales as the gateway does, between 1 and 4 replicas with 64 requests in flight per replica as its target, so a deploy waits for its first replica. The `mcp:` block sets it; every key is optional:
+Every gateway has one Responses app, a deployment named `<gateway>.responses`, and it runs every `/v1/responses` request that has `mcp` tools: it lists and calls the MCP servers and calls the request's model, and the gateway relays its events to the client (see [Server-side MCP](architecture.md#server-side-mcp-tools-type-mcp-)). It also runs every `background: true` response, with `mcp` tools or without (see [Background mode](architecture.md#background-mode-background-true)). The deploy path brings it up with the gateway's first deploy and never removes it. It reserves no CPU or GPU, and by default it autoscales as the gateway does, between 1 and 4 replicas with 64 requests in flight per replica as its target, so a deploy waits for its first replica. The `mcp:` block sets it; every key is optional:
 
 ```yaml
 mcp:
@@ -356,13 +356,14 @@ mcp:
 
 How a request reaches it:
 
-- A request with `mcp` tools gets a 503, `responses not ready`, while the gateway has no Responses app or Serve can't hand it one, and when the app sends nothing within 30 s: a cluster with no node that can run a replica, or a cold start under `min_replicas: 0`.
+- A request with `mcp` tools, or with `background: true`, gets a 503, `responses not ready`, while the gateway has no Responses app or Serve can't hand it one, and when the app doesn't answer within 30 s: a cluster with no node that can run a replica, or a cold start under `min_replicas: 0`.
 - A client that leaves stops the response: the app's MCP calls and its model call stop. When the app's replica dies mid-response, the response fails and its model call stops.
+- A background response keeps running when its client leaves or its gateway replica stops. Autoscaling doesn't count it as load, so Serve may stop the replica running it, under `min_replicas: 0` the last one too; that replica waits up to 10 minutes for its runs to finish, and a run cut off then ends `failed`.
 
 How a deploy treats it:
 
 - A request with an `mcp:` block replaces the committed block whole, in any mode: keys it leaves out go back to their defaults. Without one, `mship deploy` keeps the committed block, and `deploy --reconcile` and `mship start` with models reset it to the defaults. A request with nothing in it, a bare `mship deploy` or `mship start`, keeps the block, as it keeps the committed models. So `mship deploy --mcp.node-selector '{modelship/hostname: head}'` sets the node selector and resets any other key sent before.
-- A change updates the running app in place: only a `node_selector` change restarts its replicas. A replica that stops, on a restart or a scale-down, finishes the responses it runs first, for up to 10 minutes.
+- A change updates the running app in place: only a `node_selector` change restarts its replicas. A replica that stops, on a restart or a scale-down, finishes the responses it runs first, background ones included, for up to 10 minutes. A deploy that changes the `node_selector` ends only once the replicas it stops are gone, so it can wait that long.
 - The app comes up or updates in step 6, with the pipelines, after the models. A switch doesn't wait for its replicas. A request that fails or is cancelled puts the committed block back.
 
 From the command line, `--mcp MAP` sets the whole block and `--mcp.<key>` flags set its keys, anywhere on the line, on `mship start` and `mship deploy` alike; they and `--config` are mutually exclusive. The flags describe the whole block, which replaces the committed one:

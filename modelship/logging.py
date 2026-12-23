@@ -17,6 +17,12 @@ identity_tier_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("
 _configured = False
 
 
+def tag_logs(request_id: str | None, identity: str | None) -> None:
+    """Tags the log lines of the call this replica is running with its request id and its caller's identity."""
+    request_id_var.set(request_id)
+    identity_var.set(identity)
+
+
 class RequestContextFilter(logging.Filter):
     def filter(self, record):
         record.request_id = request_id_var.get(None)

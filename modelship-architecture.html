@@ -153,8 +153,8 @@
 
         <rect x="456" y="358" width="240" height="48" rx="6" fill="#0f172a"/>
         <rect x="456" y="358" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
-        <text x="576" y="375" fill="white" font-size="10" font-weight="600" text-anchor="middle">MCP loop</text>
-        <text x="576" y="390" fill="#94a3b8" font-size="8" text-anchor="middle">server-side MCP · streamable HTTP · ≤10 turns</text>
+        <text x="576" y="375" fill="white" font-size="10" font-weight="600" text-anchor="middle">Responses app</text>
+        <text x="576" y="390" fill="#94a3b8" font-size="8" text-anchor="middle">server-side MCP · background runs</text>
 
         <rect x="704" y="358" width="240" height="48" rx="6" fill="#0f172a"/>
         <rect x="704" y="358" width="240" height="48" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
@@ -332,7 +332,7 @@
           <li>• Client → Serve HTTP proxy → gateway replica → model deployment, via RawRequestProxy (serializable headers)</li>
           <li>• AffinityRouter pins a conversation to the replica whose prefix cache most likely holds its earlier turns; StickyRouter pins streamed transcriptions</li>
           <li>• 404 for unknown models, 503 while a configured model has no running replica; responses stream back as JSON or SSE</li>
-          <li>• /v1/responses adds gateway-side state: conversation store, background runs, server-side MCP, and the realtime WS relay to the pipeline replica</li>
+          <li>• /v1/responses keeps conversations in the state store and leaves server-side MCP and background runs to the Responses app; /v1/realtime is relayed to the pipeline replica</li>
         </ul>
       </div>
       <div class="card">

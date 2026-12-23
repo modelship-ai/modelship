@@ -82,15 +82,16 @@ def _websocket(model: str):
         yield
 
 
-def _start_background(model: str) -> str:
-    resp = httpx.post(f"{OPENAI_API_BASE}/responses", json={**_response(model), "background": True}, timeout=30)
+def start_background(model: str, **fields) -> str:
+    body = {**_response(model), "background": True, **fields}
+    resp = httpx.post(f"{OPENAI_API_BASE}/responses", json=body, timeout=30)
     resp.raise_for_status()
     return resp.json()["id"]
 
 
 @contextlib.contextmanager
 def _background(model: str):
-    response_id = _start_background(model)
+    response_id = start_background(model)
     try:
         yield
     finally:
@@ -99,17 +100,11 @@ def _background(model: str):
 
 @contextlib.contextmanager
 def _background_deleted(model: str):
-    response_id = _start_background(model)
+    response_id = start_background(model)
     try:
         yield
     finally:
         httpx.delete(f"{OPENAI_API_BASE}/responses/{response_id}", timeout=30).raise_for_status()
-
-
-@contextlib.contextmanager
-def _background_left_running(model: str):
-    _start_background(model)
-    yield
 
 
 # The engine finishes a request nothing stopped within this; a test waits for it so the next one starts idle.
@@ -117,6 +112,9 @@ _ENGINE_DRAINS_S = 600
 
 
 class _TheEngineStops:
+    """The engine stops a request nobody waits for any more. A background one doesn't depend on its gateway replica:
+    test_background_runs_integration.py."""
+
     MODEL: dict
 
     @pytest.fixture(autouse=True, scope="class")
@@ -143,8 +141,8 @@ class _TheEngineStops:
 
     @pytest.mark.parametrize(
         "hold",
-        [_plain, _stream, _websocket, _background_left_running],
-        ids=["plain", "stream", "websocket", "background"],
+        [_plain, _stream, _websocket],
+        ids=["plain", "stream", "websocket"],
     )
     def test_when_its_gateway_replica_dies(self, hold):
         model = self.MODEL["name"]
