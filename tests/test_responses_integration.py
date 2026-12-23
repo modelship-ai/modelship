@@ -9,6 +9,7 @@ import time
 import httpx
 import pytest
 
+import openai
 from tests.conftest import iter_sse_events
 
 OPENAI_API_BASE = "http://localhost:8000/modelship/v1"
@@ -96,6 +97,20 @@ class TestResponsesLlamaServer:
             timeout=120,
         )
         assert response.status_code >= 400, response.text
+
+    def test_unknown_previous_response_id_400(self):
+        response = httpx.post(
+            f"{OPENAI_API_BASE}/responses",
+            json={"model": "chat-llama-server", "input": "hi", "previous_response_id": "resp_does_not_exist"},
+            timeout=60,
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "previous_response_not_found"
+
+    def test_unknown_model_is_openais_model_not_found(self, client):
+        with pytest.raises(openai.NotFoundError) as exc:
+            client.responses.create(model="no-such-model", input="hi")
+        assert exc.value.code == "model_not_found"
 
 
 # Responses tools use the *flattened* function shape (name/parameters at the
@@ -265,14 +280,6 @@ class TestResponsesEndpoint:
         )
         assert response.status_code >= 400, response.text
 
-    def test_unknown_previous_response_id_404(self):
-        response = httpx.post(
-            f"{OPENAI_API_BASE}/responses",
-            json={"model": "chat-capable", "input": "hi", "previous_response_id": "resp_does_not_exist"},
-            timeout=60,
-        )
-        assert response.status_code == 404, response.text
-
     def test_hosted_tool_dropped_not_rejected(self):
         # web_search has no client-defined equivalent a self-hosted backend can
         # fulfill; _tools_to_chat drops it and the request completes normally.
@@ -430,7 +437,7 @@ class TestResponsesState:
         assert "alex" in second.output_text.lower()
         assert httpx.get(f"{OPENAI_API_BASE}/responses/{second.id}", timeout=60).status_code == 404
 
-    def test_previous_response_id_of_unstored_response_404s(self, client):
+    def test_previous_response_id_of_unstored_response_400s(self, client):
         # An id that was never persisted is indistinguishable from an unknown one.
         unstored = client.responses.create(model="chat-capable", input="Say hi.", max_output_tokens=20, store=False)
         continued = httpx.post(
@@ -438,7 +445,7 @@ class TestResponsesState:
             json={"model": "chat-capable", "input": "hi", "previous_response_id": unstored.id},
             timeout=60,
         )
-        assert continued.status_code == 404, continued.text
+        assert continued.status_code == 400, continued.text
 
     def test_continuation_survives_parent_deletion(self, client):
         # Each snapshot embeds the whole conversation, so a chain is not a linked list:
@@ -481,7 +488,7 @@ class TestResponsesState:
             assert branch.previous_response_id == parent.id
             assert "alex" in branch.output_text.lower()
 
-    def test_delete_then_get_and_continue_both_404(self, client):
+    def test_delete_then_get_404s_and_continue_400s(self, client):
         created = client.responses.create(model="chat-capable", input="Say hi.", max_output_tokens=20)
 
         deleted = httpx.delete(f"{OPENAI_API_BASE}/responses/{created.id}", timeout=60)
@@ -495,7 +502,7 @@ class TestResponsesState:
             json={"model": "chat-capable", "input": "hi", "previous_response_id": created.id},
             timeout=60,
         )
-        assert continued.status_code == 404, continued.text
+        assert continued.status_code == 400, continued.text
 
     def test_function_call_output_round_trip(self, client):
         # The stateful tool loop: the client returns only the tool result, and the

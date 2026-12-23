@@ -1159,7 +1159,7 @@ curl localhost:8000/modelship/v1/responses -H 'Content-Type: application/json' \
 | `POST /v1/responses/{id}/cancel` | Cancel an in-flight background response |
 | `GET /v1/responses/{id}/input_items` | The input a stored response was produced from |
 
-Send `"store": false` to opt out of storage — no id to continue from. An unknown, expired, or already-deleted `previous_response_id` is `404`; an unreachable state store is `503` (never a silent stateless fallback).
+Send `"store": false` to opt out of storage — no id to continue from. An unknown, expired, or already-deleted `previous_response_id` is `400` (`previous_response_not_found`), as on OpenAI; an unreachable state store is `503` (never a silent stateless fallback).
 
 `"background": true` returns `status: "queued"` immediately instead of blocking; poll `GET` until `status` reaches a terminal value (`completed`/`incomplete`/`failed`/`cancelled`). Requires `store`. Combined with `"stream": true`, the initial call instead streams live, and a disconnected client can resume with `GET /v1/responses/{id}?stream=true&starting_after=<last sequence_number seen>` — the replay buffer is short-lived (`MSHIP_RESPONSES_STREAM_BUFFER_TTL_S`, default 600s). Use `redis://` for production background use, since a background response must outlive the request that created it.
 

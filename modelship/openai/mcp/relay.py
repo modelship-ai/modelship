@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
-from http import HTTPStatus
 from typing import Any, cast
 
 from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
@@ -16,9 +15,10 @@ from ray.serve.handle import DeploymentHandle, DeploymentResponseGenerator
 from modelship.infer.infer_config import CallContext
 from modelship.logging import get_logger
 from modelship.openai.mcp.context import McpLoopContext, McpOutcome
-from modelship.openai.protocol import ErrorResponse, create_error_response
+from modelship.openai.protocol import ErrorResponse
 from modelship.openai.protocol.responses.schemas import ResponseObject, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending
+from modelship.openai.responses.errors import responses_not_ready
 from modelship.openai.utils.remote_stream import RemoteStream
 
 logger = get_logger("openai.mcp.relay")
@@ -26,12 +26,6 @@ logger = get_logger("openai.mcp.relay")
 # How long the app may take to send its first item, `response.created` or a refusal: a replica's cold start, or a
 # cluster with no node that can host one.
 FIRST_ITEM_TIMEOUT_S = 30
-
-
-def responses_not_ready() -> ErrorResponse:
-    return create_error_response(
-        "responses not ready", err_type="api_error", status_code=HTTPStatus.SERVICE_UNAVAILABLE
-    )
 
 
 async def relay_events(
@@ -94,4 +88,4 @@ async def _prepend(first: Any, rest: AsyncIterator[Any]) -> AsyncGenerator[Any, 
         yield item
 
 
-__all__ = ["FIRST_ITEM_TIMEOUT_S", "relay_events", "responses_not_ready", "run_on_responses_app"]
+__all__ = ["FIRST_ITEM_TIMEOUT_S", "relay_events", "run_on_responses_app"]

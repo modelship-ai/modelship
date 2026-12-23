@@ -331,13 +331,13 @@ class TestCompactResponseRoute:
         assert any(c == "continue" for c in contents if isinstance(c, str))
 
     @pytest.mark.asyncio
-    async def test_unknown_previous_response_id_is_404(self, api):
+    async def test_unknown_previous_response_id_is_400(self, api):
         _wire(api, _chat_response_gen())
         request = CompactRequest(model="m", input="hi", previous_response_id="resp_nope")
 
         with pytest.raises(HTTPException) as exc_info:
             await api.compact_response(request, _raw_request())
-        assert exc_info.value.status_code == HTTPStatus.NOT_FOUND.value
+        assert exc_info.value.status_code == HTTPStatus.BAD_REQUEST.value
 
     @pytest.mark.asyncio
     async def test_summarization_raytaskerror_maps_to_400_not_500(self, api):

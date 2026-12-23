@@ -18,25 +18,20 @@ from modelship.infer.infer_config import CallContext
 from modelship.logging import identity_tier_var, identity_var, request_id_var
 from modelship.metrics import RequestTracker
 from modelship.openai.auth import resolve_identity
-from modelship.openai.protocol import ErrorResponse
+from modelship.openai.protocol import ErrorResponse, create_error_response
 
 if TYPE_CHECKING:
     from modelship.deploy.routes import GatewayRoutes
 
 
 class GatewayError(HTTPException):
-    """A refusal raised before the model runs: the status and detail the client gets, or the OpenAI-shaped *err* when
-    one is given, and *error_type*, what the request's metrics record."""
+    """A refusal raised before the model runs: *err*, which the client gets with its status, and *error_type*, what the
+    request's metrics record."""
 
-    def __init__(self, status: int, detail: str, error_type: str, *, err: ErrorResponse | None = None):
-        super().__init__(status_code=int(status), detail=detail)
-        self.error_type = error_type
+    def __init__(self, err: ErrorResponse, error_type: str):
+        super().__init__(status_code=err._http_status, detail=err.error.message)
         self.err = err
-
-    @classmethod
-    def from_error(cls, err: ErrorResponse, error_type: str) -> GatewayError:
-        """A refusal the client gets as *err*, with its status."""
-        return cls(err._http_status, err.error.message, error_type, err=err)
+        self.error_type = error_type
 
 
 @dataclass
@@ -55,16 +50,32 @@ class GatewayCall:
 
 async def model_handle(routes: GatewayRoutes, model: str | None, tracker: RequestTracker) -> DeploymentHandle:
     """*model*'s handle in *routes*; before the replica's first table a request waits a while for it, and a model the
-    gateway expects but nothing serves yet, or any model while there is no table, is 503. An unknown model's name is
-    dropped from *tracker*, so its metrics don't keep it."""
+    gateway expects but nothing serves yet, or any model while there is no table, is 503. A request that names no model
+    is 400. An unknown model's name is dropped from *tracker*, so its metrics don't keep it."""
+    if model is None:
+        raise GatewayError(_missing_model(), "validation_error")
     ready = await routes.ready()
-    if model is not None:
-        if (handle := routes.handle(model)) is not None:
-            return handle
-        if not ready or routes.state(model) == "starting":
-            raise GatewayError(HTTPStatus.SERVICE_UNAVAILABLE, "model not ready", "model_not_ready")
+    if (handle := routes.handle(model)) is not None:
+        return handle
+    if not ready or routes.state(model) == "starting":
+        err = create_error_response("model not ready", status_code=HTTPStatus.SERVICE_UNAVAILABLE)
+        raise GatewayError(err, "model_not_ready")
     tracker.model = ""
-    raise GatewayError(HTTPStatus.NOT_FOUND, "model not found", "model_not_found")
+    raise GatewayError(_unknown_model(model), "model_not_found")
+
+
+def _missing_model() -> ErrorResponse:
+    return create_error_response(
+        "Missing required parameter: 'model'.", param="model", code="missing_required_parameter"
+    )
+
+
+def _unknown_model(model: str) -> ErrorResponse:
+    return create_error_response(
+        f"The model `{model}` does not exist or you do not have access to it.",
+        status_code=HTTPStatus.NOT_FOUND,
+        code="model_not_found",
+    )
 
 
 @contextlib.contextmanager
