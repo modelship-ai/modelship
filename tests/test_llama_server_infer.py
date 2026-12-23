@@ -140,6 +140,20 @@ class TestFitMargin:
         assert infer._fit_margin_mib is None
 
 
+class TestBatchArgs:
+    """An unset batch field is llama-server's to default."""
+
+    def test_unset_passes_no_flag(self):
+        assert not {"-b", "-ub"} & set(
+            llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(), None)
+        )
+
+    def test_each_set_field_passes_its_flag(self):
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(ubatch_size=2048), None)
+        assert args[args.index("-ub") + 1] == "2048"
+        assert "-b" not in args
+
+
 class TestSpecArgs:
     """`llama_server_config.spec` passes one speculative-decoding flag per field set."""
 

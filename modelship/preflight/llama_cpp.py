@@ -11,7 +11,7 @@ from modelship.hardware.budget import MemoryBudget, ram_budget_bytes
 from modelship.hardware.devices import device_args
 from modelship.hardware.limits import LLAMA_FIT_MARGIN_MIB, llama_fit_margin_mib
 from modelship.hardware.ram import physical_ram_mib
-from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig
+from modelship.infer.infer_config import LlamaServerConfig, ModelshipModelConfig, ModelUsecase
 from modelship.logging import get_logger
 from modelship.preflight.base import BasePreflight, ModelNotSizedError
 from modelship.utils.llama_env import llama_cpp_env
@@ -30,6 +30,10 @@ _FIT_FLAGS = {"-c", "-ngl", "-ts", "-ot"}
 # `-fitp on` prints one `<device> <model> <context> <compute>` row in MiB per device, `Host` for RAM.
 _FIT_ROW_RE = re.compile(r"^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$", re.MULTILINE)
 
+# What `-v` logs about the model, as llama.cpp resolved it.
+_CAUSAL_RE = re.compile(r"print_info: causal attn\s+= ([01])$", re.MULTILINE)
+_TRAINING_CTX_RE = re.compile(r"print_info: n_ctx_train\s+= (\d+)$", re.MULTILINE)
+
 # llama.cpp's split-file naming: `<prefix>-00001-of-00003.gguf`.
 _SPLIT_GGUF_RE = re.compile(r"^(.*)-\d{5}-of-(\d{5})\.gguf$")
 
@@ -39,6 +43,12 @@ _LOG_PREFIX_RE = re.compile(r"^[\d.]+\s+[A-Z]\s+")
 
 class _FitError(Exception):
     """fit-params gave no usable answer; the message says why."""
+
+
+def batch_args(server_config: LlamaServerConfig) -> list[str]:
+    """llama.cpp's batch flags. An unset field passes none, so that llama.cpp's own default holds."""
+    flags = {"-b": server_config.n_batch, "-ub": server_config.ubatch_size}
+    return [arg for flag, value in flags.items() if value is not None for arg in (flag, str(value))]
 
 
 class LlamaServerPreflight(BasePreflight):
@@ -65,6 +75,11 @@ class LlamaServerPreflight(BasePreflight):
 
         server_config = config.llama_server_config or LlamaServerConfig()
         fields_set = server_config.model_fields_set
+        batch_rec = _recommend_batch(config, server_config, binary, model_path)
+        # The fit has to count the compute buffer of the batch the model launches with.
+        server_config = server_config.model_copy(
+            update={field: value for field, value in batch_rec.items() if field not in fields_set}
+        )
         pinned_ctx = server_config.n_ctx is not None
         pinned_ngl = "n_gpu_layers" in fields_set
         pinned_ts = "tensor_split" in fields_set
@@ -81,10 +96,7 @@ class LlamaServerPreflight(BasePreflight):
             model_path,
             "--parallel",
             str(server_config.parallel),
-            "-b",
-            str(server_config.n_batch),
-            "-ub",
-            str(server_config.ubatch_size),
+            *batch_args(server_config),
             "-fa",
             server_config.flash_attn,
             "-ctk",
@@ -116,7 +128,7 @@ class LlamaServerPreflight(BasePreflight):
             except _FitError as e:
                 if budget_mib is None:
                     logger.warning("preflight '%s': %s", config.name, e)
-                    return threads_rec
+                    return {**threads_rec, **batch_rec}
                 raise ModelNotSizedError(
                     f"could not be sized for this node, where {budget_mib} MiB of RAM is available to it: {e}. "
                     "Give the node more free memory or lower n_ctx on its models, "
@@ -126,7 +138,31 @@ class LlamaServerPreflight(BasePreflight):
         if config.num_gpus > 0:
             launch = _launch_flags(server_config.model_copy(update=rec), config.num_gpus)
             _check_ram_outside_the_gpu(config, hw, [*base_args, *launch], model_path, server_config.mmproj)
-        return {**threads_rec, **rec}
+        return {**threads_rec, **batch_rec, **rec}
+
+
+def _recommend_batch(
+    config: ModelshipModelConfig, server_config: LlamaServerConfig, binary: str, model_path: str
+) -> dict[str, Any]:
+    """A batch that holds the longest input of an embedding model that is an encoder, since llama-server refuses an
+    input over one batch there. It splits a causal model's input, which gets no recommendation."""
+    if config.usecase != ModelUsecase.embed:
+        return {}
+    try:
+        log = _invoke([binary, "fit-params", "-m", model_path, *device_args(0), "-fit", "off", "-fitp", "on", "-v"])
+    except _FitError as e:
+        logger.warning("preflight '%s': no batch size recommended: %s", config.name, e)
+        return {}
+    causal, training = _CAUSAL_RE.search(log.stderr), _TRAINING_CTX_RE.search(log.stderr)
+    if causal is None or training is None:
+        logger.warning("preflight '%s': no batch size recommended: fit-params didn't describe the model", config.name)
+        return {}
+    if causal.group(1) == "1":
+        return {}
+    # llama-server caps a slot's context at the training context.
+    training_ctx = int(training.group(1))
+    longest_input = min(training_ctx, server_config.n_ctx or training_ctx)
+    return {"n_batch": longest_input, "ubatch_size": longest_input}
 
 
 def _cpu_fit_margin_mib(config: ModelshipModelConfig, args: list[str], model_path: str, budget_mib: int) -> int:

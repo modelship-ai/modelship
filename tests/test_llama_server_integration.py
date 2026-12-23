@@ -571,6 +571,11 @@ def test_embeddings_llama_server(client, model_deployer):
     assert len(response.data) == 2
     assert len(response.data[0].embedding) > 0
 
+    # An encoder needs its whole input in one batch, whose default is 512 tokens.
+    response = client.embeddings.create(model="embed-model-llama-server", input="The quick brown fox jumps. " * 150)
+    assert response.usage.prompt_tokens > 512
+    assert len(response.data[0].embedding) > 0
+
 
 @pytest.mark.integration
 @pytest.mark.llama_server

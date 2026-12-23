@@ -26,7 +26,7 @@ class TestLlamaServerConfig:
     def test_defaults(self):
         config = LlamaServerConfig()
         assert config.n_ctx is None
-        assert config.n_batch == 512
+        assert config.n_batch is None
         assert config.n_gpu_layers == -1
         assert config.threads is None
         assert config.parallel == 1
@@ -34,7 +34,7 @@ class TestLlamaServerConfig:
         assert config.cache_reuse == 0
         assert config.context_shift is False
         assert config.cache_ram_mib == 0
-        assert config.ubatch_size == 512
+        assert config.ubatch_size is None
         assert config.flash_attn == "auto"
         assert config.lazy_mode == "auto"
         assert config.cache_type_k == "f16"

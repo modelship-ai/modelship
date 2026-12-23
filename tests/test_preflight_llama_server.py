@@ -42,11 +42,12 @@ def _make_config(
     llama_server_kwargs: dict | None = None,
     num_gpus: float = 0,
     num_cpus: float = 0.1,
+    usecase: ModelUsecase = ModelUsecase.generate,
 ) -> ModelshipModelConfig:
     cfg = ModelshipModelConfig(
         name="test-model",
         model="org/test-model",
-        usecase=ModelUsecase.generate,
+        usecase=usecase,
         loader=ModelLoader.llama_server,
         llama_server_config=LlamaServerConfig(**(llama_server_kwargs or {})),
         num_gpus=num_gpus,
@@ -743,3 +744,63 @@ class TestLlamaServerPreflightGpuRam:
         results = [_fit_result("-c 4096 -ngl 30\n"), _fit_result("Vulkan0 15000 0 0\nHost 3000 0 0\n")]
         with pytest.raises(ModelNotSizedError, match="needs 21000 MiB of system RAM"):
             self._recommend(cfg, results, self._igpu(shared_memory=True))
+
+
+class TestEmbeddingBatch:
+    """An encoder's batch has to hold its longest input: llama-server refuses an input over one batch."""
+
+    @pytest.fixture
+    def preflight(self, tmp_path, monkeypatch):
+        """Runs preflight for an embedding model that fit-params logs as `causal` with a 2048-token training
+        context; returns the recommendation and the fit's own call."""
+        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
+
+        def run(causal: int = 0, usecase=ModelUsecase.embed, log: str | None = None, fit=None, **server_kwargs):
+            if log is None:
+                log = f"0.1 D print_info: n_ctx_train           = 2048\n0.1 D print_info: causal attn           = {causal}\n"
+            cfg = _make_config(
+                resolved_path=str(_write_dummy_gguf(tmp_path)),
+                num_gpus=1,
+                llama_server_kwargs=server_kwargs,
+                usecase=usecase,
+            )
+            fit = fit or _fit_result("-c 2048 -ngl 13\n")
+
+            def answer(args, **_):
+                return _fit_result(stderr=log) if "-v" in args else fit
+
+            with patch("subprocess.run", side_effect=answer) as calls:
+                rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
+            return rec, _fit_call(calls)
+
+        return run
+
+    def test_an_encoder_gets_its_whole_context(self, preflight):
+        rec, fit_args = preflight()
+        assert (rec["n_batch"], rec["ubatch_size"]) == (2048, 2048)
+        assert fit_args[fit_args.index("-b") + 1] == "2048"
+        assert fit_args[fit_args.index("-ub") + 1] == "2048"
+
+    @pytest.mark.parametrize(("n_ctx", "batch"), [(1024, 1024), (8192, 2048)])
+    def test_a_set_n_ctx_counts_up_to_the_training_context(self, preflight, n_ctx, batch):
+        rec, _ = preflight(n_ctx=n_ctx)
+        assert (rec["n_batch"], rec["ubatch_size"]) == (batch, batch)
+
+    def test_the_fit_counts_the_users_batch(self, preflight):
+        _, fit_args = preflight(ubatch_size=1024)
+        assert fit_args[fit_args.index("-ub") + 1] == "1024"
+
+    def test_kept_when_the_fit_fails(self, preflight):
+        rec, _ = preflight(fit=_fit_result(returncode=1))
+        assert rec == {"n_batch": 2048, "ubatch_size": 2048}
+
+    @pytest.mark.parametrize("kwargs", [{"causal": 1}, {"log": "nothing about the model"}])
+    def test_no_recommendation_leaves_the_batch_to_llama_cpp(self, preflight, kwargs):
+        rec, fit_args = preflight(**kwargs)
+        assert not {"n_batch", "ubatch_size"} & rec.keys()
+        assert not {"-b", "-ub"} & set(fit_args)
+
+    def test_another_usecase_is_not_asked_about(self, preflight):
+        rec, fit_args = preflight(usecase=ModelUsecase.generate)
+        assert "ubatch_size" not in rec
+        assert not {"-b", "-ub"} & set(fit_args)
