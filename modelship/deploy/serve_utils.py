@@ -308,7 +308,8 @@ def supervise_join_node() -> None:
             logger.error("Joined Ray node lost a core process; exiting for restart.")
             sys.exit(1)
         with contextlib.suppress(psutil.Error):
-            groups = {group for raylet in raylets for group in worker_groups(raylet)}
+            # A worker that exits before the raylet can leave its backend running, so its group is kept.
+            groups |= {group for raylet in raylets for group in worker_groups(raylet)}
 
 
 def leave_ray_cluster() -> None:

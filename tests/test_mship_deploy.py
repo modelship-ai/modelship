@@ -2717,16 +2717,16 @@ class TestSuperviseJoinNode:
             serve_utils.supervise_join_node()
         node.kill_all_processes.assert_not_called()
 
-    def test_kills_the_process_groups_of_the_workers_it_last_saw(self):
+    def test_kills_the_process_groups_of_every_worker_it_saw(self):
         from modelship.deploy import serve_utils
 
         node = MagicMock()
-        node.dead_processes.side_effect = [[], [("raylet", MagicMock(returncode=1))]]
+        node.dead_processes.side_effect = [[], [], [("raylet", MagicMock(returncode=1))]]
         serve_utils._join_node = node
         with (
             patch.object(serve_utils.time, "sleep"),
             patch.object(serve_utils.psutil, "Process") as process,
-            patch.object(serve_utils, "worker_groups", return_value={41, 42}),
+            patch.object(serve_utils, "worker_groups", side_effect=[{41, 42}, {41}]),
             patch.object(serve_utils, "kill_groups") as kill_groups,
             pytest.raises(SystemExit),
         ):
