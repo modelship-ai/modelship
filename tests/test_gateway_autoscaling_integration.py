@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT, wait_for_no_ray_node
+from tests.model_downloads import ensure_models
 from tests.test_cluster_join import _poll, _terminate_process_group
 
 # Off Ray's 6379, modelship's defaults (6380/8265/8000), test_cluster_join's and test_node_logging's.
@@ -103,6 +104,7 @@ def autoscaling_cluster(tmp_path):
         "--prune-ray-sessions",
         "false",
     ]
+    ensure_models(*args)
     with open(log_path, "w") as log_file:
         head = subprocess.Popen(
             [*MSHIP, *args],

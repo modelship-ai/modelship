@@ -15,6 +15,7 @@ import yaml
 from modelship.deploy.serve_utils import local_ray_clusters
 from openai import BadRequestError, NotFoundError, OpenAI
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT, wait_for_no_ray_node
+from tests.model_downloads import ensure_models
 from tests.self_signed import SelfSigned, self_signed_cert
 from tests.test_cluster_join import _poll, _terminate_process_group
 from tests.test_mcp_e2e import serve_dice
@@ -116,6 +117,7 @@ class _Head:
             "MSHIP_TRUSTED_IDENTITY_HEADER": _IDENTITY_HEADER,
             "SSL_CERT_FILE": self._trust_bundle,
         }
+        ensure_models(*args)
         with open(self._log_path, "a") as log_file:
             self._proc = subprocess.Popen(
                 [*MSHIP, *args],

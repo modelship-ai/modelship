@@ -21,6 +21,7 @@ import yaml
 from ray.util.state import list_actors, list_nodes
 
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT, wait_for_no_ray_node
+from tests.model_downloads import ensure_models
 from tests.test_cluster_join import _poll, _terminate_process_group
 
 # Off Ray's 6379, modelship's defaults (6380/8265/8000) and test_cluster_join's 6480/6481.
@@ -117,6 +118,7 @@ def two_node_cluster(tmp_path):
 
     config = tmp_path / "models.yaml"
     config.write_text(yaml.dump({"models": [_MODEL]}))
+    ensure_models("start", "--config", str(config))
     head_log, join_log = tmp_path / "head.log", tmp_path / "joiner.log"
     # Short /tmp-rooted dirs: AF_UNIX socket paths have a length limit.
     head_tmp = tempfile.mkdtemp(prefix="mship-nl-head-", dir=RAY_TMP_PARENT)
