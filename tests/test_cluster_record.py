@@ -95,6 +95,15 @@ def test_a_process_given_the_heads_pid_is_left_alone(monkeypatch, cluster, recor
     assert not record_path.exists()
 
 
+def test_a_run_that_stops_keeps_the_record_of_the_run_after_it(cluster, record_path):
+    head, _ = cluster
+    first = ClusterRecord.write(head.pid)
+    second = ClusterRecord.write(os.getpid())
+    first.stop()
+    assert _gone(head.pid)
+    assert ClusterRecord.read() == second
+
+
 @pytest.mark.parametrize("content", [None, "", "{}", '{"run": 1, "head": 2}'])
 def test_no_readable_record_stops_nothing(record_path, content):
     if content is not None:

@@ -60,13 +60,15 @@ class ClusterRecord:
         return record
 
     def stop(self) -> None:
-        """Kills what is left of the head's session and deletes the record. Ray's workers lead process groups of their
+        """Kills what is left of the head's session and deletes its record. Ray's workers lead process groups of their
         own, but stay in the session."""
         # The head's PID isn't handed out again while its session has a process, so only another process that has it
         # now means the session is gone.
         if self.head.running() or not psutil.pid_exists(self.head.pid):
             _kill(_session_processes(self.head.pid))
-        RECORD_PATH.unlink(missing_ok=True)
+        # Another run may start, and record its own cluster, as soon as this one's Ray node is gone.
+        if ClusterRecord.read() == self:
+            RECORD_PATH.unlink()
 
 
 def stop_leftover_cluster() -> None:
