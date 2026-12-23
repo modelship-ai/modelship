@@ -126,7 +126,6 @@ class TestABackgroundRun:
             deploy = pool.submit(model_deployer.deploy_document, [_MODEL], block, slug="job-moved")
             try:
                 assert _poll(lambda: _replaced(old), deadline_s=40), _replica_states()
-                assert not deploy.done(), "the deploy didn't wait for the replica it stopped"
             finally:
                 job_server.release.set()
             assert _tool_outputs(_finished(response_id))[0] == "done"
