@@ -4,6 +4,7 @@ background run whose worker stopped is marked failed when it's read (:func:`fail
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import re
 
@@ -19,6 +20,10 @@ logger = get_logger("openai.responses.stored")
 # checked against it before becoming a state-store key segment, so a malformed id is
 # a clean 404 rather than a lookup for something we could never have written.
 RESPONSE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+# A missing heartbeat key is read again after this, two of the run's writes later: a key that expired while the store
+# was unreachable is back by then if the run is still going.
+_RECHECK_AFTER_S = 2 * responses_state.HEARTBEAT_INTERVAL_S
 
 
 async def retrieve(store: StateStore, identity: str, response_id: str) -> dict:
@@ -92,11 +97,13 @@ async def fail_if_orphaned(store: StateStore, identity: str, response_id: str, r
     if response.get("status") not in ("queued", "in_progress"):
         return record
     try:
-        alive = await responses_state.is_alive(identity, response_id)
-    except Exception:
-        # Registry unreachable: ambiguous, not evidence of staleness — don't risk
-        # marking a genuinely healthy run failed over a transient hiccup.
-        logger.warning("HeartbeatRegistry unavailable reconciling staleness for response %s", response_id)
+        alive = await responses_state.is_alive(store, identity, response_id)
+        if not alive:
+            await asyncio.sleep(_RECHECK_AFTER_S)
+            alive = await responses_state.is_alive(store, identity, response_id)
+    except StateStoreUnavailableError:
+        # an outage says nothing about the run, so it isn't marked failed
+        logger.warning("State store unavailable reading the heartbeat of response %s", response_id)
         return record
     if alive:
         return record

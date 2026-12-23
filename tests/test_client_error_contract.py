@@ -14,7 +14,6 @@ from modelship.openai.app import app
 from modelship.openai.protocol import create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
 from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
-from tests.test_responses_background import _FakeHeartbeatRegistry
 
 MARKER = "secret-internal-detail-7f3a"
 REQUEST_ID = re.compile(r"request id: [0-9a-f]+\)")
@@ -104,7 +103,6 @@ def gateway():
     with (
         patch("modelship.openai.api.serve.get_replica_context") as ctx,
         patch.dict(_ModelshipAPI.health.__globals__, {"configure_logging": lambda: None}),
-        patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()),
     ):
         ctx.return_value.app_name = "test-gateway"
         api = build_gateway("test-gateway", store=_MemoryStore())

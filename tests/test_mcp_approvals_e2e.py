@@ -31,7 +31,6 @@ from modelship.openai.protocol.responses.adapter import messages_from_input
 from modelship.openai.responses.errors import ResponsesApiError
 from modelship.state import MemoryStoreActor
 from tests.conftest import InProcessResponsesApp, build_gateway, route_models, wire_responses_app
-from tests.test_responses_background import _FakeHeartbeatRegistry
 from tests.test_responses_ws import _turn
 
 _ModelshipAPI = ModelshipAPI.func_or_class
@@ -317,12 +316,6 @@ class ScriptedModel:
 
 
 # --- The gateway and its transports ----------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _heartbeat_registry():
-    with patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=_FakeHeartbeatRegistry()):
-        yield
 
 
 @pytest.fixture

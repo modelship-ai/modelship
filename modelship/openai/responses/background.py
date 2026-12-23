@@ -26,9 +26,6 @@ from modelship.state import StateStore, StateStoreUnavailableError
 
 logger = get_logger("openai.responses.background")
 
-# Drain task's heartbeat cadence; state/responses.py's staleness threshold is a multiple of this.
-_HEARTBEAT_INTERVAL_S = 5.0
-
 
 class BackgroundRuns:
     """A gateway replica's background runs. Serve calls the replica's ``__del__`` once its requests drain, which
@@ -82,6 +79,8 @@ async def _create(store: StateStore, identity: str, turn: ResponsesTurn) -> dict
     )
     response_dict = response.model_dump(mode="json")
     try:
+        # the key first, so a record never exists without one
+        await responses_state.heartbeat(store, identity, response_id)
         await responses_state.write_background(
             store,
             identity,
@@ -94,11 +93,6 @@ async def _create(store: StateStore, identity: str, turn: ResponsesTurn) -> dict
     except StateStoreUnavailableError:
         logger.exception("State store unavailable creating background response %s", response_id)
         raise store_unavailable_error() from None
-    # Best-effort: a failure here just means the first heartbeat tick (up to
-    # _HEARTBEAT_INTERVAL_S later) re-seeds it — the placeholder record above is
-    # already the durable source of truth, so this shouldn't fail the whole request.
-    with contextlib.suppress(Exception):
-        await responses_state.heartbeat(identity, response_id)
     return response_dict
 
 
@@ -204,13 +198,13 @@ async def _drain_background_stream(piped, response_id: str) -> TurnOutcome:
 
 
 async def _heartbeat_loop(store: StateStore, identity: str, response_id: str) -> None:
-    """Refresh this run's HeartbeatRegistry entry every `_HEARTBEAT_INTERVAL_S`, and return once the run is
+    """Rewrite this run's heartbeat key every `HEARTBEAT_INTERVAL_S`, and return once the run is
     cancelled: `stored_responses.cancel` marks its record `cancelled` and a DELETE removes it, from whichever gateway
     replica took the request. A record that can't be read is taken as not cancelled."""
     while True:
-        await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
+        await asyncio.sleep(responses_state.HEARTBEAT_INTERVAL_S)
         with contextlib.suppress(Exception):
-            await responses_state.heartbeat(identity, response_id)
+            await responses_state.heartbeat(store, identity, response_id)
         with contextlib.suppress(Exception):
             if await _cancelled(store, identity, response_id):
                 return

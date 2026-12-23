@@ -417,6 +417,62 @@ class TestStreamBufferTtl:
         assert responses_state.stream_buffer_ttl_seconds() == 600.0
 
 
+class TestStaleSeconds:
+    def test_defaults_to_60s(self, monkeypatch):
+        monkeypatch.delenv("MSHIP_RESPONSES_STALE_S", raising=False)
+        assert responses_state.stale_seconds() == 60.0
+
+    def test_env_override(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_RESPONSES_STALE_S", "15")
+        assert responses_state.stale_seconds() == 15.0
+
+    def test_non_positive_falls_back_to_default(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_RESPONSES_STALE_S", "0")
+        assert responses_state.stale_seconds() == 60.0
+
+    def test_bad_value_falls_back_to_default(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_RESPONSES_STALE_S", "soon")
+        assert responses_state.stale_seconds() == 60.0
+
+
+class TestHeartbeat:
+    @pytest.mark.asyncio
+    async def test_a_run_is_alive_once_it_writes_its_key(self, store):
+        assert not await responses_state.is_alive(store, "u1", "resp_1")
+        await responses_state.heartbeat(store, "u1", "resp_1")
+        assert await responses_state.is_alive(store, "u1", "resp_1")
+
+    @pytest.mark.asyncio
+    async def test_the_key_is_scoped_by_identity(self, store):
+        await responses_state.heartbeat(store, "u1", "resp_1")
+        assert not await responses_state.is_alive(store, "u2", "resp_1")
+
+    @pytest.mark.asyncio
+    async def test_the_key_expires_unless_rewritten(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_RESPONSES_STALE_S", "60")
+        clock = {"t": 1000.0}
+        monkeypatch.setattr("time.time", lambda: clock["t"])
+        store = _MemoryStore()
+        await responses_state.heartbeat(store, "u1", "resp_1")
+        clock["t"] = 1050.0
+        await responses_state.heartbeat(store, "u1", "resp_1")
+        clock["t"] = 1100.0
+        assert await responses_state.is_alive(store, "u1", "resp_1")
+        clock["t"] = 1110.0
+        assert not await responses_state.is_alive(store, "u1", "resp_1")
+
+    @pytest.mark.asyncio
+    async def test_a_rewrite_resets_the_redis_expiry(self, monkeypatch):
+        monkeypatch.setenv("MSHIP_RESPONSES_STALE_S", "60")
+        store = _fake_redis_store()
+        key = "modelship/state/responses-heartbeat/u1/resp_1"
+        await responses_state.heartbeat(store, "u1", "resp_1")
+        assert 0 < store._sync_client.pttl(key) <= 60_000
+        store._sync_client.pexpire(key, 1_000)
+        await responses_state.heartbeat(store, "u1", "resp_1")
+        assert store._sync_client.pttl(key) > 1_000
+
+
 class TestTtl:
     def test_defaults_to_30_days(self, monkeypatch):
         monkeypatch.delenv("MSHIP_RESPONSES_TTL_S", raising=False)

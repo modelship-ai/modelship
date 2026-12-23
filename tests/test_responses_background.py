@@ -15,10 +15,9 @@ from modelship.openai.mcp.context import McpOutcome
 from modelship.openai.mcp.outcomes import ListOutcome
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
-from modelship.openai.responses import background
+from modelship.openai.responses import background, background_stream, stored_responses
 from modelship.openai.responses.background_stream import EventBuffer, follow
 from modelship.openai.state import responses as responses_state
-from modelship.openai.state.responses import _HeartbeatStore
 from modelship.state import MemoryStoreActor, StateStoreUnavailableError
 from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
 
@@ -26,41 +25,9 @@ _ModelshipAPI = ModelshipAPI.func_or_class
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
 
 
-class _FakeHeartbeatRegistry:
-    """Stand-in for the HeartbeatRegistry actor handle, backed by a real
-    _HeartbeatStore; `.remote()` mimics Ray actor-method dispatch."""
-
-    def __init__(self):
-        self._store = _HeartbeatStore(ttl_seconds=3600.0)
-        self.heartbeat = self._Method(self._heartbeat)
-        self.is_alive = self._Method(self._is_alive)
-
-    async def _heartbeat(self, key):
-        self._store.heartbeat(key)
-
-    async def _is_alive(self, key):
-        return self._store.is_alive(key)
-
-    def expire(self, identity: str, response_id: str) -> None:
-        """Force this key's entry stale, simulating a dead worker's heartbeat aging
-        out, without waiting out a real TTL."""
-        key = f"responses/{identity}/{response_id}"
-        if key in self._store._deadlines:
-            self._store._deadlines[key] = -1.0
-
-    class _Method:
-        def __init__(self, fn):
-            self._fn = fn
-
-        def remote(self, *args):
-            return self._fn(*args)
-
-
-@pytest.fixture(autouse=True)
-def heartbeat_registry():
-    reg = _FakeHeartbeatRegistry()
-    with patch("modelship.openai.state.responses.get_heartbeat_registry", return_value=reg):
-        yield reg
+def _expire_heartbeat(api, response_id: str, identity: str = "unscoped") -> None:
+    """Drops the run's heartbeat key, as its TTL does once the run stops writing it."""
+    api._state_store.delete(f"responses-heartbeat/{identity}/{response_id}")
 
 
 @pytest.fixture
@@ -97,7 +64,7 @@ async def _stored_background(api, response_id="resp_1", identity="unscoped", sta
         return
     response = {"id": response_id, "object": "response", "status": status, "background": True, "output": []}
     api._state_store.set(f"responses/{identity}/{response_id}", {"response": response, "parent": None, "input": []})
-    await responses_state.heartbeat(identity, response_id)
+    await responses_state.heartbeat(api._state_store, identity, response_id)
 
 
 def _wire(api, side_effect):
@@ -211,6 +178,34 @@ class TestBackgroundCreate:
         assert json.loads(bytes(get_result.body))["status"] == "queued"
 
         await _drain_background_tasks(api)
+
+    @pytest.mark.asyncio
+    async def test_the_heartbeat_key_is_written_before_the_record(self, api):
+        alive_at_write = []
+        write_background = responses_state.write_background
+
+        async def checked(store, identity, response_id, **fields):
+            alive_at_write.append(await responses_state.is_alive(store, identity, response_id))
+            await write_background(store, identity, response_id, **fields)
+
+        _wire(api, _background_gen_factory())
+        with patch.object(responses_state, "write_background", checked):
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+        await _drain_background_tasks(api)
+
+        assert alive_at_write == [True]
+
+    @pytest.mark.asyncio
+    async def test_a_heartbeat_key_that_cant_be_written_is_503_and_stores_no_record(self, api):
+        _wire(api, _background_gen_factory())
+        with (
+            patch.object(responses_state, "heartbeat", AsyncMock(side_effect=StateStoreUnavailableError("down"))),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await api.create_response(ResponsesRequest(model="m", input="hi", background=True), _raw_request())
+
+        assert exc.value.status_code == 503
+        assert api._state_store.list("responses") == []
 
     @pytest.mark.asyncio
     async def test_drains_to_completed(self, api, request_outcomes):
@@ -606,7 +601,7 @@ class TestARunStopsOnItsRecord:
 
     @pytest.fixture(autouse=True)
     def _fast_heartbeat(self, monkeypatch):
-        monkeypatch.setattr(background, "_HEARTBEAT_INTERVAL_S", 0.01)
+        monkeypatch.setattr(responses_state, "HEARTBEAT_INTERVAL_S", 0.01)
 
     @staticmethod
     async def _running(api) -> tuple[str, list[CancellableStream]]:
@@ -659,16 +654,63 @@ class TestARunStopsOnItsRecord:
 
 
 class TestOrphanDetection:
+    @pytest.fixture(autouse=True)
+    def _no_recheck_wait(self, monkeypatch):
+        monkeypatch.setattr(stored_responses, "_RECHECK_AFTER_S", 0)
+
+    def test_the_recheck_waits_for_two_of_the_runs_writes(self, monkeypatch):
+        monkeypatch.undo()
+        assert stored_responses._RECHECK_AFTER_S == 2 * responses_state.HEARTBEAT_INTERVAL_S == 10.0
+
     @pytest.mark.asyncio
-    async def test_stale_heartbeat_reports_failed_on_get(self, api, heartbeat_registry):
+    async def test_a_key_the_run_writes_again_before_the_recheck_leaves_it_going(self, api, monkeypatch):
+        # The key expired while the store was unreachable, and the store is back before the run's next write.
+        monkeypatch.setattr(stored_responses, "_RECHECK_AFTER_S", 0.2)
+        await _stored_background(api, "resp_back", status="in_progress")
+        _expire_heartbeat(api, "resp_back")
+
+        reading = asyncio.create_task(api.get_response("resp_back", _raw_request()))
+        await asyncio.sleep(0.05)
+        assert not reading.done()
+        await responses_state.heartbeat(api._state_store, "unscoped", "resp_back")
+
+        assert json.loads(bytes((await reading).body))["status"] == "in_progress"
+        record = await responses_state.read_async(api._state_store, "unscoped", "resp_back")
+        assert record["response"]["status"] == "in_progress"
+
+    @pytest.mark.asyncio
+    async def test_stale_heartbeat_reports_failed_on_get(self, api):
         await _stored_background(api, "resp_stale", status="in_progress")
-        heartbeat_registry.expire("unscoped", "resp_stale")
+        _expire_heartbeat(api, "resp_stale")
 
         result = await api.get_response("resp_stale", _raw_request())
 
         body = json.loads(bytes(result.body))
         assert body["status"] == "failed"
         assert "_mship" not in body
+
+    @pytest.mark.asyncio
+    async def test_a_follower_marks_a_run_with_no_heartbeat_failed(self, api):
+        await _stored_background(api, "resp_stale", status="in_progress")
+        _expire_heartbeat(api, "resp_stale")
+
+        events = [event async for event in follow(api._state_store, "unscoped", "resp_stale")]
+
+        assert events[-1]["type"] == "response.failed"
+        record = await responses_state.read_async(api._state_store, "unscoped", "resp_stale")
+        assert record["response"]["status"] == "failed"
+
+    @pytest.mark.asyncio
+    async def test_a_follower_leaves_a_run_with_a_heartbeat_going(self, api, monkeypatch):
+        monkeypatch.setattr(background_stream, "_POLL_INTERVAL_S", 0.01)
+        await _stored_background(api, "resp_fresh", status="in_progress")
+        tail = follow(api._state_store, "unscoped", "resp_fresh")
+
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(tail), 0.1)
+
+        record = await responses_state.read_async(api._state_store, "unscoped", "resp_fresh")
+        assert record["response"]["status"] == "in_progress"
 
     @pytest.mark.asyncio
     async def test_fresh_heartbeat_stays_in_progress(self, api):
@@ -679,11 +721,11 @@ class TestOrphanDetection:
         assert json.loads(bytes(result.body))["status"] == "in_progress"
 
     @pytest.mark.asyncio
-    async def test_store_outage_writing_failed_snapshot_is_503(self, api, heartbeat_registry):
+    async def test_store_outage_writing_failed_snapshot_is_503(self, api):
         # A store outage in reconcile_staleness's snapshot write must surface as
         # the documented 503, not a raw StateStoreUnavailableError.
         await _stored_background(api, "resp_stale", status="in_progress")
-        heartbeat_registry.expire("unscoped", "resp_stale")
+        _expire_heartbeat(api, "resp_stale")
 
         with (
             patch.object(
@@ -695,21 +737,21 @@ class TestOrphanDetection:
         assert exc.value.status_code == 503
 
     @pytest.mark.asyncio
-    async def test_store_outage_on_post_write_readback_is_503(self, api, heartbeat_registry):
+    async def test_store_outage_on_post_write_readback_is_503(self, api):
         # reconcile_staleness's final read-back after a successful write must also
         # surface a store outage as 503.
         await _stored_background(api, "resp_stale", status="in_progress")
-        heartbeat_registry.expire("unscoped", "resp_stale")
+        _expire_heartbeat(api, "resp_stale")
 
         real_get_async = api._state_store.get_async
         calls = 0
 
         async def flaky_get_async(key):
-            # 1st call: get_response's own load_record. 2nd: write_terminal_if_not_terminal's
-            # internal pre-write read. 3rd: reconcile_staleness's final read-back — fail there.
+            # 1st call: get_response's own load_record. 2nd and 3rd: the heartbeat key and its re-check. 4th:
+            # write_terminal_if_not_terminal's internal pre-write read. 5th: the final read-back — fail there.
             nonlocal calls
             calls += 1
-            if calls > 2:
+            if calls > 4:
                 raise StateStoreUnavailableError("down")
             return await real_get_async(key)
 

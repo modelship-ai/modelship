@@ -6,6 +6,8 @@ are stored once, as the entry at the turn's depth in an append-only log
 (``responses-log/<identity>/<log>``) that the record names with ``log`` and ``depth``.
 A continued turn appends after its parent's entry; when another turn already holds that
 position, it starts a log of its own whose first entry names the parent as ``base``.
+A background run still going has a heartbeat key (``responses-heartbeat/<identity>/<response_id>``)
+that it rewrites every few seconds with a short TTL; once its process is gone the key expires.
 
 Keys are scoped by caller identity (``responses/<identity>/<response_id>``), never
 by response id alone: a bare id would let any caller fetch another's conversation
@@ -21,19 +23,13 @@ Responses.
 from __future__ import annotations
 
 import os
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
-
-import ray
 
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import McpState
 from modelship.openai.protocol.base import random_uuid
 from modelship.state import LogEntry, StateStore
-from modelship.utils import head_node_options
-from modelship.utils.runtime_env import shared_actor_runtime_env
 
 logger = get_logger("api")
 
@@ -47,11 +43,12 @@ _DEFAULT_TTL_S = 30 * 24 * 60 * 60.0  # 30 days, matching OpenAI's retention
 # A background response's status once it can no longer change.
 TERMINAL_STATUSES = frozenset({"completed", "incomplete", "failed", "cancelled"})
 
-# How long a background run's HeartbeatRegistry entry survives without a refresh
-# before a poller gives up on it and reports `failed`. Also the registry's own TTL
-# (see get_heartbeat_registry) — one threshold, not two to keep in sync.
+# How long a background run's heartbeat key lives without a refresh; a reader marks a run with no key `failed`.
 _STALE_ENV = "MSHIP_RESPONSES_STALE_S"
-_DEFAULT_STALE_S = 30.0
+_DEFAULT_STALE_S = 60.0
+# How often a background run rewrites its heartbeat key.
+HEARTBEAT_INTERVAL_S = 5.0
+_HEARTBEAT_NAMESPACE = "responses-heartbeat"
 
 # Separate, short-lived namespace for a background+stream run's replayable event log
 # ("responses-stream/<identity>/<response_id>"), distinct from the response snapshot.
@@ -74,7 +71,7 @@ def ttl_seconds() -> float | None:
 
 
 def stale_seconds() -> float:
-    """Configured heartbeat-staleness threshold for orphan detection (always positive)."""
+    """The heartbeat key's TTL: how long a background run may go without writing it (always positive)."""
     raw = os.environ.get(_STALE_ENV)
     if not raw:
         return _DEFAULT_STALE_S
@@ -86,90 +83,19 @@ def stale_seconds() -> float:
     return threshold if threshold > 0 else _DEFAULT_STALE_S
 
 
-class _HeartbeatStore:
-    """Plain (non-actor) TTL set of live keys, factored out of HeartbeatRegistry so the eviction logic is
-    unit-testable without a Ray cluster. ``now`` is injectable for deterministic tests."""
-
-    def __init__(self, ttl_seconds: float, now: Callable[[], float] = time.monotonic):
-        self._ttl = ttl_seconds
-        self._now = now
-        # key -> monotonic deadline after which the key is no longer alive
-        self._deadlines: dict[str, float] = {}
-
-    def heartbeat(self, key: str) -> None:
-        now = self._now()
-        self._evict_expired(now)
-        self._deadlines[key] = now + self._ttl
-
-    def is_alive(self, key: str) -> bool:
-        deadline = self._deadlines.get(key)
-        if deadline is None:
-            return False
-        if deadline <= self._now():
-            del self._deadlines[key]
-            return False
-        return True
-
-    def _evict_expired(self, now: float) -> None:
-        for key in [k for k, deadline in self._deadlines.items() if deadline <= now]:
-            del self._deadlines[key]
+async def heartbeat(store: StateStore, identity: str, response_id: str) -> None:
+    """Sets this background run's heartbeat key, which expires ``stale_seconds()`` after its last write. Never
+    deleted: it expires once the run stops writing it."""
+    await store.set_async(_heartbeat_key(identity, response_id), {}, ttl_seconds=stale_seconds())
 
 
-@ray.remote(num_cpus=0)
-class HeartbeatRegistry:
-    """One cluster-wide actor tracking liveness per background ``/v1/responses`` run,
-    keyed the same way the response record is (``identity/response_id``). Separate
-    from the response record itself: a heartbeat refresh is then a single atomic
-    actor call rather than a read-modify-write of the record, which is what let a
-    heartbeat tick race a terminal write (cancel/completion/staleness) and silently
-    regress the response back out of its terminal status.
-
-    Entries are TTL-evicted (matching ``stale_seconds()``) rather than explicitly
-    cleared on terminal transition: an explicit clear can race a still-in-flight
-    heartbeat tick and resurrect the entry right after."""
-
-    def __init__(self, ttl_seconds: float):
-        self._store = _HeartbeatStore(ttl_seconds)
-        self._ttl = ttl_seconds
-        self._started = time.monotonic()
-
-    async def heartbeat(self, key: str) -> None:
-        self._store.heartbeat(key)
-
-    async def is_alive(self, key: str) -> bool:
-        # Younger than the TTL, this registry may have restarted since the key's last heartbeat.
-        return self._store.is_alive(key) or time.monotonic() - self._started < self._ttl
+async def is_alive(store: StateStore, identity: str, response_id: str) -> bool:
+    """Whether this background run wrote its heartbeat key in the last ``stale_seconds()``."""
+    return await store.get_async(_heartbeat_key(identity, response_id)) is not None
 
 
-_heartbeat_registry = None
-
-
-def get_heartbeat_registry():
-    """Get-or-create the single detached, named HeartbeatRegistry shared by every
-    gateway replica. Cached to keep the lookup off the hot path."""
-    global _heartbeat_registry
-    if _heartbeat_registry is None:
-        _heartbeat_registry = HeartbeatRegistry.options(
-            name="modelship_heartbeat_registry",
-            get_if_exists=True,
-            lifetime="detached",
-            namespace="modelship",
-            # Restarts with the same actor id, so handles cached across a head restart keep working.
-            max_restarts=-1,
-            runtime_env=shared_actor_runtime_env(),
-            **head_node_options(),
-        ).remote(stale_seconds())
-    return _heartbeat_registry
-
-
-async def heartbeat(identity: str, response_id: str) -> None:
-    """Refresh (or create) the liveness entry for this background run."""
-    await get_heartbeat_registry().heartbeat.remote(_key(identity, response_id))
-
-
-async def is_alive(identity: str, response_id: str) -> bool:
-    """Whether this background run has refreshed its heartbeat within ``stale_seconds()``."""
-    return await get_heartbeat_registry().is_alive.remote(_key(identity, response_id))
+def _heartbeat_key(identity: str, response_id: str) -> str:
+    return f"{_HEARTBEAT_NAMESPACE}/{identity}/{response_id}"
 
 
 def _key(identity: str, response_id: str) -> str:
@@ -437,9 +363,8 @@ async def write_background(
     mcp: McpState,
 ) -> None:
     """Persist the initial ``queued`` placeholder, with the approval state *mcp*
-    the run stores unless it asks for an approval. Liveness (``req_id``,
-    heartbeat) lives entirely in :class:`HeartbeatRegistry`, not in this record —
-    see :func:`heartbeat`."""
+    the run stores unless it asks for an approval. The run's liveness is its
+    heartbeat key, not this record (:func:`heartbeat`)."""
     await store.set_async(
         _key(identity, response_id),
         {"response": response, "parent": parent, "input": _with_ids(input_items), "mcp": mcp.to_dict()},
