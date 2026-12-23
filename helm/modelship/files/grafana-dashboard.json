@@ -139,7 +139,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(ray_modelship_request_total{gateway=~\"$gateway\", model=~\"$model\", status=\"cancelled\"}[5m])) by (model)",
+          "expr": "sum(rate(ray_modelship_request_total{gateway=~\"$gateway\", model=~\"$model\", status=\"cancelled\", operation!=\"background_response\"}[5m])) by (model)",
           "legendFormat": "{{ model }}"
         }
       ],
@@ -1169,7 +1169,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(ray_modelship_request_total{gateway=~\"$gateway\", model=~\"$model\", status=\"cancelled\"}[5m]))",
+          "expr": "sum(rate(ray_modelship_request_total{gateway=~\"$gateway\", model=~\"$model\", status=\"cancelled\", operation!=\"background_response\"}[5m]))",
           "legendFormat": "disconnects/s"
         }
       ],
