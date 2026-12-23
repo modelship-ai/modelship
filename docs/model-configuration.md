@@ -743,7 +743,7 @@ Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/lla
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `n_ctx` | int | unset | Per-slot context length. When set, the launch command multiplies this by `parallel` for llama-server's total `-c`. Unset, preflight gives each slot as much of the model's own context length as fits; when preflight is off or can't size a GPU deploy, llama-server's own fit does the same against the GPU's free memory. Without preflight, a CPU deploy takes the model's full training context per slot, because llama.cpp fits only GPU memory. Preflight shells out to `llama fit-params`, which builds the real KV cache and compute buffers to solve `n_ctx`/`n_gpu_layers`/`tensor_split` together. On `num_gpus: 0` it fits against the node's free RAM (a container memory limit counts), less a reserve of 5% of the node's RAM plus 1 GiB, so each model is sized against what the ones loaded before it left. A model that preflight cannot fit into that, at its smallest context or at a set `n_ctx`, is not loaded and its deploy fails ([Troubleshooting](troubleshooting.md#could-not-be-sized-for-this-node)). A value is required with `num_replicas` above `1` or `autoscaling_config` ([Scaling a Deployment](#scaling-a-deployment)) |
-| `n_batch` | int | `512` | Batch size for prompt processing |
+| `n_batch` | int | `512`; for `embed`, see [Embeddings](#embeddings-gguf) | Batch size for prompt processing |
 | `n_gpu_layers` | int | auto (preflight); `-1` when preflight declines or answers negatively | Layers offloaded to GPU when `num_gpus > 0`; forced to `0` when `num_gpus` is `0`. Preflight records a count only when `fit-params` returns a non-negative one, so a `-ngl -1` answer leaves this default in place while its `-c` answer still applies. `-1` hits llama-server's own auto-fit-to-free-memory path — verified for any negative value on b11699 (`--help`'s documented `'auto'`/`'all'` string tokens aren't reachable through this int field) |
 | `threads` | int | `None` (llama-server default: all cores) | Compute thread count (`--threads`). Preflight recommends `num_cpus` when the deploy reserves ≥1 whole CPU and it wouldn't undercut `parallel` |
 | `parallel` | int | `1` | Concurrent request slots (`--parallel`). Also becomes `max_ongoing_requests`'s default when that's unset, so overflow queues in Ray Serve rather than inside llama-server |
@@ -752,7 +752,7 @@ Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/lla
 | `cache_reuse` | int | `0` | Min chunk size (tokens) for fuzzy KV-cache reuse via position-shifting (`--cache-reuse`). `0` means exact-prefix reuse only; raise it to also reuse chunks after a mid-prompt divergence (changed system prompt, swapped RAG doc) |
 | `context_shift` | bool | `false` | Evict oldest tokens and keep generating when a slot's context fills, instead of erroring (`--context-shift`) |
 | `cache_ram_mib` | int | `0` | Cap in MiB on llama-server's host-RAM cache of saved conversations (`--cache-ram`). `0` disables it, `-1` removes the cap |
-| `ubatch_size` | int | `512` | Physical max batch size (`-ub`) — the largest single memory lever after context itself |
+| `ubatch_size` | int | `512`; for `embed`, see [Embeddings](#embeddings-gguf) | Physical max batch size (`-ub`) — the largest single memory lever after context itself |
 | `flash_attn` | `on`/`off`/`auto` | `auto` | Flash Attention use (`-fa`) |
 | `lazy_mode` | `on`/`off`/`auto` | `auto` | Where the engram table is read from (`--lazy-mode`) — see [Engram models](#engram-models). `on` and `off` need `preflight: false` |
 | `cache_type_k` / `cache_type_v` | string | `f16` | KV cache quantization (`-ctk`/`-ctv`); also `f32`, `bf16`, `f8_e4m3` (not on a `vulkan` node: llama.cpp aborts), `q8_0`, `q4_0`, `q4_1`, `iq4_nl`, `q5_0`, `q5_1` |
@@ -877,6 +877,10 @@ models:
     usecase: embed
     loader: llama_server
 ```
+
+llama-server refuses an input larger than one batch when the model is an encoder (nomic-embed, BGE, EmbeddingGemma and other BERT-style models). For those, preflight sets an unset `n_batch` and `ubatch_size` to the longest input the model takes: `n_ctx`, or the model's own context length when that is smaller or `n_ctx` is unset. A longer context needs a larger compute buffer, so lower `n_ctx` to save memory. A causal embedding model, such as Qwen3-Embedding, has its input split and gets no recommendation.
+
+With `preflight: false`, or without a recommendation, a field you leave unset isn't passed and llama-server's own default applies: 512 tokens per batch, so an encoder needs both fields set to take longer inputs.
 
 ## stable-diffusion.cpp Loader
 

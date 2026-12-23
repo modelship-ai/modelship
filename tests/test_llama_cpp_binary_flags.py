@@ -6,6 +6,7 @@ release can't be reached, since this needs real network access."""
 from __future__ import annotations
 
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,7 @@ if str(_BOOTSTRAP_DIR) not in sys.path:
 from mship_bootstrap.fetch import FetchError, fetch_and_extract_archive  # noqa: E402
 from mship_bootstrap.llama_cpp import _SERVER_BUILDS  # noqa: E402
 
+from modelship.preflight.llama_cpp import _CAUSAL_RE, _TRAINING_CTX_RE  # noqa: E402
 from modelship.utils.config_schema import LlamaKvCacheType, LlamaServerSpecConfig  # noqa: E402
 from modelship.utils.llama_env import LLAMA_CPP_SETTINGS  # noqa: E402
 
@@ -79,7 +81,9 @@ _FIT_PARAMS_FLAGS = [
     "-ctk",
     "-ctv",
     "-fitt",
+    "-fit",
     "-fitp",
+    "-v",
     "--device",
     "-c",
     "-ngl",
@@ -124,6 +128,40 @@ def test_fit_params_flags_still_recognized(llama_binary):
     help_text = _help_text(llama_binary, "fit-params")
     missing = [f for f in _FIT_PARAMS_FLAGS if not _flag_present(help_text, f)]
     assert not missing, f"llama fit-params no longer documents: {missing}"
+
+
+def _write_encoder_header(path: Path) -> None:
+    """A BERT GGUF with no vocabulary and no tensors: enough for llama.cpp to describe it before it fails."""
+
+    def string(value: str) -> bytes:
+        return struct.pack("<Q", len(value)) + value.encode()
+
+    metadata = {
+        "general.architecture": struct.pack("<I", 8) + string("bert"),
+        "tokenizer.ggml.model": struct.pack("<I", 8) + string("no_vocab"),
+        "bert.vocab_size": struct.pack("<II", 4, 32),
+        "bert.context_length": struct.pack("<II", 4, 2048),
+        "bert.embedding_length": struct.pack("<II", 4, 32),
+        "bert.block_count": struct.pack("<II", 4, 1),
+        "bert.feed_forward_length": struct.pack("<II", 4, 64),
+        "bert.attention.head_count": struct.pack("<II", 4, 2),
+        "bert.attention.layer_norm_epsilon": struct.pack("<If", 6, 1e-12),
+        "bert.attention.causal": struct.pack("<I?", 7, False),
+    }
+    body = b"".join(string(key) + value for key, value in metadata.items())
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(metadata)) + body)
+
+
+def test_fit_params_still_describes_the_model(llama_binary, tmp_path):
+    """Preflight reads these two lines to size an encoder's batch."""
+    model = tmp_path / "encoder.gguf"
+    _write_encoder_header(model)
+    args = [llama_binary, "fit-params", "-m", str(model), "--device", "none", "-fit", "off", "-fitp", "on", "-v"]
+    log = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False).stderr
+    causal, training = _CAUSAL_RE.search(log), _TRAINING_CTX_RE.search(log)
+    assert causal is not None, log[-2000:]
+    assert training is not None, log[-2000:]
+    assert (causal.group(1), training.group(1)) == ("0", "2048")
 
 
 # Read only by downloads, which no flag modelship passes starts.

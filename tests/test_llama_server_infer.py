@@ -140,6 +140,28 @@ class TestFitMargin:
         assert infer._fit_margin_mib is None
 
 
+class TestBatchArgs:
+    """An `embed` model's batch flags are only what preflight or the user set."""
+
+    @staticmethod
+    def _args(usecase: ModelUsecase, **server_kwargs) -> list[str]:
+        config = _make_config().model_copy(update={"usecase": usecase})
+        return llama_server_infer.serve_args("/m.gguf", config, LlamaServerConfig(**server_kwargs), None)
+
+    def test_embed_passes_nothing_unset(self):
+        assert not {"-b", "-ub"} & set(self._args(ModelUsecase.embed))
+
+    def test_embed_passes_what_is_set(self):
+        args = self._args(ModelUsecase.embed, ubatch_size=2048)
+        assert args[args.index("-ub") + 1] == "2048"
+        assert "-b" not in args
+
+    def test_generate_passes_the_defaults(self):
+        args = self._args(ModelUsecase.generate)
+        assert args[args.index("-b") + 1] == "512"
+        assert args[args.index("-ub") + 1] == "512"
+
+
 class TestSpecArgs:
     """`llama_server_config.spec` passes one speculative-decoding flag per field set."""
 

@@ -53,6 +53,7 @@ from modelship.openai.utils.chat import (
 )
 from modelship.openai.utils.responses import build_response_from_parsed
 from modelship.preflight import recommend_and_merge
+from modelship.preflight.llama_cpp import batch_args
 from modelship.utils import base_request_id, random_uuid
 from modelship.utils.llama_env import llama_cpp_env
 from modelship.utils.socket_dir import session_socket_dir
@@ -89,10 +90,7 @@ def serve_args(
     args = [
         "-m",
         model_path,
-        "-b",
-        str(config.n_batch),
-        "-ub",
-        str(config.ubatch_size),
+        *batch_args(model_config, config),
         "-fa",
         config.flash_attn,
         "-lzm",
