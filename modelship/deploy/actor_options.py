@@ -129,8 +129,8 @@ PIPELINE_AUDIO_LOADER = ModelLoader.sherpa_onnx.value
 PIPELINE_MAX_ONGOING_REQUESTS = 1000
 
 
-# A replica Serve stops (a `node_selector` change, a scale-down) finishes the MCP responses it runs first; Serve's
-# default is 20 s.
+# A replica Serve stops (a `node_selector` change, a scale-down) finishes the MCP responses and background runs it
+# holds first; Serve's default is 20 s.
 RESPONSES_GRACEFUL_SHUTDOWN_S = 600
 
 

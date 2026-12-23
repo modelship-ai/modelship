@@ -58,6 +58,11 @@ def previous_in_progress_error(response_id: str) -> ResponsesApiError:
     )
 
 
+def responses_not_ready_error() -> GatewayError:
+    """The gateway has no Responses app that can take the request."""
+    return GatewayError(HTTPStatus.SERVICE_UNAVAILABLE, "responses not ready", "responses_not_ready")
+
+
 def background_store_false_error() -> ResponsesApiError:
     return ResponsesApiError(
         create_error_response(
@@ -85,5 +90,6 @@ __all__ = [
     "not_background_error",
     "not_found_error",
     "previous_in_progress_error",
+    "responses_not_ready_error",
     "store_unavailable_error",
 ]

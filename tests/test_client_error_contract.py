@@ -107,6 +107,7 @@ def gateway():
         ctx.return_value.app_name = "test-gateway"
         api = build_gateway("test-gateway", store=_MemoryStore())
         route_models(api, {"m": handle}, expected=["m"])
+        wire_responses_app(api, InProcessResponsesApp(handle, store=api._state_store))
         ctx.return_value.servable_object = api
         with TestClient(app) as client:
             yield SimpleNamespace(client=client, infer=infer, handle=handle, api=api)
@@ -331,7 +332,6 @@ def test_a_background_client_failure_keeps_its_text(gateway, result):
 
 def test_an_mcp_server_failure_reaches_the_client_without_its_text(gateway, caplog):
     tool = {"type": "mcp", "server_label": "s", "server_url": "https://mcp.example.com/mcp"}
-    wire_responses_app(gateway.api, InProcessResponsesApp(gateway.handle))
     with patch("modelship.openai.mcp.client._connect", side_effect=RuntimeError(MARKER)):
         resp = gateway.client.post("/v1/responses", json={"model": "m", "input": "hi", "tools": [tool]})
 

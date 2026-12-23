@@ -1,9 +1,11 @@
 """Shared test fixtures, including the integration suite's session-scoped cluster
 infrastructure shared by every `@pytest.mark.integration` file."""
 
+import asyncio
 import importlib.util
 import json
 import os
+import pickle
 import re
 import secrets
 import signal
@@ -11,9 +13,11 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Coroutine
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -115,15 +119,45 @@ def run_mcp_in_process(
     return relay_events(stream, request, context)
 
 
+def responses_replica(block=None, store=None):
+    """A Responses app replica outside Serve, configured as Serve would, `reconfigure` with *block*'s `user_config`,
+    whose background runs store in *store*."""
+    from modelship.infer.responses_deployment import ResponsesDeployment
+    from modelship.openai.mcp.credentials import Credentials
+    from modelship.openai.responses.background import BackgroundRuns
+    from modelship.utils.config_schema import McpConfig
+
+    cls = ResponsesDeployment.func_or_class
+    replica = cls.__new__(cls)
+    replica.config = block or McpConfig()
+    replica._models = {}
+    replica._credentials = Credentials(AsyncMock(return_value="token"))
+    replica._background = BackgroundRuns(store if store is not None else MagicMock())
+    replica.reconfigure(replica.config.user_config())
+    return replica
+
+
 class InProcessResponsesApp:
     """Stands in for the Responses app's handle: `respond.options(stream=True).remote(...)` runs the app's loop in this
-    process against *model*, given a copy of the context as Ray would give the app."""
+    process against *model*, given a copy of the context as Ray would give the app, and `start_background.remote(...)`
+    a background run in a replica over *store*, given a pickled copy of the turn."""
 
-    def __init__(self, model, egress=None):
+    def __init__(self, model, egress=None, store=None):
         self.model = model
         self.egress = egress
         self.respond = self
+        self.start_background = SimpleNamespace(remote=self._start_background)
         self.calls: list[dict] = []
+        self.replica = responses_replica(store=store)
+        self.replica._model = lambda _app: model
+
+    @property
+    def background_runs(self) -> set[asyncio.Task]:
+        return self.replica._background.running
+
+    def _start_background(self, turn, target, call, buffered):
+        turn = pickle.loads(pickle.dumps(turn))
+        return InProcessResponse(self.replica.start_background(turn, target, call, buffered))
 
     def options(self, **_):
         return self
@@ -145,6 +179,19 @@ class InProcessResponsesApp:
                 response_id=response_id,
             )
         )
+
+
+class InProcessResponse:
+    """A unary handle call's response: *call* runs at once, and `cancel()` stops it."""
+
+    def __init__(self, call: Coroutine):
+        self._task = asyncio.ensure_future(call)
+
+    def __await__(self):
+        return self._task.__await__()
+
+    def cancel(self):
+        self._task.cancel()
 
 
 class CancellableStream:

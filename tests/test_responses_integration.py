@@ -540,22 +540,23 @@ class TestResponsesState:
         assert httpx.get(f"{OPENAI_API_BASE}/models", timeout=60).status_code == 200
 
 
-@pytest.mark.integration
-@pytest.mark.vllm
-@pytest.mark.cuda
-class TestResponsesBackground:
+class _Background:
     """`background: true`: queue, poll, and cancel a detached response, end-to-end
-    against the real store and its heartbeat keys."""
+    against the real Responses app, store and heartbeat keys."""
+
+    MODEL: str
+    # room for a one-word answer, and the thinking of a model that reasons first
+    SHORT_ANSWER_TOKENS: int
 
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer):
-        model_deployer.deploy("chat-capable")
+        model_deployer.deploy(self.MODEL)
 
     def test_background_returns_queued_then_completes(self, client):
         resp = client.responses.create(
-            model="chat-capable",
+            model=self.MODEL,
             input="Say hello in one word.",
-            max_output_tokens=20,
+            max_output_tokens=self.SHORT_ANSWER_TOKENS,
             background=True,
         )
         assert resp.status == "queued"
@@ -576,7 +577,7 @@ class TestResponsesBackground:
         with httpx.stream(
             "POST",
             f"{OPENAI_API_BASE}/responses",
-            json={"model": "chat-capable", "input": "Say hello in one word.", "background": True, "stream": True},
+            json={"model": self.MODEL, "input": "Say hello in one word.", "background": True, "stream": True},
             timeout=60,
         ) as response:
             assert response.status_code == 200, response.text
@@ -594,7 +595,7 @@ class TestResponsesBackground:
         with httpx.stream(
             "POST",
             f"{OPENAI_API_BASE}/responses",
-            json={"model": "chat-capable", "input": "Say hello in one word.", "background": True, "stream": True},
+            json={"model": self.MODEL, "input": "Say hello in one word.", "background": True, "stream": True},
             timeout=60,
         ) as response:
             for event in iter_sse_events(response.iter_lines()):
@@ -620,7 +621,7 @@ class TestResponsesBackground:
     def test_background_and_store_false_is_400(self):
         response = httpx.post(
             f"{OPENAI_API_BASE}/responses",
-            json={"model": "chat-capable", "input": "hi", "background": True, "store": False},
+            json={"model": self.MODEL, "input": "hi", "background": True, "store": False},
             timeout=60,
         )
         assert response.status_code == 400, response.text
@@ -630,7 +631,7 @@ class TestResponsesBackground:
         # A long-ish generation so the cancel (fired immediately, no poll delay)
         # has a real window to land before the model would otherwise finish.
         resp = client.responses.create(
-            model="chat-capable",
+            model=self.MODEL,
             input="Write a detailed 300 word essay about the history of the Roman Empire.",
             max_output_tokens=500,
             background=True,
@@ -647,9 +648,9 @@ class TestResponsesBackground:
 
     def test_cancel_on_completed_is_idempotent(self, client):
         resp = client.responses.create(
-            model="chat-capable",
+            model=self.MODEL,
             input="Say hi.",
-            max_output_tokens=20,
+            max_output_tokens=self.SHORT_ANSWER_TOKENS,
             # Greedy: a sampled answer can run into the cap and end `incomplete`.
             temperature=0,
             background=True,
@@ -661,13 +662,13 @@ class TestResponsesBackground:
         assert again.status == "completed"
 
     def test_cancel_on_non_background_response_is_400(self, client):
-        resp = client.responses.create(model="chat-capable", input="Say hi.", max_output_tokens=20)
+        resp = client.responses.create(model=self.MODEL, input="Say hi.", max_output_tokens=self.SHORT_ANSWER_TOKENS)
         result = httpx.post(f"{OPENAI_API_BASE}/responses/{resp.id}/cancel", timeout=60)
         assert result.status_code == 400, result.text
 
     def test_previous_response_id_still_queued_is_400(self, client):
         resp = client.responses.create(
-            model="chat-capable",
+            model=self.MODEL,
             input="Write a detailed 300 word essay about the history of the Roman Empire.",
             max_output_tokens=500,
             background=True,
@@ -675,7 +676,7 @@ class TestResponsesBackground:
         # Fired immediately, no poll delay — the run is still queued/in_progress.
         continued = httpx.post(
             f"{OPENAI_API_BASE}/responses",
-            json={"model": "chat-capable", "input": "hi", "previous_response_id": resp.id},
+            json={"model": self.MODEL, "input": "hi", "previous_response_id": resp.id},
             timeout=60,
         )
         assert continued.status_code == 400, continued.text
@@ -683,7 +684,7 @@ class TestResponsesBackground:
 
     def test_delete_in_flight_implies_cancel(self, client):
         resp = client.responses.create(
-            model="chat-capable",
+            model=self.MODEL,
             input="Write a detailed 300 word essay about the history of the Roman Empire.",
             max_output_tokens=500,
             background=True,
@@ -695,6 +696,21 @@ class TestResponsesBackground:
         # The drain task must not resurrect what was just deleted once it winds down.
         time.sleep(3)
         assert httpx.get(f"{OPENAI_API_BASE}/responses/{resp.id}", timeout=60).status_code == 404
+
+
+@pytest.mark.integration
+@pytest.mark.vllm
+@pytest.mark.cuda
+class TestResponsesBackground(_Background):
+    MODEL = "chat-capable"
+    SHORT_ANSWER_TOKENS = 20
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
+class TestResponsesBackgroundLlamaServer(_Background):
+    MODEL = "chat-llama-server"
+    SHORT_ANSWER_TOKENS = 512
 
 
 @pytest.mark.integration

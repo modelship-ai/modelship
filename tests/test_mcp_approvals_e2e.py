@@ -402,7 +402,7 @@ async def _sse_lines(result) -> list[str]:
 
 
 class Background(Http):
-    """``background: true``: queued, run by a drain task, read back with ``GET``."""
+    """``background: true``: queued, run by the Responses app, read back with ``GET``."""
 
     name = "background"
 
@@ -414,7 +414,7 @@ class Background(Http):
         except ResponsesApiError as exc:
             return Reply(error=_error_of(exc.err.model_dump(mode="json")))
         queued = json.loads(bytes(result.body))
-        await asyncio.gather(*list(self.api._background.running))
+        await asyncio.gather(*self.api.routes.responses.handle().background_runs)
         stored = json.loads(bytes((await self.api.get_response(queued["id"], _raw_request())).body))
         return Reply(response=stored)
 
@@ -459,7 +459,7 @@ def client(request, api):
 
 def _serve(api, model: ScriptedModel) -> ScriptedModel:
     route_models(api, {"m": model})
-    wire_responses_app(api, InProcessResponsesApp(model))
+    wire_responses_app(api, InProcessResponsesApp(model, store=api._state_store))
     return model
 
 

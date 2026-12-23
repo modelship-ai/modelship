@@ -1,6 +1,8 @@
 """The Responses app: one Serve deployment per gateway, `<gateway>.responses`, which runs every `/v1/responses` request
 with `mcp` tools or to a model with `mcp_servers` (`openai/mcp/loop.py`): it lists and calls the MCP servers and calls
-the request's model, and the gateway relays its stream (`openai/mcp/relay.py`). A realtime session lists and calls
+the request's model, and the gateway relays its stream (`openai/mcp/relay.py`). It also runs every background
+response, with MCP or without (`openai/responses/background.py`), which the gateway hands over and then reads from
+the state store; a replica Serve stops finishes its runs first. A realtime session lists and calls
 through it one request at a time (`list_tools`, `call_tool`), naming each server by a `ServerRef` and passing the
 replicas the session came through, so a listing or a call stops once one dies. Every gateway has it, autoscaled like
 the gateway by default.
@@ -14,7 +16,10 @@ loading is stopped.
 """
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import AsyncGenerator, Awaitable
+from dataclasses import replace
+from functools import partial
+from typing import Any
 
 from ray import serve
 from ray.serve.handle import DeploymentHandle
@@ -22,10 +27,10 @@ from ray.serve.handle import DeploymentHandle
 from modelship.deploy.deploy_coordinator import find_coordinator
 from modelship.deploy.replica_reports import report_initialised, report_stopping
 from modelship.infer.caller_guard import CallerDiedError, CallerGuard
-from modelship.infer.callers import Caller, this_replica
+from modelship.infer.callers import Caller, callers_from_here, this_replica
 from modelship.infer.infer_config import CallContext
-from modelship.logging import configure_logging, get_logger
-from modelship.metrics import stamp_gateway
+from modelship.logging import configure_logging, get_logger, tag_logs
+from modelship.metrics import RequestTracker, stamp_gateway
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.credentials import Credentials
 from modelship.openai.mcp.egress import EgressPolicy
@@ -40,7 +45,14 @@ from modelship.openai.mcp.servers import (
     McpServer,
     ServerRef,
 )
+from modelship.openai.protocol import ErrorResponse
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
+from modelship.openai.responses.background import BackgroundRuns
+from modelship.openai.responses.errors import ResponsesApiError
+from modelship.openai.responses.handoff import BackgroundTarget
+from modelship.openai.responses.targets import McpLoopTarget, ModelTarget, TurnTarget
+from modelship.openai.responses.turn import ResponsesTurn
+from modelship.state import get_state_store
 from modelship.utils.config_schema import McpConfig, McpServerConfig, parse_responses_app_name
 
 logger = get_logger("mcp")
@@ -58,6 +70,7 @@ class ResponsesDeployment:
         self._credentials = Credentials(_fetch_secret)
         # the model apps this replica has called, by app name
         self._models: dict[str, DeploymentHandle] = {}
+        self._background = BackgroundRuns(get_state_store())
         stamp_gateway(parse_responses_app_name(serve.get_replica_context().app_name) or "")
         logger.info("Responses app: ready")
         await report_initialised(config.name)
@@ -85,22 +98,56 @@ class ResponsesDeployment:
         """Runs *request* against the model app *model_app* for *call* and streams its events, as
         `stream_mcp_response` does. The response stops, its MCP and model calls with it, when a replica it came
         through dies."""
-        events = stream_mcp_response(
-            self._model(model_app),
-            request,
-            call.via(this_replica()),
-            egress=self._egress,
-            context=context,
-            response_id=response_id,
-            executor=LocalExecutor(self._credentials),
-            configured=self._configured_for(request.model or ""),
-        )
+        tag_logs(call.request_id, call.identity)
+        events = self._mcp_events(self._model(model_app), request, context, call.via(this_replica()), response_id)
         with CallerGuard(call.callers) as guard:
             try:
                 async for item in guard.stream(events):
                     yield item
             except CallerDiedError as died:
                 logger.info("MCP response for request %s stopped: %s", call.request_id, died)
+
+    async def start_background(
+        self, turn: ResponsesTurn, target: BackgroundTarget, call: CallContext, buffered: bool
+    ) -> dict[str, Any] | ErrorResponse:
+        """Starts *turn* as a background run of this replica on *target*, for *call*; its `queued` response, or the
+        refusal of a run that can't be stored. *buffered* also buffers its events, for a client that follows them.
+        The run's calls depend on this replica alone, so it outlives the gateway replica that handed it over."""
+        tag_logs(call.request_id, call.identity)
+        try:
+            return await self._background.start(
+                turn,
+                self._turn_target(target),
+                replace(call, callers=callers_from_here()),
+                RequestTracker(turn.request.model or "", "background_response"),
+                buffered=buffered,
+            )
+        except ResponsesApiError as refusal:
+            return refusal.err
+
+    def _turn_target(self, target: BackgroundTarget) -> TurnTarget:
+        model = self._model(target.model_app)
+        return McpLoopTarget(partial(self._mcp_events, model)) if target.mcp else ModelTarget(model)
+
+    def _mcp_events(
+        self,
+        model: DeploymentHandle,
+        request: ResponsesRequest,
+        context: McpLoopContext,
+        call: CallContext,
+        response_id: str | None,
+    ) -> AsyncGenerator[Any, None]:
+        """The MCP loop's events for *request* against *model*, with this replica's settings."""
+        return stream_mcp_response(
+            model,
+            request,
+            call,
+            egress=self._egress,
+            context=context,
+            response_id=response_id,
+            executor=LocalExecutor(self._credentials),
+            configured=self._configured_for(request.model or ""),
+        )
 
     async def list_tools(self, ref: ServerRef, callers: tuple[Caller, ...] = ()) -> ServerListing:
         """The tools the server *ref* names offers, listed as a Responses request lists them; the listing stops,
@@ -174,6 +221,8 @@ class ResponsesDeployment:
         # Serve calls this on every replica it stops, a starting one included.
         if config := getattr(self, "config", None):
             report_stopping(config.name)
+        if background := getattr(self, "_background", None):
+            await background.drain()
 
 
 def _configured_server(config: McpServerConfig) -> McpServer:

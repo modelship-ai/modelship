@@ -312,7 +312,7 @@ Cluster-scoped metrics are **not** per-gateway, because the thing they measure i
 | `ray_modelship_stream_chunks_total` | Counter | `model`, `gateway` | Streaming chunks emitted |
 | `ray_modelship_affinity_routed_total` | Counter | `model`, `choice`, `gateway` | Requests routed to a model replica; `choice` is `first` (the key's first-ranked replica), `spilled` or `no_key` |
 
-`operation` is the API method: `create_chat_completion`, `create_response` (background runs included, counted when they end), `create_response_ws` (one per WebSocket turn), `compact_response`, `create_embeddings`, `create_transcriptions`, `create_translations`, `create_speech`, `create_image`, `create_image_edit`, `create_image_variation`. A request for a model the gateway doesn't serve, and a WebSocket frame that isn't a valid request, is counted with `model=""`.
+`operation` is the API method: `create_chat_completion`, `create_response` (a background one ends when its run has started), `background_response` (a background run, from its start to its end, counted by the Responses app), `create_response_ws` (one per WebSocket turn), `compact_response`, `create_embeddings`, `create_transcriptions`, `create_translations`, `create_speech`, `create_image`, `create_image_edit`, `create_image_variation`. A request for a model the gateway doesn't serve, and a WebSocket frame that isn't a valid request, is counted with `model=""`.
 
 ### Model Deployment
 

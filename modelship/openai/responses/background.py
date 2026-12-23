@@ -1,5 +1,6 @@
-"""Background runs (``background: true``): :class:`BackgroundRuns` starts each as a detached task that drives its
-turn to the end and stores its every transition, and a replica stopping waits for them. Following a run's events is
+"""Background runs (``background: true``), in the Responses app's replicas: :class:`BackgroundRuns` starts each as a
+detached task that drives its turn to the end and stores its every transition, and a replica stopping waits for them.
+The gateway hands them over (``handoff``) and answers for them from the store: following a run's events is
 ``background_stream``; cancelling, deleting and reading one back is ``stored_responses``."""
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ logger = get_logger("openai.responses.background")
 
 
 class BackgroundRuns:
-    """A gateway replica's background runs. Serve calls the replica's ``__del__`` once its requests drain, which
+    """A Responses app replica's background runs. Serve calls the replica's ``__del__`` once its requests drain, which
     waits on :meth:`drain`, and kills it after ``graceful_shutdown_timeout_s``."""
 
     def __init__(self, store: StateStore):
@@ -58,7 +59,7 @@ class BackgroundRuns:
     async def drain(self) -> None:
         """Waits for every run to end."""
         if running := list(self._tasks):
-            logger.info("gateway: waiting for %d background response(s) before this replica stops", len(running))
+            logger.info("Responses app: waiting for %d background response(s) before this replica stops", len(running))
             await asyncio.gather(*running, return_exceptions=True)
 
 

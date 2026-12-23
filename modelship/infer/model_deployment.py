@@ -23,7 +23,7 @@ from modelship.infer.infer_config import (
 )
 from modelship.infer.replica_errors import replica_errors
 from modelship.infer.sherpa_onnx.registry import is_streaming
-from modelship.logging import configure_logging, get_logger
+from modelship.logging import configure_logging, get_logger, tag_logs
 from modelship.metrics import (
     EMBEDDING_DURATION_SECONDS,
     GENERATION_DURATION_SECONDS,
@@ -159,25 +159,12 @@ class ModelDeployment(DeploymentBase):
             except Exception:
                 logger.exception("Failed to shutdown infer for %s", self.config.name)
 
-    @staticmethod
-    def _set_request_id(request_id: str | None) -> None:
-        from modelship.logging import request_id_var
-
-        request_id_var.set(request_id)
-
-    @staticmethod
-    def _set_identity(identity: str | None) -> None:
-        from modelship.logging import identity_var
-
-        identity_var.set(identity)
-
     async def _serve(self, call: CallContext, run: Callable[[RawRequestProxy], Awaitable[Any]], duration: Any):
         """One handle call for *call*: *run* calls the loader with the client's request rebuilt in this replica, and
         its result is streamed back, a single result as one item. *duration* records how long the call took once
         its result is fully sent, a streamed one included. The call stops when a replica it came through dies, as
         it does when its caller cancels it."""
-        self._set_request_id(call.request_id)
-        self._set_identity(call.identity)
+        tag_logs(call.request_id, call.identity)
         start = time.monotonic()
         with CallerGuard(call.callers) as guard, replica_errors():
             try:
@@ -229,8 +216,7 @@ class ModelDeployment(DeploymentBase):
         request_id: str | None = None,
         identity: str | None = None,
     ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
+        tag_logs(request_id, identity)
         with replica_errors():
             return client_safe(await self.infer.transcribe_push(key, pcm, rate, options))
 
@@ -243,8 +229,7 @@ class ModelDeployment(DeploymentBase):
         request_id: str | None = None,
         identity: str | None = None,
     ):
-        self._set_request_id(request_id)
-        self._set_identity(identity)
+        tag_logs(request_id, identity)
         with replica_errors():
             return client_safe(await self.infer.transcribe_finish(key, pcm, rate, options))
 
