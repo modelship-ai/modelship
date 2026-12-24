@@ -10,7 +10,7 @@ from ray.exceptions import ActorUnavailableError, RayTaskError
 
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.openai.api import ModelshipAPI
-from modelship.openai.app import app
+from modelship.openai.app import app, max_body_bytes
 from modelship.openai.protocol import create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
 from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
@@ -111,6 +111,81 @@ def gateway():
         ctx.return_value.servable_object = api
         with TestClient(app) as client:
             yield SimpleNamespace(client=client, infer=infer, handle=handle, api=api)
+
+
+def _error(resp) -> tuple:
+    """A refusal's status and the four fields of its OpenAI error body, which holds nothing else."""
+    body = resp.json()
+    assert body.keys() == {"error"}, body
+    error = body["error"]
+    return resp.status_code, error["message"], error["type"], error["param"], error["code"]
+
+
+_MESSAGES = {"messages": [{"role": "user", "content": "hi"}]}
+
+
+class TestGatewayRefusalsHaveOpenAIsShape:
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("/v1/chat/completions", _MESSAGES),
+            ("/v1/responses", {"input": "hi"}),
+            ("/v1/embeddings", {"input": "hi"}),
+            ("/v1/responses/compact", {"input": "hi"}),
+        ],
+    )
+    def test_an_unknown_model(self, gateway, path, body):
+        message = "The model `nope` does not exist or you do not have access to it."
+        assert _error(gateway.client.post(path, json={"model": "nope", **body})) == (
+            404,
+            message,
+            "invalid_request_error",
+            None,
+            "model_not_found",
+        )
+
+    def test_an_unknown_model_card(self, gateway):
+        expected = (404, "The model 'nope' does not exist", "invalid_request_error", "model", "model_not_found")
+        assert _error(gateway.client.get("/v1/models/nope")) == expected
+
+    def test_no_model(self, gateway):
+        message = "Missing required parameter: 'model'."
+        expected = (400, message, "invalid_request_error", "model", "missing_required_parameter")
+        assert _error(gateway.client.post("/v1/responses", json={"input": "hi"})) == expected
+
+    def test_a_model_with_nothing_serving_yet(self, gateway):
+        route_models(gateway.api, {}, expected=["m"])
+        expected = (503, "model not ready", "api_error", None, None)
+        assert _error(gateway.client.post("/v1/chat/completions", json={"model": "m", **_MESSAGES})) == expected
+
+    def test_an_unknown_previous_response(self, gateway):
+        body = {"model": "m", "input": "hi", "previous_response_id": "resp_nope"}
+        assert _error(gateway.client.post("/v1/responses", json=body)) == (
+            400,
+            "Previous response with id 'resp_nope' not found.",
+            "invalid_request_error",
+            "previous_response_id",
+            "previous_response_not_found",
+        )
+
+    def test_an_empty_compaction(self, gateway):
+        message = "Compaction requires either `input` items or a `previous_response_id`."
+        expected = (400, message, "invalid_request_error", None, None)
+        assert _error(gateway.client.post("/v1/responses/compact", json={"model": "m"})) == expected
+
+    def test_an_unknown_path(self, gateway):
+        expected = (404, "Not Found", "invalid_request_error", None, None)
+        assert _error(gateway.client.post("/v1/nope")) == expected
+
+    def test_a_wrong_method_keeps_the_allow_header(self, gateway):
+        resp = gateway.client.get("/v1/embeddings")
+        assert _error(resp) == (405, "Method Not Allowed", "invalid_request_error", None, None)
+        assert resp.headers["allow"] == "POST"
+
+    def test_a_body_too_large(self, gateway):
+        resp = gateway.client.post("/v1/embeddings", content=b"", headers={"content-length": str(2**40)})
+        message = f"Request body too large (limit: {max_body_bytes()} bytes)"
+        assert _error(resp) == (413, message, "invalid_request_error", None, None)
 
 
 def _reply(status):

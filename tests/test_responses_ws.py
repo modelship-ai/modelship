@@ -303,7 +303,7 @@ class TestPreviousResponseIdResolution:
         assert ws.types == ["error"]
         assert ws.events[0]["error"]["code"] == "previous_response_not_found"
         handle.respond.options.return_value.remote.assert_not_called()
-        assert request_outcomes() == [("m", "create_response_ws", "error", "http_404")]
+        assert request_outcomes() == [("m", "create_response_ws", "error", "http_400")]
 
     @pytest.mark.asyncio
     async def test_continuation_resolves_from_connection_local_cache(self, api):

@@ -6,17 +6,16 @@ from __future__ import annotations
 import os
 from http import HTTPStatus
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from modelship.logging import get_logger
-from modelship.openai.gateway_call import GatewayError
 from modelship.openai.protocol import create_error_response, server_error
-from modelship.openai.replies import error_reply
+from modelship.openai.replies import as_error_response, error_reply
 from modelship.openai.utils.openai_errors import first_problem
 from modelship.utils import random_uuid
 
@@ -38,9 +37,11 @@ class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         content_length = request.headers.get("content-length")
         if content_length is not None and int(content_length) > self.max_bytes:
-            return JSONResponse(
-                status_code=413,
-                content={"detail": f"Request body too large (limit: {self.max_bytes} bytes)"},
+            return error_reply(
+                create_error_response(
+                    f"Request body too large (limit: {self.max_bytes} bytes)",
+                    status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
             )
         return await call_next(request)
 
@@ -67,18 +68,11 @@ def build_app():
             create_error_response(found.message, status_code=HTTPStatus.BAD_REQUEST, param=found.param, code=found.code)
         )
 
-    @app.exception_handler(GatewayError)
-    async def log_gateway_error(request: Request, exc: GatewayError):
-        # MRO-based lookup means this wins over the plain-HTTPException handler below.
-        logger.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
-        if exc.err is not None:
-            return error_reply(exc.err)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
-
+    # Starlette's own class, which FastAPI's and GatewayError extend: its router raises it for an unknown path or method
     @app.exception_handler(HTTPException)
     async def log_http_exception(request: Request, exc: HTTPException):
         logger.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return error_reply(as_error_response(exc), exc.headers)
 
     @app.exception_handler(Exception)
     async def log_unhandled_exception(request: Request, exc: Exception):

@@ -3,12 +3,12 @@ SSE frames. The gateway's routes reply through :func:`reply`."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 
-from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException
 
 from modelship.logging import get_logger
 from modelship.metrics import STREAM_CHUNKS_TOTAL, RequestTracker
@@ -39,20 +39,16 @@ FailureFrames = Callable[[str, Any, Any], list[str]]
 _FINAL_SSE_PREFIXES = ("data: [DONE]", *(f"event: {kind}\n" for kind in TERMINAL_EVENT_TYPES))
 
 
-def error_reply(error: ErrorResponse) -> JSONResponse:
-    """*error* as an HTTP reply with its own status."""
-    return JSONResponse(content=error.model_dump(mode="json"), status_code=error._http_status)
+def error_reply(error: ErrorResponse, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    """*error* as an HTTP reply with its own status, and *headers*."""
+    return JSONResponse(content=error.model_dump(mode="json"), status_code=error._http_status, headers=headers)
 
 
 def as_error_response(exc: HTTPException) -> ErrorResponse:
-    """*exc* in OpenAI's error shape, for a transport that sends errors as frames."""
-    if isinstance(exc, GatewayError) and exc.err is not None:
+    """*exc* in OpenAI's error shape."""
+    if isinstance(exc, GatewayError):
         return exc.err
-    return create_error_response(
-        str(exc.detail),
-        err_type="invalid_request_error" if exc.status_code < 500 else "api_error",
-        status_code=exc.status_code,
-    )
+    return create_error_response(str(exc.detail), status_code=exc.status_code)
 
 
 def plain_failure_frames(model: str, first: Any, last: Any) -> list[str]:

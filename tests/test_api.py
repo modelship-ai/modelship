@@ -68,10 +68,10 @@ class TestModelHandle:
         assert request_outcomes() == [("", "create_chat_completion", "error", "model_not_found")]
 
     @pytest.mark.asyncio
-    async def test_none_model_is_404(self, api):
+    async def test_no_model_is_400(self, api):
         with pytest.raises(HTTPException) as exc_info:
             await model_handle(api.routes, None, MagicMock())
-        assert exc_info.value.status_code == 404
+        assert exc_info.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_an_expected_model_with_nothing_routed_is_503(self, api, request_outcomes):
