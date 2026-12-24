@@ -18,23 +18,23 @@ from modelship.openai.protocol import (
     ToolCall,
     UsageInfo,
 )
+from modelship.openai.utils.openai_errors import (
+    InvalidRequestError,
+    Problem,
+    required,
+    required_string,
+    unsupported_value,
+    wrong_type,
+)
 
 logger = get_logger("openai.utils.chat")
 
 
-class UnsupportedContentError(ValueError):
-    """A chat-completion message contains a part the model cannot accept.
-
-    Subclasses ``ValueError`` so :func:`modelship.openai.protocol.create_error_response`
-    maps it to a 400 BadRequestError automatically.
-    """
-
-
 # Part types that collapse to plain text (mirrors vllm's chat_utils text aliases).
-_TEXT_TYPES = frozenset({"text", "input_text", "output_text", "refusal", "thinking"})
+_TEXT_TYPES = ("text", "input_text", "output_text", "refusal", "thinking")
 
-_IMAGE_TYPES = frozenset({"image_url", "input_image"})
-_AUDIO_TYPES = frozenset({"input_audio", "audio_url"})
+_IMAGE_TYPES = ("image_url", "input_image")
+_AUDIO_TYPES = ("input_audio", "audio_url")
 
 
 def _tool_name_by_call_id(messages: list[dict]) -> dict[str, str]:
@@ -82,14 +82,14 @@ def normalize_chat_messages(
         - Text-like parts (``text`` / ``input_text`` / ``output_text`` /
           ``refusal`` / ``thinking``) are normalized to ``{"type": "text", "text": ...}``.
         - Image parts (``image_url`` / ``input_image``) require ``supports_image``;
-          otherwise :class:`UnsupportedContentError` is raised. Both are normalized
+          otherwise :class:`InvalidRequestError` is raised. Both are normalized
           to ``{"type": "image_url", "image_url": {"url": ...}}``.
         - Audio parts (``input_audio`` / ``audio_url``) require ``supports_audio``;
-          otherwise :class:`UnsupportedContentError` is raised.
+          otherwise :class:`InvalidRequestError` is raised.
         - Parts with empty / missing content are dropped with a warning
           (matches vllm's tolerant behavior).
-        - Unknown part types raise :class:`UnsupportedContentError`.
-        - Malformed parts (wrong types for required fields) raise :class:`UnsupportedContentError`.
+        - Unknown part types raise :class:`InvalidRequestError`.
+        - Malformed parts (wrong types for required fields) raise :class:`InvalidRequestError`.
     - List content that ends up text-only is collapsed to a single string
       joined with ``"\\n"`` so loaders whose Jinja templates only accept string
       content keep working.
@@ -112,8 +112,9 @@ def normalize_chat_messages(
 
         validated: list[dict] = []
         all_text = True
-        for part in content:
-            v = _validate_part(part, idx, supports_image=supports_image, supports_audio=supports_audio)
+        for part_idx, part in enumerate(content):
+            where = f"messages[{idx}].content[{part_idx}]"
+            v = _validate_part(part, where, supports_image=supports_image, supports_audio=supports_audio)
             if v is None:
                 continue
             validated.append(v)
@@ -128,56 +129,36 @@ def normalize_chat_messages(
     return normalized
 
 
-def _validate_part(
-    part: Any,
-    msg_idx: int,
-    *,
-    supports_image: bool,
-    supports_audio: bool,
-) -> dict | None:
+def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audio: bool) -> dict | None:
+    """The content part at the param path *where*, normalized; None for an empty one."""
     if isinstance(part, str):
         return {"type": "text", "text": part}
-
     if not isinstance(part, dict):
-        raise UnsupportedContentError(
-            f"messages[{msg_idx}].content: each part must be an object or string, got {type(part).__name__}"
-        )
+        raise InvalidRequestError(wrong_type(where, "a string or an object", part))
 
-    ptype = part.get("type")
-    if ptype is None:
-        raise UnsupportedContentError(f"messages[{msg_idx}].content: part is missing required 'type' field")
-
+    ptype = required(part, "type", where)
     if ptype in _TEXT_TYPES:
+        key = "text" if part.get("text") else ptype
         text = part.get("text") or part.get(ptype)
         if text is None:
-            logger.warning("messages[%d].content: skipping empty %r part", msg_idx, ptype)
+            logger.warning("%s: skipping empty %r part", where, ptype)
             return None
         if not isinstance(text, str):
-            raise UnsupportedContentError(f"messages[{msg_idx}].content: {ptype!r} part must carry string content")
+            raise InvalidRequestError(wrong_type(f"{where}.{key}", "a string", text))
         return {"type": "text", "text": text}
 
     if ptype in _IMAGE_TYPES:
         if not supports_image:
-            raise UnsupportedContentError(f"messages[{msg_idx}].content: this model does not support image input")
-        # Both types carry the URL under `image_url`: bare string for input_image, {"url": ...} for image_url.
-        img = part.get("image_url")
-        if img is None:
-            logger.warning("messages[%d].content: skipping empty %r part", msg_idx, ptype)
+            raise _not_supported("image", where)
+        url = part_url(part, "image_url", where)
+        if url is None:
+            logger.warning("%s: skipping empty %r part", where, ptype)
             return None
-        if isinstance(img, str):
-            url, detail = img, part.get("detail")
-        elif isinstance(img, dict):
-            url, detail = img.get("url"), img.get("detail")
-        else:
-            raise UnsupportedContentError(
-                f"messages[{msg_idx}].content: {ptype!r} must be a URL string or an object with a 'url' field"
-            )
-        if not isinstance(url, str) or not url:
-            raise UnsupportedContentError(
-                f"messages[{msg_idx}].content: {ptype!r}.url must be a non-empty string (http(s) URL or data: URI)"
-            )
+        # Both types carry the URL under `image_url`: bare string for input_image, {"url": ...} for image_url.
+        img = part["image_url"]
         if ptype == "image_url" and isinstance(img, dict):
             return part
+        detail = (img if isinstance(img, dict) else part).get("detail")
         image_url: dict[str, Any] = {"url": url}
         if isinstance(detail, str):
             image_url["detail"] = detail
@@ -185,33 +166,38 @@ def _validate_part(
 
     if ptype in _AUDIO_TYPES:
         if not supports_audio:
-            raise UnsupportedContentError(f"messages[{msg_idx}].content: this model does not support audio input")
-        if ptype == "audio_url":
-            audio = part.get("audio_url")
-            if audio is None:
-                logger.warning("messages[%d].content: skipping empty 'audio_url' part", msg_idx)
-                return None
-            url = audio if isinstance(audio, str) else (audio.get("url") if isinstance(audio, dict) else None)
-            if not isinstance(url, str) or not url:
-                raise UnsupportedContentError(
-                    f"messages[{msg_idx}].content: 'audio_url.url' must be a non-empty string"
-                )
-            return part
-        audio = part.get("input_audio")
-        if audio is None:
-            logger.warning("messages[%d].content: skipping empty 'input_audio' part", msg_idx)
+            raise _not_supported("audio", where)
+        if part.get(ptype) is None:
+            logger.warning("%s: skipping empty %r part", where, ptype)
             return None
-        if (
-            not isinstance(audio, dict)
-            or not isinstance(audio.get("data"), str)
-            or not isinstance(audio.get("format"), str)
-        ):
-            raise UnsupportedContentError(
-                f"messages[{msg_idx}].content: 'input_audio' must be an object with string 'data' and 'format' fields"
-            )
+        if ptype == "audio_url":
+            part_url(part, "audio_url", where)
+            return part
+        audio = part["input_audio"]
+        if not isinstance(audio, dict):
+            raise InvalidRequestError(wrong_type(f"{where}.input_audio", "an object", audio))
+        for key in ("data", "format"):
+            required_string(audio, key, f"{where}.input_audio")
         return part
 
-    raise UnsupportedContentError(f"messages[{msg_idx}].content: unsupported content part type {ptype!r}")
+    raise InvalidRequestError(unsupported_value(f"{where}.type", ptype, (*_TEXT_TYPES, *_IMAGE_TYPES, *_AUDIO_TYPES)))
+
+
+def part_url(part: dict[str, Any], key: str, where: str) -> str | None:
+    """The URL the content part at *where* holds under *key*, as a string or in an object's ``url``; None when the part
+    has none."""
+    value = part.get(key)
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return required_string(value, "url", f"{where}.{key}")
+    if not isinstance(value, str):
+        raise InvalidRequestError(wrong_type(f"{where}.{key}", "a string or an object", value))
+    return required_string(part, key, where)
+
+
+def _not_supported(kind: str, where: str) -> InvalidRequestError:
+    return InvalidRequestError(Problem(f"This model does not support {kind} input.", None, where))
 
 
 async def truncate_messages_to_fit(

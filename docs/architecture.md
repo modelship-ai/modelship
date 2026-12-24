@@ -174,8 +174,10 @@ An unsatisfiable deploy pends. Ray Serve's slow-start warning lists only the rep
 | `modelship/openai/api.py` | FastAPI gateway with OpenAI endpoints |
 | `modelship/openai/app.py` | The gateway's FastAPI app: CORS, the request body limit, how errors are rendered |
 | `modelship/openai/gateway_call.py` | One gateway request on its way to a model (`GatewayCall`), refusals (`GatewayError`) and recording how it ended |
+| `modelship/openai/utils/openai_errors.py` | What is wrong with a client's request: one `Problem` (`message`, `param`, OpenAI's `code`) per kind, for pydantic's errors and hand-written checks (`InvalidRequestError`) alike |
 | `modelship/openai/replies.py` | A model call's stream turned into the HTTP reply: an error, a whole response or SSE frames |
 | `modelship/openai/responses/` | The `/v1/responses` paths: the turn, what runs it, its storage, the WebSocket transport and stored responses, for the gateway; background runs, for the Responses app |
+| `modelship/openai/responses/input_items.py` | The checks of the `input` items a client sends, before the stored conversation goes in front of them |
 | `modelship/openai/protocol/responses/` | `/v1/responses` schemas, chat adapter (`adapter.py`), streaming translator (`streaming.py`) |
 | `modelship/state/` | Generic pluggable KV store (`memory://` via a detached Ray actor, `redis://`). Domain layers: `openai/state/responses.py`, `deploy/ledger.py` |
 | `modelship/infer/model_deployment.py` | Ray Serve deployment actor |

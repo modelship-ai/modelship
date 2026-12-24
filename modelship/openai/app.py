@@ -64,9 +64,7 @@ def build_app():
     async def log_validation_error(request: Request, exc: RequestValidationError):
         found = first_problem(exc.errors(), drop=1)
         logger.warning("%s %s -> 400: %s", request.method, request.url.path, found.message)
-        return error_reply(
-            create_error_response(found.message, status_code=HTTPStatus.BAD_REQUEST, param=found.param, code=found.code)
-        )
+        return error_reply(create_error_response(found))
 
     # Starlette's own class, which FastAPI's and GatewayError extend: its router raises it for an unknown path or method
     @app.exception_handler(HTTPException)

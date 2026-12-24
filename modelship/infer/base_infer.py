@@ -42,10 +42,10 @@ from modelship.openai.protocol import (
     TranslationResponseVerbose,
     create_error_response,
 )
-from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError, responses_request_to_chat
+from modelship.openai.protocol.responses.adapter import responses_request_to_chat
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
-from modelship.openai.utils.chat import UnsupportedContentError, normalize_chat_messages, truncate_messages_to_fit
-from modelship.openai.utils.responses import responses_validation_error
+from modelship.openai.utils.chat import normalize_chat_messages, truncate_messages_to_fit
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.utils import base_request_id
 from modelship.utils.downloads import locked_download
 from modelship.utils.sources import ModelDownloadError, ModelSourceError, PinnedSource
@@ -349,14 +349,14 @@ class BaseInfer[Prepared](ABC):
             return _NOT_SUPPORTED
         try:
             chat_request = responses_request_to_chat(request)
-        except UnsupportedResponsesFeatureError as e:
+        except (InvalidRequestError, ValidationError) as e:
             return create_error_response(e)
-        except ValidationError as e:
-            return responses_validation_error(e)
         chat_request.stream = bool(request.stream)
         request_id = f"resp-{base_request_id(raw_request)}"
         messages = self._normalize(chat_request, request_id)
         if isinstance(messages, ErrorResponse):
+            # it names a chat message, and the client sent input items
+            messages.error.param = "input"
             return messages
         chat_request = chat_request.model_copy(update={"messages": messages})
         if request.truncation == "auto":
@@ -376,7 +376,7 @@ class BaseInfer[Prepared](ABC):
         support = self._content_support()
         try:
             return normalize_chat_messages(request.messages, supports_image=support.image, supports_audio=support.audio)
-        except UnsupportedContentError as e:
+        except InvalidRequestError as e:
             logger.warning("request %s rejected: %s", request_id, e)
             return create_error_response(e)
 

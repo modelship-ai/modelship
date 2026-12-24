@@ -8,13 +8,13 @@ imports this module, so that would be a cycle.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from cryptography.fernet import InvalidToken
 
 from modelship.logging import get_logger
 from modelship.openai import compaction_crypto
-from modelship.openai.protocol.chat import ChatCompletionRequest, StreamOptions
+from modelship.openai.protocol.chat import ChatCompletionRequest, ReasoningEffort, StreamOptions
 from modelship.openai.protocol.responses.call_notices import call_rejected
 from modelship.openai.protocol.responses.schemas import (
     McpApprovalRequestItem,
@@ -31,12 +31,15 @@ from modelship.openai.protocol.responses.schemas import (
     ResponseUsage,
 )
 from modelship.openai.protocol.usage import UsageInfo
+from modelship.openai.utils.openai_errors import (
+    InvalidRequestError,
+    Problem,
+    required,
+    unsupported_value,
+    wrong_type,
+)
 
 logger = get_logger("openai.protocol.responses.adapter")
-
-
-class UnsupportedResponsesFeatureError(ValueError):
-    """Unsupported Responses feature; subclasses ``ValueError`` so ``create_error_response`` maps it to a 400."""
 
 
 # ---------------------------------------------------------------------------
@@ -44,20 +47,23 @@ class UnsupportedResponsesFeatureError(ValueError):
 # ---------------------------------------------------------------------------
 
 
+_REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
+_REASONING_EFFORTS = get_args(ReasoningEffort)
+
+
 def responses_request_to_chat(request: ResponsesRequest) -> ChatCompletionRequest:
     """Translate a ``ResponsesRequest`` into a ``ChatCompletionRequest``.
 
     ``previous_response_id`` is already resolved into ``input`` by the gateway before
-    the Ray hop; it survives here only to be echoed back. Raises
-    :class:`UnsupportedResponsesFeatureError` for features the adapter can't fulfill.
+    the Ray hop, which also checked the items the client sent; it survives here only to
+    be echoed back. Raises :class:`InvalidRequestError` for a field it can't translate.
     ``background`` is handled entirely at the gateway; here it's just an echoed flag.
     """
     reasoning = request.reasoning or {}
-    context = reasoning.get("context")
-    if context not in (None, "auto", "current_turn", "all_turns"):
-        raise UnsupportedResponsesFeatureError(
-            f"reasoning.context must be one of 'auto', 'current_turn', 'all_turns', got {context!r}."
-        )
+    context, effort = reasoning.get("context"), reasoning.get("effort")
+    for key, value, supported in (("context", context, _REASONING_CONTEXTS), ("effort", effort, _REASONING_EFFORTS)):
+        if value is not None and value not in supported:
+            raise InvalidRequestError(unsupported_value(f"reasoning.{key}", value, supported))
     messages = messages_from_input(request.input, request.instructions)
     if context == "current_turn":
         last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
@@ -95,7 +101,6 @@ def responses_request_to_chat(request: ResponsesRequest) -> ChatCompletionReques
     if response_format is not None:
         kwargs["response_format"] = response_format
 
-    effort = reasoning.get("effort")
     if effort is not None:
         kwargs["reasoning_effort"] = effort
 
@@ -131,13 +136,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
         itype = item.get("type")
         reasoning, carried = carried, {}
         if itype == "function_call":
-            # call_id and name identify the call; both required or downstream tool-call handling breaks.
-            call_id = item.get("call_id") or item.get("id")
-            name = item.get("name")
-            if not call_id or not name:
-                raise UnsupportedResponsesFeatureError(
-                    "function_call input items require both 'call_id' (or 'id') and 'name'."
-                )
+            call_id = item.get("call_id") or item["id"]
             seen_call_ids.add(call_id)
             messages.append(
                 {
@@ -148,7 +147,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
                             "id": call_id,
                             "type": "function",
                             "function": {
-                                "name": name,
+                                "name": item["name"],
                                 "arguments": item.get("arguments", ""),
                             },
                         }
@@ -159,13 +158,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
         elif itype == "mcp_call":
             # Mirrors the function_call branch: an assistant tool_calls message plus its
             # tool-result message, synthesized as a pair since mcp_call has no call_id.
-            call_id = item.get("id") or ""
-            name = item.get("name")
-            if not call_id or not name:
-                raise UnsupportedResponsesFeatureError("mcp_call input items require both 'id' and 'name'.")
-            output, error = item.get("output"), item.get("error")
-            if output is None and error is None:
-                raise UnsupportedResponsesFeatureError("mcp_call input items require one of 'output' or 'error'.")
+            call_id, error = item["id"], item.get("error")
             messages.append(
                 {
                     "role": "assistant",
@@ -175,7 +168,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
                             "id": call_id,
                             "type": "function",
                             "function": {
-                                "name": mcp_function_name(item.get("server_label") or "", name),
+                                "name": mcp_function_name(item.get("server_label") or "", item["name"]),
                                 "arguments": item.get("arguments", ""),
                             },
                         }
@@ -183,7 +176,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
                     **reasoning,
                 }
             )
-            content = _text_of(error) if error is not None else _text_of(output)
+            content = _text_of(error if error is not None else item.get("output"))
             messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
         elif itype == "mcp_approval_request":
             # Prompt material only once answered: an approved call shows up as its own
@@ -201,16 +194,13 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             # Discovery bookkeeping, not prompt material.
             continue
         elif itype == "function_call_output":
-            # call_id must reference a function_call seen earlier — an orphaned tool result should 400, not silently pass through.
-            call_id = item.get("call_id")
-            if not call_id:
-                raise UnsupportedResponsesFeatureError("function_call_output input items require 'call_id'.")
-            content = _text_of(item.get("output"))
+            # An orphaned tool result is a 400, not passed through. Checked here, since the call may be in the
+            # stored conversation.
+            call_id = item["call_id"]
             if call_id not in seen_call_ids:
-                raise UnsupportedResponsesFeatureError(
-                    f"function_call_output references unknown call_id {call_id!r} (no matching function_call)."
-                )
-            messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
+                message = f"No tool call found for function call output with call_id {call_id}."
+                raise InvalidRequestError(Problem(message, "validation_error", "input"))
+            messages.append({"role": "tool", "tool_call_id": call_id, "content": _text_of(item.get("output"))})
         elif itype == "reasoning":
             text = _text_of(item.get("content")) or _text_of(item.get("summary"))
             if text:
@@ -219,17 +209,14 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             # Round-trip half of /v1/responses/compact: decrypt the opaque blob back
             # into the items it was built from. Nesting is rejected below rather than
             # trusted, since the crypto layer can't tell a forged blob from a real one.
-            encrypted_content = item.get("encrypted_content")
-            if not encrypted_content:
-                raise UnsupportedResponsesFeatureError("compaction input items require 'encrypted_content'.")
             try:
-                decoded_items = compaction_crypto.decrypt_items(encrypted_content)
+                decoded_items = compaction_crypto.decrypt_items(item["encrypted_content"])
             except InvalidToken:
-                raise UnsupportedResponsesFeatureError("compaction item could not be decoded.") from None
+                raise _bad_compaction("A compaction item could not be decoded.") from None
             if any(isinstance(d, dict) and d.get("type") == "compaction" for d in decoded_items):
-                raise UnsupportedResponsesFeatureError("compaction items cannot nest another compaction item.")
+                raise _bad_compaction("A compaction item cannot hold another one.")
             messages.extend(_messages_from_items(decoded_items, system_parts))
-        elif itype == "message" or "role" in item:
+        else:
             role = item.get("role", "user")
             if role in ("system", "developer"):
                 text = _text_of(item.get("content"))
@@ -239,10 +226,12 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             if role != "assistant":
                 reasoning = {}
             messages.append({"role": role, "content": _content_to_chat(item.get("content")), **reasoning})
-        else:
-            raise UnsupportedResponsesFeatureError(f"unsupported input item type {itype!r}.")
 
     return messages
+
+
+def _bad_compaction(message: str) -> InvalidRequestError:
+    return InvalidRequestError(Problem(message, "invalid_encrypted_content", "input"))
 
 
 def mcp_function_name(server_label: str, tool_name: str) -> str:
@@ -283,40 +272,32 @@ def _text_of(content: Any) -> str | None:
     """Reduce a Responses content value to plain text (tool-result content, always text)."""
     if content is None or isinstance(content, str):
         return content
-    if isinstance(content, list):
-        parts = [p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str)]
-        return "".join(parts) if parts else None
-    raise UnsupportedResponsesFeatureError(f"unsupported content shape {content!r}.")
+    parts = [p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str)]
+    return "".join(parts) if parts else None
 
 
-_CONTENT_TEXT_TYPES = frozenset({"input_text", "output_text", "text"})
-_CONTENT_IMAGE_TYPES = frozenset({"input_image", "image_url"})
+# the content part types a message in ``input`` takes
+TEXT_PART_TYPES = ("input_text", "output_text", "text")
+IMAGE_PART_TYPES = ("input_image", "image_url")
 
 
-def _content_to_chat(content: Any) -> str | list[dict[str, Any]] | None:
+def _content_to_chat(content: str | list[dict[str, Any]] | None) -> str | list[dict[str, Any]] | None:
     """Translate a Responses message ``content`` value into chat message content.
 
     Unlike ``_text_of``, this preserves images: ``input_image`` becomes chat's
-    ``image_url`` shape. Unknown part types are rejected rather than dropped.
+    ``image_url`` shape.
     """
     if content is None or isinstance(content, str):
         return content
-    if not isinstance(content, list):
-        raise UnsupportedResponsesFeatureError(f"unsupported content shape {content!r}.")
 
     parts: list[dict[str, Any]] = []
     for p in content:
-        if not isinstance(p, dict):
-            raise UnsupportedResponsesFeatureError(f"unsupported content part {p!r}.")
-        ptype = p.get("type")
-        if ptype in _CONTENT_TEXT_TYPES:
+        if p["type"] in TEXT_PART_TYPES:
             parts.append({"type": "text", "text": p.get("text")})
-        elif ptype in _CONTENT_IMAGE_TYPES:
+        else:
             # Both part types carry the URL/data-URI under `image_url` (string or {"url": ...}).
             url = p.get("image_url")
             parts.append({"type": "image_url", "image_url": {"url": url} if isinstance(url, str) else url})
-        else:
-            raise UnsupportedResponsesFeatureError(f"unsupported content part type {ptype!r}.")
 
     if all(part["type"] == "text" for part in parts):
         return "".join(part["text"] or "" for part in parts)
@@ -332,9 +313,7 @@ def _tools_to_chat(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]] |
         if ttype == "mcp":
             # The gateway expands mcp tools into plain function tools before the Ray hop;
             # reaching here means a loader was called directly, bypassing that expansion.
-            raise UnsupportedResponsesFeatureError(
-                "mcp tools are handled at the gateway and must not reach the loader directly."
-            )
+            raise ValueError("mcp tools are handled at the gateway and must not reach the loader directly.")
         if ttype != "function":
             # Hosted tool types (e.g. OpenAI's own web_search, or Codex CLI's
             # 'namespace') have no client-defined equivalent a self-hosted backend can
@@ -355,7 +334,9 @@ def _tool_choice_to_chat(tool_choice: str | dict[str, Any] | None) -> str | dict
         return tool_choice
     if tool_choice.get("type") == "function":
         return {"type": "function", "function": {"name": tool_choice.get("name")}}
-    raise UnsupportedResponsesFeatureError(f"tool_choice type {tool_choice.get('type')!r} is not supported.")
+    raise InvalidRequestError(
+        unsupported_value("tool_choice.type", required(tool_choice, "type", "tool_choice"), ("function",))
+    )
 
 
 def _response_format_from_text(text: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -366,17 +347,15 @@ def _response_format_from_text(text: dict[str, Any] | None) -> dict[str, Any] | 
     if not fmt:
         return None
     if not isinstance(fmt, dict):
-        raise UnsupportedResponsesFeatureError(
-            f"text.format must be an object with a 'type' field, got {type(fmt).__name__}."
-        )
-    ftype = fmt.get("type")
+        raise InvalidRequestError(wrong_type("text.format", "an object", fmt))
+    ftype = required(fmt, "type", "text.format")
     if ftype == "json_schema":
         # Responses flattens name/schema/strict; chat nests them under json_schema.
         nested = {k: fmt[k] for k in ("name", "schema", "strict", "description") if k in fmt}
         return {"type": "json_schema", "json_schema": nested}
     if ftype in ("json_object", "text"):
         return {"type": ftype}
-    raise UnsupportedResponsesFeatureError(f"text.format type {ftype!r} is not supported.")
+    raise InvalidRequestError(unsupported_value("text.format.type", ftype, ("text", "json_object", "json_schema")))
 
 
 # ---------------------------------------------------------------------------
@@ -515,7 +494,7 @@ def parse_output_item(d: dict[str, Any]) -> ResponseOutputItem:
     item classes."""
     cls = _OUTPUT_ITEM_CLASSES.get(d.get("type", ""))
     if cls is None:
-        raise UnsupportedResponsesFeatureError(f"unsupported output item type {d.get('type')!r}.")
+        raise ValueError(f"unsupported output item type {d.get('type')!r}.")
     return cls.model_validate(d)
 
 

@@ -1,6 +1,7 @@
 import pytest
 
-from modelship.openai.utils.chat import UnsupportedContentError, normalize_chat_messages
+from modelship.openai.utils.chat import normalize_chat_messages
+from modelship.openai.utils.openai_errors import InvalidRequestError
 
 
 def test_string_content_passthrough():
@@ -58,7 +59,7 @@ def test_image_rejected_when_not_supported():
             ],
         }
     ]
-    with pytest.raises(UnsupportedContentError, match="image"):
+    with pytest.raises(InvalidRequestError, match="image"):
         normalize_chat_messages(messages, supports_image=False)
 
 
@@ -124,7 +125,7 @@ def test_input_image_normalized_to_image_url():
 
 def test_input_image_missing_url_rejected():
     messages = [{"role": "user", "content": [{"type": "input_image", "image_url": {}}]}]
-    with pytest.raises(UnsupportedContentError, match="url"):
+    with pytest.raises(InvalidRequestError, match="url"):
         normalize_chat_messages(messages, supports_image=True)
 
 
@@ -136,19 +137,19 @@ def test_image_url_detail_preserved():
 
 def test_image_url_missing_url_field_rejected():
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {}}]}]
-    with pytest.raises(UnsupportedContentError, match="url"):
+    with pytest.raises(InvalidRequestError, match="url"):
         normalize_chat_messages(messages, supports_image=True)
 
 
 def test_image_url_empty_string_rejected():
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": ""}}]}]
-    with pytest.raises(UnsupportedContentError, match="url"):
+    with pytest.raises(InvalidRequestError, match="url"):
         normalize_chat_messages(messages, supports_image=True)
 
 
 def test_image_url_wrong_type_rejected():
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": 42}]}]
-    with pytest.raises(UnsupportedContentError):
+    with pytest.raises(InvalidRequestError):
         normalize_chat_messages(messages, supports_image=True)
 
 
@@ -159,7 +160,7 @@ def test_input_audio_rejected_when_not_supported():
             "content": [{"type": "input_audio", "input_audio": {"data": "AAA", "format": "wav"}}],
         }
     ]
-    with pytest.raises(UnsupportedContentError, match="audio"):
+    with pytest.raises(InvalidRequestError, match="audio"):
         normalize_chat_messages(messages, supports_audio=False)
 
 
@@ -179,25 +180,25 @@ def test_input_audio_passes_through_when_supported():
 
 def test_input_audio_malformed_rejected():
     messages = [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "AAA"}}]}]
-    with pytest.raises(UnsupportedContentError, match="format"):
+    with pytest.raises(InvalidRequestError, match="format"):
         normalize_chat_messages(messages, supports_audio=True)
 
 
 def test_unknown_type_rejected():
     messages = [{"role": "user", "content": [{"type": "video_url", "video_url": "..."}]}]
-    with pytest.raises(UnsupportedContentError, match="video_url"):
+    with pytest.raises(InvalidRequestError, match="video_url"):
         normalize_chat_messages(messages)
 
 
 def test_missing_type_rejected():
     messages = [{"role": "user", "content": [{"text": "hi"}]}]
-    with pytest.raises(UnsupportedContentError, match="type"):
+    with pytest.raises(InvalidRequestError, match="type"):
         normalize_chat_messages(messages)
 
 
 def test_part_must_be_dict_or_string():
     messages = [{"role": "user", "content": [123]}]
-    with pytest.raises(UnsupportedContentError):
+    with pytest.raises(InvalidRequestError):
         normalize_chat_messages(messages)
 
 
@@ -253,3 +254,38 @@ def test_multiple_messages():
         {"role": "system", "content": "you are a bot"},
         {"role": "user", "content": "a\nb"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("part", "param", "code"),
+    [
+        (123, "", "invalid_type"),
+        ({"text": "hi"}, ".type", "missing_required_parameter"),
+        ({"type": "video_url"}, ".type", "invalid_value"),
+        ({"type": "text", "text": 5}, ".text", "invalid_type"),
+        ({"type": "refusal", "refusal": 5}, ".refusal", "invalid_type"),
+        ({"type": "image_url", "image_url": 42}, ".image_url", "invalid_type"),
+        ({"type": "image_url", "image_url": {}}, ".image_url.url", "missing_required_parameter"),
+        ({"type": "image_url", "image_url": {"url": 5}}, ".image_url.url", "invalid_type"),
+        ({"type": "audio_url", "audio_url": {}}, ".audio_url.url", "missing_required_parameter"),
+        ({"type": "input_audio", "input_audio": "x"}, ".input_audio", "invalid_type"),
+        (
+            {"type": "input_audio", "input_audio": {"data": "A"}},
+            ".input_audio.format",
+            "missing_required_parameter",
+        ),
+    ],
+)
+def test_a_malformed_part_is_named_by_its_place(part, param, code):
+    messages = [{"role": "user", "content": "hi"}, {"role": "user", "content": ["look", part]}]
+    with pytest.raises(InvalidRequestError) as refused:
+        normalize_chat_messages(messages, supports_image=True, supports_audio=True)
+    assert (refused.value.problem.param, refused.value.problem.code) == (f"messages[1].content[1]{param}", code)
+
+
+@pytest.mark.parametrize(("kind", "part"), [("image", {"type": "image_url"}), ("audio", {"type": "input_audio"})])
+def test_a_part_the_model_cannot_take_is_named(kind, part):
+    with pytest.raises(InvalidRequestError) as refused:
+        normalize_chat_messages([{"role": "user", "content": [part]}])
+    problem = refused.value.problem
+    assert (problem.message, problem.param) == (f"This model does not support {kind} input.", "messages[0].content[0]")

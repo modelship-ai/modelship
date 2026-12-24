@@ -211,12 +211,6 @@ class TestBuildSummarizationRequest:
         chat = build_summarization_request("m", [{"role": "user", "content": "hi"}])
         assert chat.reasoning_effort is None
 
-    def test_bad_item_shape_raises(self):
-        from modelship.openai.protocol.responses import UnsupportedResponsesFeatureError
-
-        with pytest.raises(UnsupportedResponsesFeatureError):
-            build_summarization_request("m", [{"type": "image_generation_call"}])
-
 
 def _raw_request():
     raw = MagicMock()

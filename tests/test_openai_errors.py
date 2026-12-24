@@ -5,7 +5,15 @@ from typing import Annotated, Literal
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from modelship.openai.utils.openai_errors import first_problem, given, param_path, problem_of
+from modelship.openai.protocol import create_error_response
+from modelship.openai.utils.openai_errors import (
+    InvalidRequestError,
+    first_problem,
+    given,
+    missing,
+    param_path,
+    problem_of,
+)
 
 
 class _Inner(BaseModel):
@@ -150,6 +158,48 @@ class TestProblemOf:
             "Invalid 'p.inner.name': string does not match pattern. Expected a string that matches the pattern "
             "'^[a-z]+$'."
         )
+
+
+class TestUnions:
+    """Pydantic reports a union's every member; the client gets one problem, about the field."""
+
+    class _Fields(BaseModel):
+        text: str | list[dict] | None = None
+        tokens: list[int] | list[list[int]] | str | None = None
+
+    @pytest.mark.parametrize(
+        ("fields", "param", "expected", "got"),
+        [
+            ({"text": 5}, "text", "a string or an array", "an integer"),
+            ({"text": [{}, "x"]}, "text[1]", "an object", "a string"),
+            ({"tokens": {}}, "tokens", "an array or a string", "an object"),
+            ({"tokens": [1.5]}, "tokens[0]", "an integer or an array", "a number"),
+        ],
+    )
+    def test_the_field_is_named_with_everything_it_takes(self, fields, param, expected, got):
+        with pytest.raises(ValidationError) as exc_info:
+            self._Fields.model_validate(fields)
+        found = first_problem(exc_info.value.errors())
+        assert (found.param, found.code) == (param, "invalid_type")
+        assert found.message == f"Invalid type for {param!r}: expected {expected}, but got {got} instead."
+
+
+class TestCreateErrorResponse:
+    def test_a_refusal_keeps_its_param_and_code(self):
+        error = create_error_response(InvalidRequestError(missing("a.b")))
+        assert error._http_status == 400
+        assert error.error.model_dump() == {
+            "message": "Missing required parameter: 'a.b'.",
+            "type": "invalid_request_error",
+            "param": "a.b",
+            "code": "missing_required_parameter",
+        }
+
+    def test_a_pydantic_error_is_its_first_problem(self):
+        with pytest.raises(ValidationError) as exc_info:
+            _Model.model_validate({})
+        error = create_error_response(exc_info.value).error
+        assert (error.param, error.code) == ("label", "missing_required_parameter")
 
 
 class TestParamPath:

@@ -6,7 +6,6 @@ and :func:`mcp_labels` are what the gateway reads of them.
 
 from __future__ import annotations
 
-from http import HTTPStatus
 from typing import Any
 
 from pydantic import ValidationError
@@ -15,18 +14,14 @@ from modelship.openai.mcp.entry import ResponsesMcpEntry
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.protocol import ResponsesRequest, create_error_response
 from modelship.openai.responses.errors import ResponsesApiError
-from modelship.openai.utils.openai_errors import first_problem, given
+from modelship.openai.utils.openai_errors import Problem, first_problem, given
 
 # the union members pydantic names in an error's location, which aren't part of the param path
 _POLICY_TAGS = frozenset({"names", "object", "mode"})
 
 
-def _refuse(message: str, *, param: str | None, code: str | None = None) -> ResponsesApiError:
-    return ResponsesApiError(
-        create_error_response(
-            message, err_type="invalid_request_error", status_code=HTTPStatus.BAD_REQUEST, param=param, code=code
-        )
-    )
+def _refuse(problem: Problem) -> ResponsesApiError:
+    return ResponsesApiError(create_error_response(problem))
 
 
 def _invalid_entry(error: ValidationError, index: int) -> ResponsesApiError:
@@ -38,16 +33,15 @@ def _invalid_entry(error: ValidationError, index: int) -> ResponsesApiError:
     if loc[:1] == ("headers",) and len(loc) > 1:
         param = f"tools[{index}].headers"
         message = f"Invalid type for {param!r}: expected string, but got {given(problem['input'])} instead."
-        return _refuse(message, param=param, code="invalid_type")
-    found = first_problem(errors, f"tools[{index}]", _POLICY_TAGS, list_of="strings")
-    return _refuse(found.message, param=found.param, code=found.code)
+        return _refuse(Problem(message, "invalid_type", param))
+    return _refuse(first_problem(errors, f"tools[{index}]", _POLICY_TAGS, list_of="strings"))
 
 
 def _checked(entry: ResponsesMcpEntry, index: int) -> str:
     """The URL of the server *entry* names, once the keys that go together or exclude one another are checked."""
     problem = entry.problem(f"tools[{index}]", label_only=False)
     if problem is not None:
-        raise _refuse(problem.message, param=problem.param, code=problem.code)
+        raise _refuse(problem)
     assert entry.server_url is not None
     return entry.server_url
 
@@ -69,9 +63,8 @@ def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer]
             raise _invalid_entry(exc, index) from exc
         server_url = _checked(entry, index)
         if any(server.label == entry.server_label for server in servers):
-            raise _refuse(
-                f"Duplicate MCP server_label {entry.server_label!r} found in 'tools' parameter.", param="tools"
-            )
+            message = f"Duplicate MCP server_label {entry.server_label!r} found in 'tools' parameter."
+            raise _refuse(Problem(message, None, "tools"))
         servers.append(entry.server(server_url))
     return servers, other
 

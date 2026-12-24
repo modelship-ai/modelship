@@ -19,6 +19,7 @@ from modelship.logging import identity_tier_var, identity_var, request_id_var
 from modelship.metrics import RequestTracker
 from modelship.openai.auth import resolve_identity
 from modelship.openai.protocol import ErrorResponse, create_error_response
+from modelship.openai.utils.openai_errors import missing
 
 if TYPE_CHECKING:
     from modelship.deploy.routes import GatewayRoutes
@@ -65,9 +66,7 @@ async def model_handle(routes: GatewayRoutes, model: str | None, tracker: Reques
 
 
 def _missing_model() -> ErrorResponse:
-    return create_error_response(
-        "Missing required parameter: 'model'.", param="model", code="missing_required_parameter"
-    )
+    return create_error_response(missing("model"))
 
 
 def _unknown_model(model: str) -> ErrorResponse:
