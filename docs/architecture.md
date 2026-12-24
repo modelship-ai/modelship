@@ -163,9 +163,9 @@ An unsatisfiable deploy pends. Ray Serve's slow-start warning lists only the rep
 | `modelship/launcher.py` | Entry point behind `mship start` / `join` / `deploy` / `stop` (`python -m modelship.launcher <command>`) — resolves cache root, checks Python version and the variant, hands off to `driver.py` |
 | `modelship/driver.py` | `start` / `join` / `deploy` / `stop`: bring up or attach to Ray, then send a deploy request (`start` converges on its config; `deploy` is additive by default, `--reconcile` to converge exactly) or cancel one |
 | `modelship/deploy/deploy_coordinator.py` | Per-gateway deploy queues, routing versions, node load leases, replica-death counts (stopping a model whose replicas keep dying while loading) and fatal errors |
-| `modelship/deploy/replica_deaths.py` | Counts each model's and pipeline's replicas that die before running, and decides which apps to stop |
-| `modelship/deploy/replica_listing.py` | Serve's replicas, recently dead ones included, as the deploy coordinator reads them every 10 s |
-| `modelship/deploy/replica_reports.py` | What a replica tells the deploy coordinator about itself: loaded, failed to load, being stopped |
+| `modelship/deploy/replica_deaths.py` | Counts how often each model's and pipeline's replicas die before running, and decides which apps to stop |
+| `modelship/deploy/replica_listing.py` | Serve's replicas, and its count of the ones that failed to start, as the deploy coordinator reads them every 10 s |
+| `modelship/deploy/replica_reports.py` | What a replica tells the deploy coordinator about itself: loaded, failed to load |
 | `modelship/deploy/diff.py` | A deploy request's diff: each model's action and the order the actions run in |
 | `modelship/deploy/worker.py`, `strategy.py` | One deploy request's Serve work: the diff's steps, switch, commit or roll back |
 | `modelship/deploy/request_router.py`, `openai/utils/affinity.py` | The model deployments' request router, and the conversation key the gateway sends with each request |

@@ -9,7 +9,7 @@ import ray
 from ray import serve
 
 from modelship.deploy.deploy_leases import DeployLeaseError, wait_for_deploy_lease
-from modelship.deploy.replica_reports import report_initialised, report_load_failure, report_stopping
+from modelship.deploy.replica_reports import report_initialised, report_load_failure
 from modelship.deploy.request_router import AffinityRouter, Routing, StickyRouter
 from modelship.infer.base_infer import BaseInfer
 from modelship.infer.caller_guard import CallerDiedError, CallerGuard
@@ -147,9 +147,6 @@ class ModelDeployment(DeploymentBase):
         await report_initialised(config.name)
 
     def __del__(self):
-        # Serve calls this on every replica it stops, a loading one included.
-        if config := getattr(self, "config", None):
-            report_stopping(config.name)
         self._graceful_teardown()
 
     def _graceful_teardown(self) -> None:

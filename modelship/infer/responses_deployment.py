@@ -25,7 +25,7 @@ from ray import serve
 from ray.serve.handle import DeploymentHandle
 
 from modelship.deploy.deploy_coordinator import find_coordinator
-from modelship.deploy.replica_reports import report_initialised, report_stopping
+from modelship.deploy.replica_reports import report_initialised
 from modelship.infer.caller_guard import CallerDiedError, CallerGuard
 from modelship.infer.callers import Caller, callers_from_here, this_replica
 from modelship.infer.infer_config import CallContext
@@ -216,8 +216,6 @@ class ResponsesDeployment:
 
     async def __del__(self):
         # Serve calls this on every replica it stops, a starting one included.
-        if config := getattr(self, "config", None):
-            report_stopping(config.name)
         if background := getattr(self, "_background", None):
             await background.drain()
 

@@ -620,7 +620,7 @@ class DeployCoordinator:
         returns."""
         if (tags := _model_tags(deployment_name)) is not None:
             BACKEND_DEATHS_TOTAL.inc(tags=tags)
-        deaths, limit = self._deaths.record_reported_death(deployment_name, replica, replica_ceiling, reason)
+        deaths, limit = self._deaths.record_backend_death(deployment_name, replica, replica_ceiling, reason)
         if deaths < limit:
             logger.warning("Replica death %d of %d for %s: %s", deaths, limit, deployment_name, reason)
         else:
@@ -639,27 +639,24 @@ class DeployCoordinator:
         loader: str,
         reason: str,
         fatal: bool,
-        replica: str,
         refused: bool = False,
     ) -> None:
         """Counts a replica's failed load; a fatal reason is kept for the worker, and a sizing refusal
-        (*refused*) excuses *replica*'s death from the death count."""
+        (*refused*) is left out of the app's death count."""
         if (tags := _model_tags(deployment_name)) is not None:
             MODEL_LOAD_FAILURES_TOTAL.inc(tags={**tags, "loader": loader, "fatal": str(fatal).lower()})
         if fatal:
             self._fatal_errors[deployment_name] = reason
-        self._deaths.note_load_failure(replica, reason, refused)
+        if refused:
+            self._deaths.note_refusal(deployment_name)
 
     async def replica_initialised(self, deployment_name: str, replica: str) -> None:
-        """*replica* finished loading: its death is no load death, and the node lease it holds is freed."""
+        """*replica* finished loading: a backend death it reports later is no failed start, and the node lease it
+        holds is freed."""
         self._deaths.note_initialised(replica)
         for key, lease in list(self._leases.items()):
             if lease.app == deployment_name and lease.replica == replica:
                 await self._release(key, lease)
-
-    def replica_stopping(self, deployment_name: str, replica: str) -> None:
-        """Serve is stopping *replica*: a death it reports nothing else about is Serve's doing."""
-        self._deaths.note_stopping(replica)
 
     def pop_fatal_error(self, deployment_name: str) -> str | None:
         return self._fatal_errors.pop(deployment_name, None)
