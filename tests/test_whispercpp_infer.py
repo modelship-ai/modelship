@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 import pytest
+import soundfile as sf
 from fastapi import UploadFile
 
 from modelship.infer.base_infer import MINIMAL_WAV
@@ -26,7 +27,6 @@ from modelship.openai.protocol import (
     TranslationResponse,
     TranslationResponseVerbose,
 )
-from modelship.utils.audio import to_wav
 from modelship.utils.config_schema import WhispercppConfig
 from tests.test_base_infer_run_blocking import wait_for_turn
 
@@ -87,6 +87,12 @@ def _infer(model: _StubModel) -> WhispercppInfer:
     infer = WhispercppInfer(_config())
     infer.model = model
     return infer
+
+
+def _silent_wav(seconds: float) -> bytes:
+    file = io.BytesIO()
+    sf.write(file, np.zeros(int(seconds * 16000), dtype=np.float32), 16000, format="WAV")
+    return file.getvalue()
 
 
 def _transcription_request(**overrides) -> TranscriptionRequest:
@@ -268,7 +274,7 @@ class TestTranscribeOnce:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("translate", [False, True])
     async def test_verbose_duration_keeps_fractional_seconds(self, translate):
-        audio = to_wav(np.zeros(int(3.6 * 16000), dtype=np.float32), 16000)
+        audio = _silent_wav(3.6)
         infer = _infer(_StubModel([_Segment("hello", t0=0, t1=360)]))
         make_request = _translation_request if translate else _transcription_request
         result = await infer._transcribe_once(
@@ -281,7 +287,7 @@ class TestTranscribeOnce:
 
     @pytest.mark.asyncio
     async def test_plain_json_usage_keeps_fractional_seconds(self):
-        audio = to_wav(np.zeros(int(3.6 * 16000), dtype=np.float32), 16000)
+        audio = _silent_wav(3.6)
         infer = _infer(_StubModel([_Segment("hello")]))
         result = await infer._transcribe_once(audio, _transcription_request(), translate=False, request_id="r1")
         assert isinstance(result, TranscriptionResponse)

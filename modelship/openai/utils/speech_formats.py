@@ -4,46 +4,39 @@ doesn't import it, since the thin variant has no soundfile."""
 from __future__ import annotations
 
 import io
-from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 import soundfile as sf
 
 from modelship.openai.protocol import RawSpeechResponse, SpeechFormat
-from modelship.utils.audio import to_pcm16, to_wav
 
 
 @dataclass(frozen=True)
 class _Encoding:
-    """How a format is sent: its content type, and the function that turns mono samples and their rate into its bytes."""
+    """How a format is sent: its content type, and the container and subtype soundfile writes it as."""
 
     media_type: str
-    encode: Callable[[np.ndarray, int], bytes]
-
-
-def _by_soundfile(container: str, subtype: str) -> Callable[[np.ndarray, int], bytes]:
-    def encode(samples: np.ndarray, sample_rate: int) -> bytes:
-        file = io.BytesIO()
-        sf.write(file, np.clip(samples, -1.0, 1.0), sample_rate, format=container, subtype=subtype)
-        return file.getvalue()
-
-    return encode
+    container: str
+    subtype: str
 
 
 _ENCODINGS: dict[SpeechFormat, _Encoding] = {
-    "mp3": _Encoding("audio/mpeg", _by_soundfile("MP3", "MPEG_LAYER_III")),
-    "opus": _Encoding("audio/opus", _by_soundfile("OGG", "OPUS")),
-    "flac": _Encoding("audio/flac", _by_soundfile("FLAC", "PCM_16")),
-    "wav": _Encoding("audio/wav", to_wav),
-    "pcm": _Encoding("audio/pcm", lambda samples, _sample_rate: to_pcm16(samples)),
+    "mp3": _Encoding("audio/mpeg", "MP3", "MPEG_LAYER_III"),
+    "opus": _Encoding("audio/opus", "OGG", "OPUS"),
+    "flac": _Encoding("audio/flac", "FLAC", "PCM_16"),
+    "wav": _Encoding("audio/wav", "WAV", "PCM_16"),
+    "pcm": _Encoding("audio/pcm", "RAW", "PCM_16"),
 }
 
 
 def encode_speech(samples: np.ndarray, sample_rate: int, response_format: SpeechFormat) -> RawSpeechResponse:
     """The reply for a whole speech: mono float *samples* at *sample_rate*, encoded as *response_format*."""
     encoding = _ENCODINGS[response_format]
-    return RawSpeechResponse(audio=encoding.encode(samples, sample_rate), media_type=encoding.media_type)
+    file = io.BytesIO()
+    # mp3 and opus keep samples past full scale, which distort when played
+    sf.write(file, np.clip(samples, -1.0, 1.0), sample_rate, format=encoding.container, subtype=encoding.subtype)
+    return RawSpeechResponse(audio=file.getvalue(), media_type=encoding.media_type)
 
 
 __all__ = ["encode_speech"]
