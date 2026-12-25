@@ -108,10 +108,10 @@ def _snapshot(states: dict) -> ServeSnapshot:
     """A snapshot listing each (app, deployment, replica) of *states* in its state."""
     deployments: dict[tuple[str, str], list[ListedReplica]] = {}
     for (app, deployment, replica), state in states.items():
-        deployments.setdefault((app, deployment), []).append(ListedReplica(replica, state, "n1"))
+        deployments.setdefault((app, deployment), []).append(ListedReplica(replica, state))
     return ServeSnapshot(
         [
-            ListedDeployment(app, deployment, "RUNNING", "UPDATING", len(replicas), replicas, [])
+            ListedDeployment(app, deployment, "RUNNING", "UPDATING", len(replicas), replicas, 0, None)
             for (app, deployment), replicas in deployments.items()
         ]
     )
@@ -125,18 +125,13 @@ class TestReplicaReports:
         await coord.replica_initialised("g.a-1", "r1")
         assert coord._store.get("deploy-leases/node") is None
         assert await coord.acquire("node", _holder("r2")) is None
-        assert coord._deaths._reported["r1"].initialised
+        assert coord._deaths._loaded == {"r1"}
 
     async def test_another_replica_finishing_frees_nothing(self):
         coord = await _loaded()
         await coord.acquire("node", _holder("r1"))
         await coord.replica_initialised("g.a-1", "r2")
         assert await coord.acquire("node", _holder("r3")) == "held by a/r1"
-
-    async def test_a_stopping_replica_is_noted(self):
-        coord = _fresh()
-        coord.replica_stopping("g.a-1", "r1")
-        assert coord._deaths._reported["r1"].stopping
 
 
 @pytest.mark.asyncio
@@ -239,23 +234,25 @@ class TestReplicaDeathReports:
 class TestLoadFailures:
     @pytest.mark.parametrize(("fatal", "label"), [(True, "true"), (False, "false")])
     async def test_counted_for_its_gateway_model_and_loader(self, metrics, fatal, label):
-        _fresh().report_load_failure(_app_name(_raw("qwen")), "llama_server", "boom", fatal, "r1")
+        _fresh().report_load_failure(_app_name(_raw("qwen")), "llama_server", "boom", fatal)
         metrics.load_failures.inc.assert_called_once_with(
             tags={"gateway": "g", "model": "qwen", "loader": "llama_server", "fatal": label}
         )
 
-    async def test_a_sizing_refusal_excuses_its_replicas_death(self, metrics):
+    async def test_only_a_sizing_refusal_is_left_out_of_the_death_count(self, metrics):
         coord = _fresh()
         app = _app_name(_raw("qwen"))
-        coord.report_load_failure(app, "llama_server", "could not be sized", True, "r1", True)
-        assert coord._deaths._reported["r1"].refused
+        coord.report_load_failure(app, "llama_server", "bad weights", True)
+        assert app not in coord._deaths._apps
+        coord.report_load_failure(app, "llama_server", "could not be sized", True, refused=True)
+        assert coord._deaths._apps[app].refused == 1
 
     async def test_only_a_fatal_reason_is_kept_for_the_worker(self, metrics):
         coord = _fresh()
         app = _app_name(_raw("qwen"))
-        coord.report_load_failure(app, "llama_server", "network blip", False, "r1")
+        coord.report_load_failure(app, "llama_server", "network blip", False)
         assert coord.pop_fatal_error(app) is None
-        coord.report_load_failure(app, "llama_server", "bad weights", True, "r2")
+        coord.report_load_failure(app, "llama_server", "bad weights", True)
         assert coord.pop_fatal_error(app) == "bad weights"
 
 
@@ -849,7 +846,13 @@ async def _at_limit(coord) -> None:
     """*coord*, recovered, with `_STOPPED` at its death limit."""
     coord._start_recovery()
     await coord._recovery
+    await _die(coord)
+
+
+async def _die(coord) -> None:
+    """Three replicas of `_STOPPED` load and then lose their backend."""
     for replica in range(DEATHS_PER_REPLICA):
+        await coord.replica_initialised(_STOPPED, f"r{replica}")
         await coord.report_replica_death(_STOPPED, 1, "engine died", f"r{replica}")
 
 
@@ -897,8 +900,7 @@ class TestStops:
 
     async def test_nothing_is_stopped_before_the_recovery_has_run(self, workers, listed, deletes):
         coord = _ledger()
-        for replica in range(DEATHS_PER_REPLICA):
-            await coord.report_replica_death(_STOPPED, 1, "engine died", f"r{replica}")
+        await _die(coord)
         await _watch(coord)
         assert deletes == []
 

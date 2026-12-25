@@ -28,28 +28,14 @@ class TestReports:
         await replica_reports.report_initialised("a")
         coordinator.replica_initialised.remote.assert_awaited_once_with("g.a-1", "r1")
 
-    async def test_a_load_failure_names_the_replica_and_whether_it_was_refused(self, coordinator):
+    async def test_a_load_failure_names_the_app_and_whether_it_was_refused(self, coordinator):
         await replica_reports.report_load_failure("a", "llama_server", "too big", fatal=True, refused=True)
-        coordinator.report_load_failure.remote.assert_awaited_once_with(
-            "g.a-1", "llama_server", "too big", True, "r1", True
-        )
+        coordinator.report_load_failure.remote.assert_awaited_once_with("g.a-1", "llama_server", "too big", True, True)
 
     async def test_a_failed_report_is_logged_not_raised(self, coordinator, caplog):
         coordinator.replica_initialised.remote.side_effect = RuntimeError("coordinator restarting")
         await replica_reports.report_initialised("a")
         assert "Failed to report the load of 'a' to the deploy coordinator" in caplog.messages
-
-
-class TestStoppingReport:
-    def test_sent_without_waiting(self, coordinator, monkeypatch):
-        monkeypatch.setattr(replica_reports.ray, "is_initialized", lambda: True)
-        replica_reports.report_stopping("a")
-        coordinator.replica_stopping.remote.assert_called_once_with("g.a-1", "r1")
-
-    def test_nothing_is_sent_outside_ray(self, coordinator, monkeypatch):
-        monkeypatch.setattr(replica_reports.ray, "is_initialized", lambda: False)
-        replica_reports.report_stopping("a")
-        coordinator.replica_stopping.remote.assert_not_called()
 
 
 # Bypass the @serve.deployment wrapper; its cloudpickled __init__ carries its own globals.

@@ -62,7 +62,7 @@ async def test_a_download_error_is_reported_as_not_fatal():
     ):
         await _ModelDeployment.__init__(inst, config)
 
-    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", "network blip", False, "r1", False)
+    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", "network blip", False, False)
 
 
 @pytest.mark.asyncio
@@ -94,7 +94,7 @@ async def test_generic_init_failure_reports_fatal():
     ):
         await _ModelDeployment.__init__(inst, config)
 
-    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", ANY, True, "r1", False)
+    coordinator.report_load_failure.remote.assert_called_once_with("app", "vllm", ANY, True, False)
 
 
 @pytest.mark.asyncio
@@ -125,7 +125,7 @@ async def test_a_model_that_could_not_be_sized_is_reported_without_a_traceback()
         await _ModelDeployment.__init__(inst, config)
 
     coordinator.report_load_failure.remote.assert_called_once_with(
-        "app", "vllm", "could not be sized for this node", True, "r1", True
+        "app", "vllm", "could not be sized for this node", True, True
     )
 
 

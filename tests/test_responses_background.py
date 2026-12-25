@@ -654,9 +654,7 @@ class TestReplicaShutdown:
         response_id = json.loads(bytes(result.body))["id"]
         await started.wait()
 
-        with patch("modelship.infer.responses_deployment.report_stopping"):
-            stopping = asyncio.create_task(api.routes.responses.handle().replica.__del__())
-            await asyncio.sleep(0)
+        stopping = asyncio.create_task(api.routes.responses.handle().replica.__del__())
         _, pending = await asyncio.wait({stopping}, timeout=0.1)
         assert stopping in pending
 

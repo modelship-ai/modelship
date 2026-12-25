@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 
 from ray import serve
 
-from modelship.deploy.replica_reports import report_initialised, report_load_failure, report_stopping
+from modelship.deploy.replica_reports import report_initialised, report_load_failure
 from modelship.deploy.request_router import Routing, StickyRouter
 from modelship.deploy.routes import GatewayRoutes
 from modelship.infer.base_pipeline import BasePipeline
@@ -58,8 +58,6 @@ class PipelineDeployment(DeploymentBase):
 
     async def __del__(self):
         # Serve calls this on every replica it stops, a starting one included.
-        if config := getattr(self, "config", None):
-            report_stopping(config.name)
         if routes := getattr(self, "routes", None):
             await routes.close()
         if pipeline := getattr(self, "pipeline", None):
