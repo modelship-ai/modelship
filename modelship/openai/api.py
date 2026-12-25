@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import Form, HTTPException, Request, Response, WebSocket
+from fastapi import Form, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from ray import serve
 
@@ -74,7 +74,7 @@ _UNSTREAMABLE_TRANSCRIPT_FORMATS = ("srt", "vtt", "verbose_json")
 def _refuse_unstreamable(request: TranscriptionRequest | TranslationRequest) -> None:
     """Refuses a streamed transcript in a whole-document format."""
     if request.stream and request.response_format in _UNSTREAMABLE_TRANSCRIPT_FORMATS:
-        raise GatewayError.from_error(
+        raise GatewayError(
             create_error_response(
                 f"response_format `{request.response_format}` cannot be streamed; "
                 "drop `stream` to receive the document body",
@@ -181,12 +181,23 @@ class ModelshipAPI:
         for card in self._model_cards() + self._pipeline_cards():
             if card.id == model:
                 return card
-        raise HTTPException(status_code=HTTPStatus.NOT_FOUND.value, detail="model not found")
+        raise GatewayError(
+            create_error_response(
+                f"The model '{model}' does not exist",
+                status_code=HTTPStatus.NOT_FOUND,
+                param="model",
+                code="model_not_found",
+            ),
+            "model_not_found",
+        )
 
     async def _require_table(self) -> None:
         """Waits a while for this replica's first routing table; 503 when none comes."""
         if not await self.routes.ready():
-            raise HTTPException(status_code=HTTPStatus.SERVICE_UNAVAILABLE.value, detail="models not ready")
+            raise GatewayError(
+                create_error_response("models not ready", status_code=HTTPStatus.SERVICE_UNAVAILABLE),
+                "model_not_ready",
+            )
 
     def _model_cards(self) -> list[OpenAiModelCard]:
         return [OpenAiModelCard(id=model) for model in self.routes.models()]
@@ -342,8 +353,9 @@ class ModelshipAPI:
                 history = await resolve_previous(self._state_store, call.identity, request.previous_response_id)
                 items = [*history.items, *items]
             if not items:
-                raise HTTPException(
-                    status_code=HTTPStatus.BAD_REQUEST.value, detail="cannot compact an empty conversation."
+                raise GatewayError(
+                    create_error_response("Compaction requires either `input` items or a `previous_response_id`."),
+                    "validation_error",
                 )
 
             logger.info(
@@ -356,7 +368,7 @@ class ModelshipAPI:
             try:
                 chat_request = build_summarization_request(request.model, items, request.instructions)
             except UnsupportedResponsesFeatureError as e:
-                raise GatewayError.from_error(
+                raise GatewayError(
                     create_error_response(str(e), err_type="invalid_request_error"), "validation_error"
                 ) from None
 

@@ -32,7 +32,7 @@ def as_input_items(input_: str | list[Any]) -> list[Any]:
 
 async def resolve_previous(store: StateStore, identity: str, previous_response_id: str) -> responses_state.History:
     """The conversation stored up to *previous_response_id* as a ``History``;
-    404 if unknown, 503 if the store is down."""
+    400 if unknown, 503 if the store is down."""
     if not RESPONSE_ID_RE.match(previous_response_id):
         raise not_found_error(previous_response_id, previous=True)
     try:

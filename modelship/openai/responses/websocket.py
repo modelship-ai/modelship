@@ -26,7 +26,6 @@ from modelship.openai.protocol import (
     server_error,
 )
 from modelship.openai.protocol.responses.streaming import ending, with_error_event
-from modelship.openai.replies import as_error_response
 from modelship.openai.responses.history import CachedHistory, StoreHistory
 from modelship.openai.responses.targets import TurnTarget, TurnTargets
 from modelship.openai.responses.turn import ResponsesTurn, TurnOutcome
@@ -114,7 +113,7 @@ class ResponsesSocket:
                 )
                 target = self._targets.for_request(request, model)
         except GatewayError as exc:
-            await self._websocket.send_text(error_ws_frame(as_error_response(exc)))
+            await self._websocket.send_text(error_ws_frame(exc.err))
             return
         await self._stream(turn, target, tracker, request_id)
 
@@ -203,7 +202,7 @@ def _parse(raw: str) -> ResponsesRequest:
 
 def _bad_frame(message: str, *, param: str | None = None, code: str | None = None) -> GatewayError:
     err = create_error_response(message, err_type="invalid_request_error", param=param, code=code)
-    return GatewayError.from_error(err, "http_400")
+    return GatewayError(err, "http_400")
 
 
 __all__ = ["ResponsesSocket"]

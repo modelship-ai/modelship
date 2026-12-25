@@ -388,15 +388,13 @@ class TestPreviousResponseIdResolution:
         ]
 
     @pytest.mark.asyncio
-    async def test_unknown_previous_response_id_is_404(self, api):
+    async def test_unknown_previous_response_id_is_400(self, api):
         _wire(api, _response_gen())
         request = ResponsesRequest(model="m", input="hi", previous_response_id="resp_nope")
 
         with pytest.raises(HTTPException) as exc:
             await api.create_response(request, _raw_request())
-        assert exc.value.status_code == 404
-        # ResponsesApiError carries a machine-readable code; _error_response renders
-        # the OpenAI envelope instead of FastAPI's default {"detail": ...} body.
+        assert exc.value.status_code == 400
         assert isinstance(exc.value, ResponsesApiError)
         assert exc.value.err.error.code == "previous_response_not_found"
         assert exc.value.err.error.param == "previous_response_id"
@@ -416,14 +414,14 @@ class TestPreviousResponseIdResolution:
         handle.respond.options.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_malformed_previous_response_id_is_404(self, api):
-        # Never a key we could have written, so it can't resolve — 404 before any lookup.
+    async def test_malformed_previous_response_id_is_400(self, api):
+        # Never a key we could have written, so it can't resolve — 400 before any lookup.
         _wire(api, _response_gen())
         request = ResponsesRequest(model="m", input="hi", previous_response_id="../../effective/test-gateway")
 
         with pytest.raises(HTTPException) as exc:
             await api.create_response(request, _raw_request())
-        assert exc.value.status_code == 404
+        assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_another_identity_cannot_continue_the_conversation(self, api):
@@ -433,10 +431,10 @@ class TestPreviousResponseIdResolution:
 
         with pytest.raises(HTTPException) as exc:
             await api.create_response(request, _raw_request())
-        assert exc.value.status_code == 404
+        assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_store_outage_is_503_not_404(self, api):
+    async def test_store_outage_is_503_not_400(self, api):
         # An outage must never look like a legitimately unknown id — that would tell a
         # client to start over and silently lose the conversation.
         _stored(api, "resp_1")

@@ -23,6 +23,7 @@ _PORT = 8935
 # well under the MCP client's own CALL_TOOL_TIMEOUT_S, which would also end the call
 _CALL_ENDS_WITHIN_S = 15
 _MODEL_STOPS_WITHIN_S = 10
+_APP_REPLACED_WITHIN_S = 120
 # what a test waits for a call nothing stopped to end by itself, so the next one starts clean: the tool sleeps 300 s
 _LEFTOVERS_END_S = 600
 
@@ -108,6 +109,19 @@ def _responses_replica() -> dict:
     return replica
 
 
+def _post_once_ready(body: dict) -> httpx.Response:
+    """The response to *body*, sent again while the gateway answers 503: it does until the Responses app has a running
+    replica."""
+    answers: list[httpx.Response] = []
+
+    def answered() -> bool:
+        answers.append(httpx.post(f"{OPENAI_API_BASE}/responses", json=body, timeout=120))
+        return answers[-1].status_code != 503
+
+    _poll(answered, _APP_REPLACED_WITHIN_S)
+    return answers[-1]
+
+
 @pytest.mark.integration
 @pytest.mark.llama_server
 class TestAnMcpResponseStops:
@@ -172,7 +186,7 @@ class TestAnMcpResponseStops:
         assert _poll(lambda: _llama_processing() == 0, _MODEL_STOPS_WITHIN_S), "the model kept generating"
 
         short = {**_generating(slow_server), "input": "hi", "max_output_tokens": 16}
-        resp = httpx.post(f"{OPENAI_API_BASE}/responses", json=short, timeout=120)
+        resp = _post_once_ready(short)
         assert resp.status_code == 200, resp.text
         assert resp.json()["output"][0]["type"] == "mcp_list_tools"
         assert _responses_replica()["replica_id"] != killed["replica_id"]
