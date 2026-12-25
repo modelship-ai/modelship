@@ -222,7 +222,7 @@ See [Architecture](architecture.md) for the full request lifecycle and design.
 | `POST /v1/embeddings` | Text embeddings |
 | `POST /v1/audio/transcriptions` | Speech-to-text |
 | `POST /v1/audio/translations` | Audio translation |
-| `POST /v1/audio/speech` | Text-to-speech (SSE streaming or single-response) |
+| `POST /v1/audio/speech` | Text-to-speech as mp3, opus, flac, wav or pcm, or as a stream of SSE events |
 | `POST /v1/images/generations` | Image generation |
 | `GET /v1/models` | List available models and [pipelines](model-configuration.md#pipelines-experimental) |
 | `WS /v1/realtime` | Realtime API on a `realtime` [pipeline](model-configuration.md#pipelines-experimental). Experimental: text and voice conversations, turn detection (server VAD, semantic VAD or client commit), wake words, talking over a spoken answer, function tools, and MCP tools with approvals |

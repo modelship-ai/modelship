@@ -11,7 +11,7 @@ from ray.exceptions import ActorUnavailableError, RayTaskError
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.app import app, max_body_bytes
-from modelship.openai.protocol import ResponseObject, create_error_response, encode_error_sse
+from modelship.openai.protocol import RawSpeechResponse, ResponseObject, create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
 from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
 
@@ -146,6 +146,31 @@ class TestGatewayRefusalsHaveOpenAIsShape:
             None,
             "model_not_found",
         )
+
+    @pytest.mark.parametrize(
+        ("fields", "message"),
+        [
+            (
+                {"response_format": "aac"},
+                "Invalid value: 'aac'. Supported values are: 'mp3', 'opus', 'flac', 'wav' and 'pcm'.",
+            ),
+            (
+                {"response_format": "mp3", "stream_format": "sse"},
+                "Invalid value: 'mp3'. With 'stream_format' set to 'sse', the supported value is 'pcm'.",
+            ),
+        ],
+        ids=["aac", "sse"],
+    )
+    def test_a_speech_format_it_cant_send(self, gateway, fields, message):
+        resp = gateway.client.post("/v1/audio/speech", json={"model": "m", "input": "hi", **fields})
+        assert _error(resp) == (400, message, "invalid_request_error", "response_format", "invalid_value")
+
+    @pytest.mark.parametrize("fields", [{}, {"response_format": "pcm"}], ids=["unset", "pcm"])
+    def test_an_sse_speech_in_pcm_is_taken(self, gateway, fields):
+        gateway.infer.result = lambda: RawSpeechResponse(audio=b"\x00\x00", media_type="audio/pcm")
+        body = {"model": "m", "input": "hi", "stream_format": "sse", **fields}
+        resp = gateway.client.post("/v1/audio/speech", json=body)
+        assert (resp.status_code, resp.headers["content-type"]) == (200, "audio/pcm")
 
     def test_an_unknown_model_card(self, gateway):
         expected = (404, "The model 'nope' does not exist", "invalid_request_error", "model", "model_not_found")

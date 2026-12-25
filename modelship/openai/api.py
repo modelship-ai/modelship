@@ -85,6 +85,18 @@ def _refuse_unstreamable(request: TranscriptionRequest | TranslationRequest) -> 
         )
 
 
+def _refuse_encoded_speech_stream(request: SpeechRequest) -> None:
+    """Refuses SSE speech in a format the client named other than the PCM its events carry."""
+    named = "response_format" in request.model_fields_set
+    if request.stream_format == "sse" and named and request.response_format != "pcm":
+        message = (
+            f"Invalid value: {request.response_format!r}. With 'stream_format' set to 'sse', the supported value is "
+            "'pcm'."
+        )
+        refusal = InvalidRequestError(message, param="response_format", code="invalid_value")
+        raise GatewayError(create_error_response(refusal), "http_400")
+
+
 def _compaction(response: ChatCompletionResponse) -> JSONResponse:
     """The compaction resource for the summary *response* holds."""
     summary_items = [{"type": "message", "role": "assistant", "content": response.choices[0].message.content or ""}]
@@ -407,6 +419,7 @@ class ModelshipAPI:
         async with self._gateway_call(request.model, "create_speech", raw_request) as call:
             logger.info("speech model=%s voice=%s format=%s", request.model, request.voice, request.response_format)
             logger.log(TRACE, "speech full request: %s", request.model_dump_json())
+            _refuse_encoded_speech_stream(request)
             stream = call.handle.speak.options(stream=True).remote(request, call.context)
             return await reply(stream, call.tracker)
 

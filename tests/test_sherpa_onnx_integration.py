@@ -8,7 +8,9 @@ import json
 import wave
 
 import httpx
+import numpy as np
 import pytest
+import soundfile as sf
 
 from modelship.infer.sherpa_onnx.registry import REGISTRY
 from tests.conftest import run_on_cluster, serve_apps
@@ -88,14 +90,14 @@ class TestSherpaOnnx:
         assert "default" in _transcribe(client, audio, tmp_path)
 
     def test_speed_parameter_changes_duration(self, client):
-        normal = client.audio.speech.create(
-            model="tts-model", voice="af_bella", input="This sentence has a normal speaking speed.", speed=1.0
-        ).content
-        fast = client.audio.speech.create(
-            model="tts-model", voice="af_bella", input="This sentence has a normal speaking speed.", speed=2.0
-        ).content
-        normal_frames, normal_rate = _wav_frames_and_rate(normal)
-        fast_frames, fast_rate = _wav_frames_and_rate(fast)
+        def speak(speed: float) -> bytes:
+            text = "This sentence has a normal speaking speed."
+            return client.audio.speech.create(
+                model="tts-model", voice="af_bella", input=text, speed=speed, response_format="wav"
+            ).content
+
+        normal_frames, normal_rate = _wav_frames_and_rate(speak(1.0))
+        fast_frames, fast_rate = _wav_frames_and_rate(speak(2.0))
         assert (fast_frames / fast_rate) < (normal_frames / normal_rate)
 
     def test_streaming_sse_speech(self):
@@ -108,13 +110,41 @@ class TestSherpaOnnx:
         assert deltas, "expected at least one speech.audio.delta event"
         assert all(e["audio"] for e in deltas)
 
-    def test_response_format_is_accepted_but_audio_is_always_wav(self):
-        # RawSpeechResponse always carries media_type audio/wav; response_format is
-        # accepted by the schema but not used to transcode the output.
-        response = _post_speech(voice="af_bella", input="Format check.", response_format="mp3")
+    @pytest.mark.parametrize(
+        ("fields", "media_type", "container"),
+        [
+            ({}, "audio/mpeg", "MP3"),
+            ({"response_format": "mp3"}, "audio/mpeg", "MP3"),
+            ({"response_format": "opus"}, "audio/opus", "OGG"),
+            ({"response_format": "flac"}, "audio/flac", "FLAC"),
+            ({"response_format": "wav"}, "audio/wav", "WAV"),
+        ],
+        ids=["unset", "mp3", "opus", "flac", "wav"],
+    )
+    def test_the_audio_is_a_file_in_the_requested_format(self, client, tmp_path, fields, media_type, container):
+        response = _post_speech(voice="af_bella", input="The wizard counted seventeen purple bananas.", **fields)
         assert response.status_code == 200
-        assert response.headers["content-type"] == "audio/wav"
-        assert response.content.startswith(b"RIFF")
+        assert response.headers["content-type"] == media_type
+        with sf.SoundFile(io.BytesIO(response.content)) as file:
+            assert (file.format, file.samplerate) == (container, 24000)
+        assert "banana" in _transcribe(client, response.content, tmp_path)
+
+    def test_pcm_is_bare_samples(self, client, tmp_path):
+        text = "The wizard counted seventeen purple bananas."
+        response = _post_speech(voice="af_bella", input=text, response_format="pcm")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "audio/pcm"
+        # a WAV header played as samples clicks; the speech itself starts near silence
+        assert np.abs(np.frombuffer(response.content[:44], dtype="<i2")).max() < 1000
+        assert "banana" in _transcribe(client, _wav(response.content, 24000), tmp_path)
+
+    @pytest.mark.parametrize(
+        "fields", [{"response_format": "aac"}, {"response_format": "mp3", "stream_format": "sse"}], ids=["aac", "sse"]
+    )
+    def test_a_format_it_cant_send_is_refused(self, fields):
+        response = _post_speech(voice="af_bella", input="Format check.", **fields)
+        assert response.status_code == 400
+        assert response.json()["error"]["param"] == "response_format"
 
 
 _RUN_ON = (
@@ -138,7 +168,9 @@ class TestSherpaOnnxMultiLang:
         model_deployer.deploy("tts-multi-model", "stt-cpp-model")
 
     def _speak(self, client, voice, text):
-        return client.audio.speech.create(model="tts-multi-model", voice=voice, input=text).content
+        return client.audio.speech.create(
+            model="tts-multi-model", voice=voice, input=text, response_format="wav"
+        ).content
 
     def test_chinese_produces_non_trivial_audio(self, client):
         audio = self._speak(client, "zf_xiaobei", "今天天气很好，我们去公园散步吧。")

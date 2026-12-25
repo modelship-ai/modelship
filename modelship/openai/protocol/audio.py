@@ -142,6 +142,10 @@ class TranslationResponseVerbose(OpenAIBaseModel):
 # ---------------------------------------------------------------------------
 
 
+# OpenAI's formats but `aac`, which soundfile can't write.
+SpeechFormat = Literal["mp3", "opus", "flac", "wav", "pcm"]
+
+
 class SpeechRequest(OpenAIBaseModel):
     input: str = Field(..., max_length=4096, description="The text to generate audio for")
     model: str = Field(
@@ -152,9 +156,9 @@ class SpeechRequest(OpenAIBaseModel):
         default=None,
         description="The voice to use for generation; unset or unknown, the model's default voice.",
     )
-    response_format: Literal["mp3", "opus", "aac", "flac", "wav", "pcm"] = Field(
+    response_format: SpeechFormat = Field(
         default="mp3",
-        description="The format to return audio in.",
+        description="The format to return audio in. Unset, an `sse` stream carries `pcm`.",
     )
     speed: float = Field(
         default=1.0,
@@ -178,12 +182,13 @@ class SpeechResponse(OpenAIBaseModel):
 
 class RawSpeechResponse(BaseModel):
     audio: bytes = Field(..., description="full audio file bytes")
-    media_type: Literal["audio/wav"] = Field(default="audio/wav", description="audio bytes media type")
+    media_type: str = Field(..., description="audio bytes media type")
 
 
 __all__ = [
     "AudioResponseFormat",
     "RawSpeechResponse",
+    "SpeechFormat",
     "SpeechRequest",
     "SpeechResponse",
     "TranscriptionRequest",
