@@ -14,6 +14,7 @@ X`` keeps working regardless of which submodule ``X`` now lives in.
 from modelship.openai.protocol.audio import (
     AudioResponseFormat,
     RawSpeechResponse,
+    SpeechFormat,
     SpeechRequest,
     SpeechResponse,
     SttCapabilities,
@@ -162,6 +163,7 @@ __all__ = [
     "ResponseReasoningText",
     "ResponseUsage",
     "ResponsesRequest",
+    "SpeechFormat",
     "SpeechRequest",
     "SpeechResponse",
     "StreamOptions",

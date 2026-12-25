@@ -194,7 +194,7 @@ class _Tts:
             raise
         if self.fail is not None and len(self.requests) > self.fail:
             return create_error_response("The voice broke.", err_type="server_error")
-        return RawSpeechResponse(audio=_spoken(request.input))
+        return RawSpeechResponse(audio=_spoken(request.input), media_type="audio/wav")
 
 
 class _Calls(PipelineCalls):

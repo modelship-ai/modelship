@@ -97,7 +97,7 @@ class TestTheRequestAfterADroppedOne:
         resp = _assert_served_by_the_same_replica(
             "tts-model",
             drop,
-            lambda: _post("/audio/speech", 300, json={"model": "tts-model", "voice": "af_bella", "input": "Hello."}),
+            lambda: _post("/audio/speech", 300, json={**long, "input": "Hello.", "response_format": "wav"}),
         )
         assert resp.content[:4] == b"RIFF"
 

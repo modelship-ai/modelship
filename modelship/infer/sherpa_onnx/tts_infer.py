@@ -11,10 +11,11 @@ from modelship.infer.sherpa_onnx.family.kokoro import KokoroFrontend
 from modelship.infer.sherpa_onnx.registry import SherpaOnnxRegistryEntry
 from modelship.infer.sherpa_onnx.sherpa_onnx_infer import PROVIDER, SherpaOnnxInfer
 from modelship.logging import get_logger
-from modelship.openai.protocol import ErrorResponse, RawSpeechResponse, SpeechRequest
+from modelship.openai.protocol import ErrorResponse, RawSpeechResponse, SpeechFormat, SpeechRequest
 from modelship.openai.utils.audio import sse_stream_speech
+from modelship.openai.utils.speech_formats import encode_speech
 from modelship.utils import base_request_id
-from modelship.utils.audio import to_pcm16, to_wav
+from modelship.utils.audio import to_pcm16
 
 logger = get_logger("infer.sherpa_onnx")
 
@@ -66,9 +67,8 @@ class SherpaOnnxTtsInfer(SherpaOnnxInfer):
             logger.info("%s: voice=%s sid=%d stream=sse", request_id, voice, sid)
             return self._stream(request.input, voice, sid, request.speed)
 
-        logger.info("%s: voice=%s sid=%d", request_id, voice, sid)
-        wav = await self._generate(request.input, voice, sid, request.speed)
-        return RawSpeechResponse(audio=wav)
+        logger.info("%s: voice=%s sid=%d format=%s", request_id, voice, sid, request.response_format)
+        return await self._generate(request.input, voice, sid, request.speed, request.response_format)
 
     def _gen_config(self, text: str, voice: str, sid: int, speed: float) -> Any:
         import sherpa_onnx
@@ -80,14 +80,15 @@ class SherpaOnnxTtsInfer(SherpaOnnxInfer):
         gen.phoneme_codepoints = self.frontend.chunks(text, voice)
         return gen
 
-    async def _generate(self, text: str, voice: str, sid: int, speed: float) -> bytes:
-        def run(stop: threading.Event) -> Any:
+    async def _generate(
+        self, text: str, voice: str, sid: int, speed: float, response_format: SpeechFormat
+    ) -> RawSpeechResponse:
+        def run(stop: threading.Event) -> RawSpeechResponse:
             gen = self._gen_config(text, voice, sid, speed)
-            return self.tts.generate("", gen, lambda _samples, _progress: 0 if stop.is_set() else 1)
+            result = self.tts.generate("", gen, lambda _samples, _progress: 0 if stop.is_set() else 1)
+            return encode_speech(np.asarray(result.samples, dtype=np.float32), result.sample_rate, response_format)
 
-        result = await self.run_blocking(run, exclusive=False)
-        samples = np.asarray(result.samples, dtype=np.float32)
-        return to_wav(samples, result.sample_rate)
+        return await self.run_blocking(run, exclusive=False)
 
     async def _stream(self, text: str, voice: str, sid: int, speed: float) -> AsyncGenerator[str, None]:
         async with contextlib.aclosing(self._generate_chunks(text, voice, sid, speed)) as chunks:

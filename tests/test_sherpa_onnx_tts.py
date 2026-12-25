@@ -271,10 +271,10 @@ class TestCreateSpeech:
         assert tts.generate_calls[0][1] == 0
 
     @pytest.mark.asyncio
-    async def test_generates_wav_and_passes_codepoints_sid_speed(self):
+    async def test_generates_the_audio_and_passes_codepoints_sid_speed(self):
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts)
-        req = SpeechRequest(input="hello world", model="tts", voice="af_bella", speed=1.5)
+        req = SpeechRequest(input="hello world", model="tts", voice="af_bella", speed=1.5, response_format="wav")
         result = await infer.create_speech(req, RawRequestProxy({}))
         assert isinstance(result, RawSpeechResponse)
         with wave.open(io.BytesIO(result.audio)) as wav:
@@ -285,6 +285,17 @@ class TestCreateSpeech:
         assert sid == _ENTRY.voice_names.index("af_bella")
         assert speed == 1.5
         assert codepoints == [[ord(c) for c in "hello world"]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("fields", "media_type"),
+        [({}, "audio/mpeg"), ({"response_format": "pcm"}, "audio/pcm"), ({"response_format": "opus"}, "audio/opus")],
+    )
+    async def test_the_audio_comes_in_the_requested_format_or_mp3(self, fields, media_type):
+        req = SpeechRequest(input="hi", model="tts", voice="af_bella", **fields)
+        result = await _infer().create_speech(req, RawRequestProxy({}))
+        assert isinstance(result, RawSpeechResponse)
+        assert result.media_type == media_type
 
     @pytest.mark.asyncio
     async def test_numeric_voice_resolves_to_sid(self):

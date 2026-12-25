@@ -989,6 +989,18 @@ models:
       default_voice: "af_heart"
 ```
 
+A `tts` model serves `/v1/audio/speech` in the request's `response_format`:
+
+| `response_format` | Content type | |
+|---|---|---|
+| `mp3` | `audio/mpeg` | The default |
+| `opus` | `audio/opus` | In an Ogg file |
+| `flac` | `audio/flac` | 16-bit |
+| `wav` | `audio/wav` | 16-bit PCM |
+| `pcm` | `audio/pcm` | The samples of `wav` without its header: 16-bit signed little-endian, mono, at the model's rate (24 kHz for Kokoro) |
+
+`aac` is refused with a 400. With `stream_format: "sse"`, every `speech.audio.delta` carries `pcm` as the audio is generated, and naming another format is a 400.
+
 A speech-to-text model serves `/v1/audio/transcriptions` in every `response_format` and with `stream`. `verbose_json` has a segment per sentence, and word timestamps when `timestamp_granularities` includes `word`; it reports `language` as the request's, or `unknown`. A request's `prompt` is accepted and ignored.
 
 Parakeet, offline:
