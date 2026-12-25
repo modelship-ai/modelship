@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Literal, get_args
 
 from cryptography.fernet import InvalidToken
+from pydantic import ValidationError
 
 from modelship.logging import get_logger
 from modelship.openai import compaction_crypto
@@ -37,6 +38,7 @@ from modelship.openai.utils.openai_errors import (
     unsupported_value,
     wrong_type,
 )
+from modelship.openai.utils.validation_errors import to_invalid_request
 
 logger = get_logger("openai.protocol.responses.adapter")
 
@@ -103,7 +105,10 @@ def responses_request_to_chat(request: ResponsesRequest) -> ChatCompletionReques
     if effort is not None:
         kwargs["reasoning_effort"] = effort
 
-    return ChatCompletionRequest(**kwargs)
+    try:
+        return ChatCompletionRequest(**kwargs)
+    except ValidationError as exc:
+        raise to_invalid_request(exc.errors(), kwargs) from exc
 
 
 def messages_from_input(input_: str | list[dict[str, Any]], instructions: str | None) -> list[dict[str, Any]]:

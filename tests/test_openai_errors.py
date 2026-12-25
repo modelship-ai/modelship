@@ -3,11 +3,11 @@
 from typing import Annotated, Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, ValidationError, model_validator
 
 from modelship.openai.protocol import create_error_response
 from modelship.openai.utils.openai_errors import missing_parameter
-from modelship.openai.utils.validation_errors import param_path, to_invalid_request
+from modelship.openai.utils.validation_errors import to_invalid_request
 
 
 class _Inner(BaseModel):
@@ -36,19 +36,20 @@ class _Model(BaseModel):
     shape: Annotated[_Circle | _Square, Field(discriminator="type")] | None = None
 
 
-def _refusal(**fields):
-    base = {"label": "x"}
+def _refused(model, sent, parent=""):
     with pytest.raises(ValidationError) as exc_info:
-        _Model.model_validate({**base, **fields})
-    refusal = to_invalid_request(exc_info.value.errors(), parent="p")
+        model.model_validate(sent)
+    return to_invalid_request(exc_info.value.errors(), sent, parent=parent)
+
+
+def _refusal(**fields):
+    refusal = _refused(_Model, {"label": "x", **fields}, parent="p")
     return refusal.code, refusal.param, refusal.message
 
 
 class TestToInvalidRequest:
     def test_a_missing_key(self):
-        with pytest.raises(ValidationError) as exc_info:
-            _Model.model_validate({})
-        refusal = to_invalid_request(exc_info.value.errors())
+        refusal = _refused(_Model, {})
         assert (refusal.code, refusal.message) == ("missing_required_parameter", "Missing required parameter: 'label'.")
 
     def test_an_unknown_key(self):
@@ -98,9 +99,7 @@ class TestToInvalidRequest:
             ratio: float | None = None
             on: bool | None = None
 
-        with pytest.raises(ValidationError) as exc_info:
-            Lax.model_validate({field: value})
-        refusal = to_invalid_request(exc_info.value.errors())
+        refusal = _refused(Lax, {field: value})
         assert (refusal.code, refusal.message) == (
             "invalid_type",
             f"Invalid type for '{field}': expected {expected}, but got a string instead.",
@@ -112,17 +111,8 @@ class TestToInvalidRequest:
             def _check(self):
                 raise ValueError("Needs more.")
 
-        with pytest.raises(ValidationError) as exc_info:
-            Whole.model_validate({})
-        refusal = to_invalid_request(exc_info.value.errors())
+        refusal = _refused(Whole, {})
         assert (refusal.code, refusal.param, refusal.message) == (None, None, "Needs more.")
-
-    def test_the_param_leaves_out_where_the_data_came_from(self):
-        with pytest.raises(ValidationError) as exc_info:
-            _Model.model_validate({})
-        errors = [{**exc_info.value.errors()[0], "loc": ("body", "label")}]
-        assert to_invalid_request(errors, loc_start=1).param == "label"
-        assert to_invalid_request(errors, parent="p", loc_start=1).param == "p.label"
 
     def test_an_empty_string(self):
         code, _, message = _refusal(label="")
@@ -165,9 +155,7 @@ class TestUnions:
         ],
     )
     def test_the_field_is_named_with_everything_it_takes(self, fields, param, expected, got):
-        with pytest.raises(ValidationError) as exc_info:
-            self._Fields.model_validate(fields)
-        refusal = to_invalid_request(exc_info.value.errors())
+        refusal = _refused(self._Fields, fields)
         assert (refusal.param, refusal.code) == (param, "invalid_type")
         assert refusal.message == f"Invalid type for {param!r}: expected {expected}, but got {got} instead."
 
@@ -183,19 +171,35 @@ class TestCreateErrorResponse:
             "code": "missing_required_parameter",
         }
 
-    def test_a_pydantic_error_is_its_first_refusal(self):
-        with pytest.raises(ValidationError) as exc_info:
-            _Model.model_validate({})
-        error = create_error_response(exc_info.value).error
-        assert (error.param, error.code) == ("label", "missing_required_parameter")
+
+class _Tool(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    inner: _Inner | None = None
+    allowed: (
+        Annotated[
+            Annotated[list[str], Tag("names")] | Annotated[_Inner, Tag("object")],
+            Discriminator(lambda value: "names" if isinstance(value, list) else "object"),
+        ]
+        | None
+    ) = None
 
 
-class TestParamPath:
-    def test_indexes_are_bracketed_and_names_dotted(self):
-        assert param_path("tools", (0, "allowed_tools", 1)) == "tools[0].allowed_tools[1]"
+class _Request(BaseModel):
+    tools: list[_Tool]
 
-    def test_no_prefix_starts_at_the_first_name(self):
-        assert param_path("", ("session", "audio")) == "session.audio"
 
-    def test_union_members_are_left_out(self):
-        assert param_path("p", ("allowed_tools", "object", "foo"), {"object"}) == "p.allowed_tools.foo"
+class TestParam:
+    """A name in an error's location is in the param only where the client sent it, or is missing."""
+
+    @pytest.mark.parametrize(
+        ("tool", "param"),
+        [
+            ({"inner": {}}, "tools[1].inner.name"),
+            ({"allowed": ["a", 1]}, "tools[1].allowed[1]"),
+            ({"allowed": {}}, "tools[1].allowed.name"),
+            ({"allowed": {"name": "a", "names": 1}}, "tools[1].allowed.names"),
+        ],
+    )
+    def test_union_members_are_left_out(self, tool, param):
+        assert _refused(_Request, {"tools": [{}, tool]}).param == param

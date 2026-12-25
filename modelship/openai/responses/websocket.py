@@ -30,7 +30,9 @@ from modelship.openai.responses.history import CachedHistory, StoreHistory
 from modelship.openai.responses.targets import TurnTarget, TurnTargets
 from modelship.openai.responses.turn import ResponsesTurn, TurnOutcome
 from modelship.openai.state import responses as responses_state
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.openai.utils.remote_stream import validation_error_of
+from modelship.openai.utils.validation_errors import to_invalid_request
 from modelship.state import StateStore
 from modelship.utils import random_uuid
 
@@ -193,12 +195,12 @@ def _parse(raw: str) -> ResponsesRequest:
     try:
         request = ResponsesRequest(**body)
     except ValidationError as exc:
-        raise _bad_frame(exc) from None
+        raise _bad_frame(to_invalid_request(exc.errors(), body)) from None
     request.stream = True
     return request
 
 
-def _bad_frame(reason: str | ValidationError) -> GatewayError:
+def _bad_frame(reason: str | InvalidRequestError) -> GatewayError:
     return GatewayError(create_error_response(reason), "http_400")
 
 

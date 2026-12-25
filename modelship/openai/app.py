@@ -62,8 +62,7 @@ def build_app():
 
     @app.exception_handler(RequestValidationError)
     async def log_validation_error(request: Request, exc: RequestValidationError):
-        # a location starts with where the data came from, such as `body`
-        refusal = to_invalid_request(exc.errors(), loc_start=1)
+        refusal = to_invalid_request(exc.errors(), request.query_params if exc.body is None else exc.body)
         logger.warning("%s %s -> 400: %s", request.method, request.url.path, refusal)
         return error_reply(create_error_response(refusal))
 

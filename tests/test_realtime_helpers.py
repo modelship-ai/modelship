@@ -2,6 +2,7 @@
 parsing a client frame into an event or its error."""
 
 import asyncio
+import json
 from typing import ClassVar
 
 import pytest
@@ -113,6 +114,7 @@ class TestBackgroundTasks:
 
 class TestParseEvent:
     ACCEPTED: ClassVar[list[str]] = ["input_audio_buffer.clear", "session.update"]
+    MCP_TOOL: ClassVar[dict[str, str]] = {"type": "mcp", "server_label": "s"}
 
     def test_a_valid_event_parses(self):
         event = parse_event('{"type": "input_audio_buffer.clear", "event_id": "e1"}', self.ACCEPTED)
@@ -139,3 +141,17 @@ class TestParseEvent:
         error = parse_event('{"type": "session.update", "session": {"instructions": 3}}', self.ACCEPTED)
         assert isinstance(error, RealtimeError)
         assert error.code == "invalid_type" and error.param == "session.instructions"
+
+    @pytest.mark.parametrize(
+        ("fields", "param"),
+        [
+            ({"tools": [{**MCP_TOOL, "allowed_tools": [1]}]}, "session.tools[0].allowed_tools[0]"),
+            ({"tools": [{**MCP_TOOL, "require_approval": "x"}]}, "session.tools[0].require_approval"),
+            ({"tool_choice": {"type": "function"}}, "session.tool_choice"),
+            ({"max_output_tokens": "x"}, "session.max_output_tokens"),
+            ({"audio": {"output": {"voice": {"id": 1}}}}, "session.audio.output.voice.id"),
+        ],
+    )
+    def test_the_schemas_union_members_arent_in_the_path(self, fields, param):
+        error = parse_event(json.dumps({"type": "session.update", "session": fields}), self.ACCEPTED)
+        assert isinstance(error, RealtimeError) and error.param == param

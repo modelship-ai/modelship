@@ -16,9 +16,6 @@ from modelship.openai.protocol import ResponsesRequest
 from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.openai.utils.validation_errors import to_invalid_request
 
-# the members of `allowed_tools`' and `require_approval`'s unions, which pydantic names in an error's location
-_POLICY_MEMBERS = frozenset({"names", "object", "mode"})
-
 
 def split_mcp_tools(tools: list[dict[str, Any]] | None) -> tuple[list[McpServer], list[dict[str, Any]]]:
     """Partition ``type: "mcp"`` tool dicts from the rest. Client ``function`` (and any
@@ -43,7 +40,7 @@ def _server(tool: dict[str, Any], param: str) -> McpServer:
     try:
         entry = ResponsesMcpEntry.model_validate(tool)
     except ValidationError as exc:
-        raise to_invalid_request(exc.errors(), parent=param, union_members=_POLICY_MEMBERS) from exc
+        raise to_invalid_request(exc.errors(), tool, parent=param) from exc
     entry.check_keys(param, needs_server=True)
     assert entry.server_url is not None
     return entry.server(entry.server_url)

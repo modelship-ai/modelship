@@ -156,6 +156,21 @@ class TestGatewayRefusalsHaveOpenAIsShape:
         expected = (400, message, "invalid_request_error", "model", "missing_required_parameter")
         assert _error(gateway.client.post("/v1/responses", json={"input": "hi"})) == expected
 
+    @pytest.mark.parametrize(
+        ("method", "path", "sent", "param", "code"),
+        [
+            ("POST", "/v1/embeddings", {"json": {"model": "m", "input": 5}}, "input", "invalid_type"),
+            ("POST", "/v1/embeddings", {"json": {"model": "m"}}, "input", "missing_required_parameter"),
+            ("POST", "/v1/embeddings", {}, "body", "missing_required_parameter"),
+            ("GET", "/v1/responses/r?starting_after=x", {}, "starting_after", "invalid_type"),
+            ("POST", "/v1/images/variations", {"data": {"model": "m", "n": "x"}}, "n", "invalid_type"),
+        ],
+        ids=["json", "json-missing", "no-body", "query", "form"],
+    )
+    def test_an_invalid_field_is_named_wherever_the_request_holds_it(self, gateway, method, path, sent, param, code):
+        status, _, _, *named = _error(gateway.client.request(method, path, **sent))
+        assert (status, *named) == (400, param, code)
+
     def test_a_model_with_nothing_serving_yet(self, gateway):
         route_models(gateway.api, {}, expected=["m"])
         expected = (503, "model not ready", "api_error", None, None)

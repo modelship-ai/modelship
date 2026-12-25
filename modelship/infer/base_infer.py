@@ -8,7 +8,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeVar
 
-from pydantic import ValidationError
 from ray import serve
 
 from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy
@@ -349,7 +348,7 @@ class BaseInfer[Prepared](ABC):
             return _NOT_SUPPORTED
         try:
             chat_request = responses_request_to_chat(request)
-        except (InvalidRequestError, ValidationError) as e:
+        except InvalidRequestError as e:
             return create_error_response(e)
         chat_request.stream = bool(request.stream)
         request_id = f"resp-{base_request_id(raw_request)}"

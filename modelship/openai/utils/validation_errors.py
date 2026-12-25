@@ -5,7 +5,8 @@ request bodies, a Responses ``mcp`` tool and Realtime client events.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from pydantic_core import ErrorDetails
 
@@ -42,18 +43,12 @@ _EXPECTED_TYPE = {
 _BUILTIN_MEMBER = re.compile(r"(str|int|float|bool|list|dict)(\[.*\])?")
 
 
-def to_invalid_request(
-    errors: Sequence[ErrorDetails], *, parent: str = "", union_members: Collection[str] = (), loc_start: int = 0
-) -> InvalidRequestError:
-    """The refusal for the first field *errors* complain about.
-
-    *parent* is the param path of the validated object, such as ``tools[0]``. *union_members* are the names the
-    schema's own unions put in an error's location, which aren't fields. *loc_start* is where the field's path starts
-    in a location: 1 when the first part says where the data came from, as FastAPI's ``body`` does.
-    """
+def to_invalid_request(errors: Sequence[ErrorDetails], sent: Any, *, parent: str = "") -> InvalidRequestError:
+    """The refusal for the first field *errors* complain about. *sent* is the value that was validated, as the client
+    sent it, and *parent* its param path, such as ``tools[0]``; empty for a whole request."""
     if errors[0]["type"] == "json_invalid":
         return InvalidRequestError(_NOT_JSON)
-    candidates = [(param_path(parent, e["loc"][loc_start:], union_members), e) for e in _about_first_field(errors)]
+    candidates = [(_param_path(error, sent, parent), error) for error in _about_first_field(errors)]
     # in a union, the member whose error lies deepest is the one the client meant
     param = max((path for path, _ in candidates), key=_depth)
     same_field = [error for path, error in candidates if path == param]
@@ -63,15 +58,22 @@ def to_invalid_request(
     return _invalid_field(same_field[0], param)
 
 
-def param_path(parent: str, loc: tuple[int | str, ...], union_members: Collection[str] = ()) -> str:
-    """The param path of an error's location *loc* below *parent*, such as ``tools[0].allowed_tools[1]``, without the
-    union members pydantic puts in it: the built-in types and *union_members*."""
-    path = parent
-    for part in loc:
+def _param_path(error: ErrorDetails, sent: Any, parent: str) -> str:
+    """The param path of *error*'s field, such as ``tools[0].allowed_tools[1]``.
+
+    Its location also holds names that aren't fields: union members, and FastAPI's ``body``. A name is a field if
+    *sent* has it there, or if it is the one the error says is missing.
+    """
+    path, value, loc = parent, sent, error["loc"]
+    for position, part in enumerate(loc):
         if isinstance(part, int):
             path += f"[{part}]"
-        elif part not in union_members and not _is_builtin_member(part):
+            value = value[part] if isinstance(value, list) else None
+            continue
+        has_field = isinstance(value, Mapping) and part in value
+        if has_field or (error["type"] == "missing" and position == len(loc) - 1):
             path += f".{part}" if path else part
+            value = value[part] if has_field else None
     return path
 
 
@@ -143,4 +145,4 @@ def _unquoted(names: object, separator: str) -> list[str]:
     return [name.strip("'") for name in re.split(separator, str(names))]
 
 
-__all__ = ["param_path", "to_invalid_request"]
+__all__ = ["to_invalid_request"]
