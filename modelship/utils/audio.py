@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import struct
 
-import librosa
 import numpy as np
 import soundfile as sf
 import soxr
@@ -76,5 +75,5 @@ def decode_audio(data: bytes, target_sr: int) -> tuple[np.ndarray, float]:
         samples = np.mean(samples, axis=1)
     duration_seconds = len(samples) / source_sr
     if source_sr != target_sr:
-        samples = librosa.resample(samples, orig_sr=source_sr, target_sr=target_sr)
+        samples = soxr.resample(samples, source_sr, target_sr)
     return samples, duration_seconds
