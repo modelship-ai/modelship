@@ -198,8 +198,8 @@ def _parse(raw: str) -> ResponsesRequest:
     return request
 
 
-def _bad_frame(problem: str | ValidationError) -> GatewayError:
-    return GatewayError(create_error_response(problem), "http_400")
+def _bad_frame(reason: str | ValidationError) -> GatewayError:
+    return GatewayError(create_error_response(reason), "http_400")
 
 
 __all__ = ["ResponsesSocket"]

@@ -280,12 +280,14 @@ def test_a_malformed_part_is_named_by_its_place(part, param, code):
     messages = [{"role": "user", "content": "hi"}, {"role": "user", "content": ["look", part]}]
     with pytest.raises(InvalidRequestError) as refused:
         normalize_chat_messages(messages, supports_image=True, supports_audio=True)
-    assert (refused.value.problem.param, refused.value.problem.code) == (f"messages[1].content[1]{param}", code)
+    assert (refused.value.param, refused.value.code) == (f"messages[1].content[1]{param}", code)
 
 
 @pytest.mark.parametrize(("kind", "part"), [("image", {"type": "image_url"}), ("audio", {"type": "input_audio"})])
 def test_a_part_the_model_cannot_take_is_named(kind, part):
     with pytest.raises(InvalidRequestError) as refused:
         normalize_chat_messages([{"role": "user", "content": [part]}])
-    problem = refused.value.problem
-    assert (problem.message, problem.param) == (f"This model does not support {kind} input.", "messages[0].content[0]")
+    assert (refused.value.message, refused.value.param) == (
+        f"This model does not support {kind} input.",
+        "messages[0].content[0]",
+    )

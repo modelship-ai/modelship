@@ -1,6 +1,6 @@
 """An ``mcp`` tool entry as a client sends it, typed and checked as OpenAI checks it (probed 2026-12-07 to 12-09):
 no coercion, an unknown key refused at any depth, ``null`` the same as leaving a field out. ``mcp/spec.py`` parses
-a request's entries into servers with :class:`ResponsesMcpEntry` and answers its problems in OpenAI's words.
+a request's entries into servers with :class:`ResponsesMcpEntry`.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from modelship.openai.mcp.policy import AllowedTools, RequireApproval, ToolPolicy
 from modelship.openai.mcp.servers import ClientTarget, McpServer
-from modelship.openai.utils.openai_errors import Problem
+from modelship.openai.utils.openai_errors import InvalidRequestError
 
 # the keys that name a server OpenAI hosts or tunnels to, which modelship doesn't reach
 _HOSTED = {
@@ -23,7 +23,7 @@ _HOSTED = {
 class McpEntry(BaseModel):
     """What an ``mcp`` entry holds on every API that takes one. ``connector_id``, ``tunnel_id``, ``defer_loading``
     and ``allowed_callers`` are OpenAI's keys that modelship doesn't act on: accepted at their default, refused
-    otherwise by ``mcp/spec.py``."""
+    otherwise by ``check_keys``."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -53,35 +53,37 @@ class McpEntry(BaseModel):
             description=self.server_description or None,
         )
 
-    def problem(self, where: str, *, label_only: bool) -> Problem | None:
-        """The first problem with how the entry's keys go together, as OpenAI words it, or None; *where* is the
-        entry's param path. An entry that names no server is a problem unless *label_only*, which reads it as the
-        label of a server a listing is kept for."""
-        if self.server_url is None:
-            for key, message in _HOSTED.items():
-                if getattr(self, key) is not None:
-                    return Problem(message, "unsupported_parameter", f"{where}.{key}")
-            if not label_only:
-                message = (
-                    f"Missing mutually exclusive parameters: {where!r}. Ensure you are providing exactly one of: "
-                    "'server_url', 'connector_id', or 'tunnel_id'."
-                )
-                return Problem(message, "missing_mutually_exclusive_parameters", where)
-        else:
-            for key in _HOSTED:
-                if getattr(self, key) is not None:
-                    message = (
-                        f"Mutually exclusive parameters: {where!r}. Ensure you are only providing one of: "
-                        f"'server_url' or {key!r}."
-                    )
-                    return Problem(message, "mutually_exclusive_parameters", where)
+    def check_keys(self, param: str, *, needs_server: bool) -> None:
+        """Refuses keys that don't go together or that modelship doesn't act on; *param* is the entry's param path.
+        Without *needs_server* an entry may name no server: it is then the label of one a listing is kept for."""
+        hosted = next((key for key in _HOSTED if getattr(self, key) is not None), None)
+        if self.server_url is None and hosted is not None:
+            raise _unsupported(f"{param}.{hosted}", _HOSTED[hosted])
+        if self.server_url is None and needs_server:
+            raise InvalidRequestError(
+                f"Missing mutually exclusive parameters: {param!r}. Ensure you are providing exactly one of: "
+                "'server_url', 'connector_id', or 'tunnel_id'.",
+                param=param,
+                code="missing_mutually_exclusive_parameters",
+            )
+        if self.server_url is not None and hosted is not None:
+            raise InvalidRequestError(
+                f"Mutually exclusive parameters: {param!r}. Ensure you are only providing one of: 'server_url' or "
+                f"{hosted!r}.",
+                param=param,
+                code="mutually_exclusive_parameters",
+            )
         if self.defer_loading:
-            return Problem("'defer_loading' is not supported.", "unsupported_parameter", f"{where}.defer_loading")
+            raise _unsupported(f"{param}.defer_loading", "'defer_loading' is not supported.")
         if self.allowed_callers is not None:
-            return Problem("'allowed_callers' is not supported.", "unsupported_parameter", f"{where}.allowed_callers")
+            raise _unsupported(f"{param}.allowed_callers", "'allowed_callers' is not supported.")
         if self.authorization is not None and any(key.lower() == "authorization" for key in self.headers or {}):
-            return Problem("Cannot specify both 'authorization' parameter and 'Authorization' header.", None, "headers")
-        return None
+            message = "Cannot specify both 'authorization' parameter and 'Authorization' header."
+            raise InvalidRequestError(message, param="headers")
+
+
+def _unsupported(param: str, message: str) -> InvalidRequestError:
+    return InvalidRequestError(message, param=param, code="unsupported_parameter")
 
 
 class ResponsesMcpEntry(McpEntry):

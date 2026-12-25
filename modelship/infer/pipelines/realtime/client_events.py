@@ -5,10 +5,11 @@ import json
 from pydantic import ValidationError
 
 from modelship.openai.protocol.realtime import CLIENT_EVENTS, ClientEvent, RealtimeError
-from modelship.openai.utils.openai_errors import first_problem
+from modelship.openai.utils.openai_errors import missing_parameter, unsupported_value
+from modelship.openai.utils.validation_errors import to_invalid_request
 
 # the union members pydantic names in a validation error's location; they aren't part of the client's param path
-_UNION_TAGS = frozenset(
+_UNION_MEMBERS = frozenset(
     {
         "user",
         "system",
@@ -55,33 +56,23 @@ def parse_event(text: str, accepted: list[str]) -> ClientEvent | RealtimeError:
 
 def unsupported_type(given: str, accepted: list[str]) -> RealtimeError:
     """The error for an event of type *given*, which the session doesn't take."""
-    supported = ", ".join(repr(kind) for kind in accepted)
-    return RealtimeError(
-        message=f"Invalid value: {given!r}. Supported values are: {supported}.", code="invalid_value", param="type"
-    )
-
-
-def _missing(param: str) -> RealtimeError:
-    return RealtimeError(
-        message=f"Missing required parameter: {param!r}.", code="missing_required_parameter", param=param
-    )
+    return RealtimeError.refusal(unsupported_value("type", given, accepted))
 
 
 def _invalid(error: ValidationError, accepted: list[str]) -> RealtimeError:
-    """The error for a client event that isn't valid, from the first problem pydantic found in it."""
+    """The error for a client event that isn't valid."""
     errors = error.errors()
-    problem = errors[0]
-    if not problem["loc"]:
-        if problem["type"] == "json_invalid":
+    first = errors[0]
+    if not first["loc"]:
+        if first["type"] == "json_invalid":
             return RealtimeError(message="The event is not valid JSON.")
-        if problem["type"] == "union_tag_invalid":
-            return unsupported_type(str(problem.get("ctx", {}).get("tag")), accepted)
-        if problem["type"] == "union_tag_not_found":
-            return _missing("type")
+        if first["type"] == "union_tag_invalid":
+            return unsupported_type(str(first.get("ctx", {}).get("tag")), accepted)
+        if first["type"] == "union_tag_not_found":
+            return RealtimeError.refusal(missing_parameter("type"))
         return RealtimeError(message='An event is a JSON object with a "type".')
-    # the location's first part is the event's type, which isn't part of the param path
-    found = first_problem(errors, skip=_UNION_TAGS, drop=1)
-    return RealtimeError(message=found.message, code=found.code, param=found.param)
+    # a location starts with the event's type
+    return RealtimeError.refusal(to_invalid_request(errors, union_members=_UNION_MEMBERS, loc_start=1))
 
 
 def _raw_field(text: str, name: str) -> str | None:

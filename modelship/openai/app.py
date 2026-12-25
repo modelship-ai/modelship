@@ -16,7 +16,7 @@ from starlette.types import ASGIApp
 from modelship.logging import get_logger
 from modelship.openai.protocol import create_error_response, server_error
 from modelship.openai.replies import as_error_response, error_reply
-from modelship.openai.utils.openai_errors import first_problem
+from modelship.openai.utils.validation_errors import to_invalid_request
 from modelship.utils import random_uuid
 
 logger = get_logger("api")
@@ -62,9 +62,10 @@ def build_app():
 
     @app.exception_handler(RequestValidationError)
     async def log_validation_error(request: Request, exc: RequestValidationError):
-        found = first_problem(exc.errors(), drop=1)
-        logger.warning("%s %s -> 400: %s", request.method, request.url.path, found.message)
-        return error_reply(create_error_response(found))
+        # a location starts with where the data came from, such as `body`
+        refusal = to_invalid_request(exc.errors(), loc_start=1)
+        logger.warning("%s %s -> 400: %s", request.method, request.url.path, refusal)
+        return error_reply(create_error_response(refusal))
 
     # Starlette's own class, which FastAPI's and GatewayError extend: its router raises it for an unknown path or method
     @app.exception_handler(HTTPException)

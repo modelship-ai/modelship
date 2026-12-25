@@ -152,7 +152,7 @@ class TestRequestInputTranslation:
             responses_request_to_chat(
                 _req(input=[{"type": "function_call_output", "call_id": "call_1", "output": "sunny"}])
             )
-        assert (refused.value.problem.param, refused.value.problem.code) == ("input", "validation_error")
+        assert (refused.value.param, refused.value.code) == ("input", "validation_error")
 
     def test_function_call_output_matching_an_earlier_call_in_the_same_input_is_accepted(self):
         # Pins that the orphan check doesn't regress the happy path.
@@ -299,7 +299,7 @@ class TestCompactionInputDecode:
             responses_request_to_chat(
                 _req(input=[{"type": "compaction", "id": "cmp_1", "encrypted_content": tampered}])
             )
-        assert refused.value.problem.code == "invalid_encrypted_content"
+        assert refused.value.code == "invalid_encrypted_content"
 
     def test_wrong_key_is_the_same_clean_rejection_as_tampering(self, monkeypatch):
         # Both a tampered blob and one encrypted under a different key must produce
@@ -638,7 +638,7 @@ class TestRequestRejections:
     def test_a_field_it_cannot_translate_is_named(self, fields, param, code):
         with pytest.raises(InvalidRequestError) as refused:
             responses_request_to_chat(_req(**fields))
-        assert (refused.value.problem.param, refused.value.problem.code) == (param, code)
+        assert (refused.value.param, refused.value.code) == (param, code)
 
     def test_previous_response_id_accepted(self):
         # The gateway resolves it into `input` before the Ray hop; the adapter only

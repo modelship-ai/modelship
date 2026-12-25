@@ -14,7 +14,7 @@ from modelship.openai.responses.history import as_input_items
 from modelship.openai.utils.chat import part_url
 from modelship.openai.utils.openai_errors import (
     InvalidRequestError,
-    missing,
+    missing_parameter,
     required,
     required_string,
     unsupported_value,
@@ -37,7 +37,7 @@ def _check_item(item: dict[str, Any], where: str) -> None:
     kind = item.get("type")
     if kind not in tuple(_CHECKS):
         if "role" not in item:
-            raise InvalidRequestError(unsupported_value(f"{where}.type", required(item, "type", where), tuple(_CHECKS)))
+            raise unsupported_value(f"{where}.type", required(item, "type", where), tuple(_CHECKS))
         kind = "message"
     _CHECKS[kind](item, where)
 
@@ -52,16 +52,16 @@ def _check_message(item: dict[str, Any], where: str) -> None:
 
 def _check_part(part: Any, where: str) -> None:
     if not isinstance(part, dict):
-        raise InvalidRequestError(wrong_type(where, "an object", part))
+        raise wrong_type(where, "an object", part)
     kind = required(part, "type", where)
     if kind in TEXT_PART_TYPES:
         text = part.get("text")
         if text is not None and not isinstance(text, str):
-            raise InvalidRequestError(wrong_type(f"{where}.text", "a string", text))
+            raise wrong_type(f"{where}.text", "a string", text)
     elif kind in IMAGE_PART_TYPES:
         part_url(part, "image_url", where)
     else:
-        raise InvalidRequestError(unsupported_value(f"{where}.type", kind, (*TEXT_PART_TYPES, *IMAGE_PART_TYPES)))
+        raise unsupported_value(f"{where}.type", kind, (*TEXT_PART_TYPES, *IMAGE_PART_TYPES))
 
 
 def _check_function_call(item: dict[str, Any], where: str) -> None:
@@ -79,7 +79,7 @@ def _check_mcp_call(item: dict[str, Any], where: str) -> None:
     required(item, "id", where)
     required(item, "name", where)
     if item.get("output") is None and item.get("error") is None:
-        raise InvalidRequestError(missing(f"{where}.output"))
+        raise missing_parameter(f"{where}.output")
     for key in ("output", "error"):
         _check_text(item.get(key), f"{where}.{key}")
 
@@ -99,7 +99,7 @@ def _check_nothing(item: dict[str, Any], where: str) -> None:
 
 def _check_text(value: Any, param: str) -> None:
     if value is not None and not isinstance(value, str | list):
-        raise InvalidRequestError(wrong_type(param, "a string or an array", value))
+        raise wrong_type(param, "a string or an array", value)
 
 
 # every item type `input` takes

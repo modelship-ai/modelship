@@ -1,4 +1,4 @@
-"""Tests for modelship.openai.utils.openai_errors: a pydantic error in OpenAI's code, param and words. No I/O."""
+"""Tests for modelship.openai.utils.validation_errors: pydantic's errors as one InvalidRequestError. No I/O."""
 
 from typing import Annotated, Literal
 
@@ -6,14 +6,8 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from modelship.openai.protocol import create_error_response
-from modelship.openai.utils.openai_errors import (
-    InvalidRequestError,
-    first_problem,
-    given,
-    missing,
-    param_path,
-    problem_of,
-)
+from modelship.openai.utils.openai_errors import missing_parameter
+from modelship.openai.utils.validation_errors import param_path, to_invalid_request
 
 
 class _Inner(BaseModel):
@@ -42,25 +36,23 @@ class _Model(BaseModel):
     shape: Annotated[_Circle | _Square, Field(discriminator="type")] | None = None
 
 
-def _problem(**fields):
+def _refusal(**fields):
     base = {"label": "x"}
     with pytest.raises(ValidationError) as exc_info:
         _Model.model_validate({**base, **fields})
-    error = exc_info.value.errors()[0]
-    found = problem_of(error, param_path("p", error["loc"]))
-    return found.code, found.param, found.message
+    refusal = to_invalid_request(exc_info.value.errors(), parent="p")
+    return refusal.code, refusal.param, refusal.message
 
 
-class TestProblemOf:
+class TestToInvalidRequest:
     def test_a_missing_key(self):
         with pytest.raises(ValidationError) as exc_info:
             _Model.model_validate({})
-        error = exc_info.value.errors()[0]
-        found = problem_of(error, "label")
-        assert (found.code, found.message) == ("missing_required_parameter", "Missing required parameter: 'label'.")
+        refusal = to_invalid_request(exc_info.value.errors())
+        assert (refusal.code, refusal.message) == ("missing_required_parameter", "Missing required parameter: 'label'.")
 
     def test_an_unknown_key(self):
-        assert _problem(other=1) == ("unknown_parameter", "p.other", "Unknown parameter: 'p.other'.")
+        assert _refusal(other=1) == ("unknown_parameter", "p.other", "Unknown parameter: 'p.other'.")
 
     @pytest.mark.parametrize(
         ("field", "value", "expected", "got"),
@@ -72,29 +64,25 @@ class TestProblemOf:
             ("inner", [], "an object", "an array"),
             ("names", "a", "an array", "a string"),
             ("count", True, "an integer", "a boolean"),
+            ("label", None, "a string", "a null"),
+            ("label", 1.5, "a string", "a number"),
+            ("label", {}, "a string", "an object"),
         ],
     )
     def test_a_wrong_type_says_what_it_expected_and_what_it_got(self, field, value, expected, got):
-        code, param, message = _problem(**{field: value})
+        code, param, message = _refusal(**{field: value})
         assert (code, param) == ("invalid_type", f"p.{field}")
         assert message == f"Invalid type for 'p.{field}': expected {expected}, but got {got} instead."
 
-    def test_a_list_says_what_it_holds_when_the_caller_knows(self):
-        with pytest.raises(ValidationError) as exc_info:
-            _Model.model_validate({"label": "x", "names": "a"})
-        error = exc_info.value.errors()[0]
-        found = problem_of(error, "p.names", list_of="strings")
-        assert found.message == "Invalid type for 'p.names': expected an array of strings, but got a string instead."
-
     def test_an_unknown_tag_names_the_type_and_the_tags_it_takes(self):
-        assert _problem(shape={"type": "star"}) == (
+        assert _refusal(shape={"type": "star"}) == (
             "invalid_value",
             "p.shape.type",
             "Invalid value: 'star'. Supported values are: 'circle' and 'square'.",
         )
 
     def test_a_missing_tag_is_a_missing_type(self):
-        assert _problem(shape={}) == (
+        assert _refusal(shape={}) == (
             "missing_required_parameter",
             "p.shape.type",
             "Missing required parameter: 'p.shape.type'.",
@@ -112,8 +100,8 @@ class TestProblemOf:
 
         with pytest.raises(ValidationError) as exc_info:
             Lax.model_validate({field: value})
-        found = first_problem(exc_info.value.errors())
-        assert (found.code, found.message) == (
+        refusal = to_invalid_request(exc_info.value.errors())
+        assert (refusal.code, refusal.message) == (
             "invalid_type",
             f"Invalid type for '{field}': expected {expected}, but got a string instead.",
         )
@@ -126,33 +114,33 @@ class TestProblemOf:
 
         with pytest.raises(ValidationError) as exc_info:
             Whole.model_validate({})
-        found = first_problem(exc_info.value.errors())
-        assert (found.code, found.param, found.message) == (None, None, "Needs more.")
+        refusal = to_invalid_request(exc_info.value.errors())
+        assert (refusal.code, refusal.param, refusal.message) == (None, None, "Needs more.")
 
-    def test_the_first_problem_drops_where_the_data_came_from(self):
+    def test_the_param_leaves_out_where_the_data_came_from(self):
         with pytest.raises(ValidationError) as exc_info:
             _Model.model_validate({})
         errors = [{**exc_info.value.errors()[0], "loc": ("body", "label")}]
-        assert first_problem(errors, drop=1).param == "label"
-        assert first_problem(errors, "p", drop=1).param == "p.label"
+        assert to_invalid_request(errors, loc_start=1).param == "label"
+        assert to_invalid_request(errors, parent="p", loc_start=1).param == "p.label"
 
     def test_an_empty_string(self):
-        code, _, message = _problem(label="")
+        code, _, message = _refusal(label="")
         assert code == "empty_string"
         assert message.endswith("Expected a string with minimum length 1, but got an empty string instead.")
 
     def test_an_integer_below_its_minimum(self):
-        assert _problem(count=0) == (
+        assert _refusal(count=0) == (
             "integer_below_min_value",
             "p.count",
             "Invalid 'p.count': integer below minimum value. Expected a value >= 1, but got 0 instead.",
         )
 
     def test_a_number_below_its_minimum_is_not_called_an_integer(self):
-        assert _problem(ratio=0)[0] == "invalid_value"
+        assert _refusal(ratio=0)[0] == "invalid_value"
 
     def test_a_pattern_mismatch(self):
-        code, param, message = _problem(inner={"name": "A"})
+        code, param, message = _refusal(inner={"name": "A"})
         assert (code, param) == ("invalid_value", "p.inner.name")
         assert message == (
             "Invalid 'p.inner.name': string does not match pattern. Expected a string that matches the pattern "
@@ -161,7 +149,7 @@ class TestProblemOf:
 
 
 class TestUnions:
-    """Pydantic reports a union's every member; the client gets one problem, about the field."""
+    """Pydantic reports a union's every member; the client gets one refusal, about the field."""
 
     class _Fields(BaseModel):
         text: str | list[dict] | None = None
@@ -179,14 +167,14 @@ class TestUnions:
     def test_the_field_is_named_with_everything_it_takes(self, fields, param, expected, got):
         with pytest.raises(ValidationError) as exc_info:
             self._Fields.model_validate(fields)
-        found = first_problem(exc_info.value.errors())
-        assert (found.param, found.code) == (param, "invalid_type")
-        assert found.message == f"Invalid type for {param!r}: expected {expected}, but got {got} instead."
+        refusal = to_invalid_request(exc_info.value.errors())
+        assert (refusal.param, refusal.code) == (param, "invalid_type")
+        assert refusal.message == f"Invalid type for {param!r}: expected {expected}, but got {got} instead."
 
 
 class TestCreateErrorResponse:
     def test_a_refusal_keeps_its_param_and_code(self):
-        error = create_error_response(InvalidRequestError(missing("a.b")))
+        error = create_error_response(missing_parameter("a.b"))
         assert error._http_status == 400
         assert error.error.model_dump() == {
             "message": "Missing required parameter: 'a.b'.",
@@ -195,7 +183,7 @@ class TestCreateErrorResponse:
             "code": "missing_required_parameter",
         }
 
-    def test_a_pydantic_error_is_its_first_problem(self):
+    def test_a_pydantic_error_is_its_first_refusal(self):
         with pytest.raises(ValidationError) as exc_info:
             _Model.model_validate({})
         error = create_error_response(exc_info.value).error
@@ -211,20 +199,3 @@ class TestParamPath:
 
     def test_union_members_are_left_out(self):
         assert param_path("p", ("allowed_tools", "object", "foo"), {"object"}) == "p.allowed_tools.foo"
-
-
-class TestGiven:
-    @pytest.mark.parametrize(
-        ("value", "kind"),
-        [
-            (None, "a null"),
-            (True, "a boolean"),
-            (1, "an integer"),
-            (1.5, "a number"),
-            ("a", "a string"),
-            ([], "an array"),
-            ({}, "an object"),
-        ],
-    )
-    def test_names_the_kind_of_value(self, value, kind):
-        assert given(value) == kind

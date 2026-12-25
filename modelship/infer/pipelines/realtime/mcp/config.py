@@ -5,6 +5,7 @@ from collections.abc import Collection
 
 from modelship.openai.mcp.egress import https_problem
 from modelship.openai.protocol.realtime import McpTool, RealtimeError, Tool
+from modelship.openai.utils.openai_errors import InvalidRequestError, missing_parameter
 
 _REDACTED = "<redacted>"
 
@@ -17,8 +18,10 @@ def check_tools(tools: list[Tool], configured: Collection[str]) -> RealtimeError
         if not isinstance(tool, McpTool):
             continue
         where = f"session.tools[{index}]"
-        if (problem := tool.problem(where, label_only=True)) is not None:
-            return RealtimeError(message=problem.message, code=problem.code, param=problem.param)
+        try:
+            tool.check_keys(where, needs_server=False)
+        except InvalidRequestError as exc:
+            return RealtimeError.refusal(exc)
         if tool.server_label in labels:
             return RealtimeError(
                 message=f"Duplicate MCP tool server_label {tool.server_label!r}. Each MCP tool must have a unique "
@@ -48,10 +51,7 @@ def _approval_filters(tool: McpTool, where: str) -> RealtimeError | None:
     for key in ("always", "never"):
         given = getattr(setting, key)
         if given is not None and given.tool_names is None:
-            param = f"{where}.require_approval.{key}.tool_names"
-            return RealtimeError(
-                message=f"Missing required parameter: {param!r}.", code="missing_required_parameter", param=param
-            )
+            return RealtimeError.refusal(missing_parameter(f"{where}.require_approval.{key}.tool_names"))
     return None
 
 

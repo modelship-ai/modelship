@@ -33,7 +33,6 @@ from modelship.openai.protocol.responses.schemas import (
 from modelship.openai.protocol.usage import UsageInfo
 from modelship.openai.utils.openai_errors import (
     InvalidRequestError,
-    Problem,
     required,
     unsupported_value,
     wrong_type,
@@ -63,7 +62,7 @@ def responses_request_to_chat(request: ResponsesRequest) -> ChatCompletionReques
     context, effort = reasoning.get("context"), reasoning.get("effort")
     for key, value, supported in (("context", context, _REASONING_CONTEXTS), ("effort", effort, _REASONING_EFFORTS)):
         if value is not None and value not in supported:
-            raise InvalidRequestError(unsupported_value(f"reasoning.{key}", value, supported))
+            raise unsupported_value(f"reasoning.{key}", value, supported)
     messages = messages_from_input(request.input, request.instructions)
     if context == "current_turn":
         last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
@@ -199,7 +198,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             call_id = item["call_id"]
             if call_id not in seen_call_ids:
                 message = f"No tool call found for function call output with call_id {call_id}."
-                raise InvalidRequestError(Problem(message, "validation_error", "input"))
+                raise InvalidRequestError(message, param="input", code="validation_error")
             messages.append({"role": "tool", "tool_call_id": call_id, "content": _text_of(item.get("output"))})
         elif itype == "reasoning":
             text = _text_of(item.get("content")) or _text_of(item.get("summary"))
@@ -231,7 +230,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
 
 
 def _bad_compaction(message: str) -> InvalidRequestError:
-    return InvalidRequestError(Problem(message, "invalid_encrypted_content", "input"))
+    return InvalidRequestError(message, param="input", code="invalid_encrypted_content")
 
 
 def mcp_function_name(server_label: str, tool_name: str) -> str:
@@ -334,9 +333,7 @@ def _tool_choice_to_chat(tool_choice: str | dict[str, Any] | None) -> str | dict
         return tool_choice
     if tool_choice.get("type") == "function":
         return {"type": "function", "function": {"name": tool_choice.get("name")}}
-    raise InvalidRequestError(
-        unsupported_value("tool_choice.type", required(tool_choice, "type", "tool_choice"), ("function",))
-    )
+    raise unsupported_value("tool_choice.type", required(tool_choice, "type", "tool_choice"), ("function",))
 
 
 def _response_format_from_text(text: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -347,7 +344,7 @@ def _response_format_from_text(text: dict[str, Any] | None) -> dict[str, Any] | 
     if not fmt:
         return None
     if not isinstance(fmt, dict):
-        raise InvalidRequestError(wrong_type("text.format", "an object", fmt))
+        raise wrong_type("text.format", "an object", fmt)
     ftype = required(fmt, "type", "text.format")
     if ftype == "json_schema":
         # Responses flattens name/schema/strict; chat nests them under json_schema.
@@ -355,7 +352,7 @@ def _response_format_from_text(text: dict[str, Any] | None) -> dict[str, Any] | 
         return {"type": "json_schema", "json_schema": nested}
     if ftype in ("json_object", "text"):
         return {"type": ftype}
-    raise InvalidRequestError(unsupported_value("text.format.type", ftype, ("text", "json_object", "json_schema")))
+    raise unsupported_value("text.format.type", ftype, ("text", "json_object", "json_schema"))
 
 
 # ---------------------------------------------------------------------------
