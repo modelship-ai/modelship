@@ -174,7 +174,7 @@ An unsatisfiable deploy pends. Ray Serve's slow-start warning lists only the rep
 | `modelship/openai/api.py` | FastAPI gateway with OpenAI endpoints |
 | `modelship/openai/app.py` | The gateway's FastAPI app: CORS, the request body limit, how errors are rendered |
 | `modelship/openai/gateway_call.py` | One gateway request on its way to a model (`GatewayCall`), refusals (`GatewayError`) and recording how it ended |
-| `modelship/openai/utils/openai_errors.py` | The refusal of a client's request, `InvalidRequestError` (`message`, `param`, OpenAI's `code`), and one function per kind that makes it |
+| `modelship/openai/utils/openai_errors.py` | The refusal of a client's request, `InvalidRequestError` (`message`, `param`, OpenAI's `code`), with a constructor for each kind that several checks share |
 | `modelship/openai/utils/validation_errors.py` | Turns pydantic's errors about a request into an `InvalidRequestError` |
 | `modelship/openai/replies.py` | A model call's stream turned into the HTTP reply: an error, a whole response or SSE frames |
 | `modelship/openai/responses/` | The `/v1/responses` paths: the turn, what runs it, its storage, the WebSocket transport and stored responses, for the gateway; background runs, for the Responses app |

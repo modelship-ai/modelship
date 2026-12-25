@@ -58,7 +58,7 @@ class McpEntry(BaseModel):
         Without *needs_server* an entry may name no server: it is then the label of one a listing is kept for."""
         hosted = next((key for key in _HOSTED if getattr(self, key) is not None), None)
         if self.server_url is None and hosted is not None:
-            raise _unsupported(f"{param}.{hosted}", _HOSTED[hosted])
+            raise InvalidRequestError.unsupported_parameter(f"{param}.{hosted}", _HOSTED[hosted])
         if self.server_url is None and needs_server:
             raise InvalidRequestError(
                 f"Missing mutually exclusive parameters: {param!r}. Ensure you are providing exactly one of: "
@@ -74,16 +74,16 @@ class McpEntry(BaseModel):
                 code="mutually_exclusive_parameters",
             )
         if self.defer_loading:
-            raise _unsupported(f"{param}.defer_loading", "'defer_loading' is not supported.")
+            raise InvalidRequestError.unsupported_parameter(
+                f"{param}.defer_loading", "'defer_loading' is not supported."
+            )
         if self.allowed_callers is not None:
-            raise _unsupported(f"{param}.allowed_callers", "'allowed_callers' is not supported.")
+            raise InvalidRequestError.unsupported_parameter(
+                f"{param}.allowed_callers", "'allowed_callers' is not supported."
+            )
         if self.authorization is not None and any(key.lower() == "authorization" for key in self.headers or {}):
             message = "Cannot specify both 'authorization' parameter and 'Authorization' header."
             raise InvalidRequestError(message, param="headers")
-
-
-def _unsupported(param: str, message: str) -> InvalidRequestError:
-    return InvalidRequestError(message, param=param, code="unsupported_parameter")
 
 
 class ResponsesMcpEntry(McpEntry):

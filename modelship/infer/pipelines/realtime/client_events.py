@@ -6,7 +6,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from modelship.openai.protocol.realtime import CLIENT_EVENTS, ClientEvent, RealtimeError
-from modelship.openai.utils.openai_errors import missing_parameter, unsupported_value
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.openai.utils.validation_errors import to_invalid_request
 
 
@@ -33,7 +33,7 @@ def parse_event(text: str, accepted: list[str]) -> ClientEvent | RealtimeError:
 
 def unsupported_type(given: str, accepted: list[str]) -> RealtimeError:
     """The error for an event of type *given*, which the session doesn't take."""
-    return RealtimeError.refusal(unsupported_value("type", given, accepted))
+    return RealtimeError.refusal(InvalidRequestError.unsupported_value("type", given, accepted))
 
 
 def _invalid(error: ValidationError, sent: dict[str, Any], accepted: list[str]) -> RealtimeError:
@@ -46,7 +46,7 @@ def _invalid(error: ValidationError, sent: dict[str, Any], accepted: list[str]) 
         if first["type"] == "union_tag_invalid":
             return unsupported_type(str(first.get("ctx", {}).get("tag")), accepted)
         if first["type"] == "union_tag_not_found":
-            return RealtimeError.refusal(missing_parameter("type"))
+            return RealtimeError.refusal(InvalidRequestError.missing("type"))
         return RealtimeError(message='An event is a JSON object with a "type".')
     return RealtimeError.refusal(to_invalid_request(errors, sent))
 

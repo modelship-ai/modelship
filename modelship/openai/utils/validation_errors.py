@@ -13,9 +13,6 @@ from pydantic_core import ErrorDetails
 from modelship.openai.utils.openai_errors import (
     InvalidRequestError,
     listed,
-    missing_parameter,
-    unsupported_value,
-    wrong_type,
 )
 
 _NOT_JSON = (
@@ -54,7 +51,7 @@ def to_invalid_request(errors: Sequence[ErrorDetails], sent: Any, *, parent: str
     same_field = [error for path, error in candidates if path == param]
     if all(error["type"] in _EXPECTED_TYPE for error in same_field):
         expected = list(dict.fromkeys(_EXPECTED_TYPE[error["type"]] for error in same_field))
-        return wrong_type(param, listed(expected, "or"), same_field[0]["input"])
+        return InvalidRequestError.wrong_type(param, listed(expected, "or"), same_field[0]["input"])
     return _invalid_field(same_field[0], param)
 
 
@@ -99,7 +96,7 @@ def _invalid_field(error: ErrorDetails, param: str) -> InvalidRequestError:
     kind, value, ctx = error["type"], error["input"], error.get("ctx", {})
     minimum = ctx.get("ge")
     if kind == "missing":
-        return missing_parameter(param)
+        return InvalidRequestError.missing(param)
     if kind == "extra_forbidden":
         return InvalidRequestError(f"Unknown parameter: {param!r}.", param=param, code="unknown_parameter")
     # pydantic names a tag that a function computes `_shape()`; the client sent no such field
@@ -123,7 +120,7 @@ def _invalid_field(error: ErrorDetails, param: str) -> InvalidRequestError:
         )
         return InvalidRequestError(message, param=param, code="integer_below_min_value")
     if kind == "literal_error":
-        return unsupported_value(param, value, _unquoted(ctx.get("expected"), r", | or "))
+        return InvalidRequestError.unsupported_value(param, value, _unquoted(ctx.get("expected"), r", | or "))
     if not param:
         # a check on the whole input, which names no field: its own words
         return InvalidRequestError(error["msg"].removeprefix("Value error, "))
@@ -136,8 +133,8 @@ def _invalid_tag(error: ErrorDetails, param: str) -> InvalidRequestError:
     [field] = _unquoted(ctx.get("discriminator"), ", ")
     tag_param = f"{param}.{field}"
     if error["type"] == "union_tag_not_found":
-        return missing_parameter(tag_param)
-    return unsupported_value(tag_param, ctx.get("tag"), _unquoted(ctx.get("expected_tags"), ", "))
+        return InvalidRequestError.missing(tag_param)
+    return InvalidRequestError.unsupported_value(tag_param, ctx.get("tag"), _unquoted(ctx.get("expected_tags"), ", "))
 
 
 def _unquoted(names: object, separator: str) -> list[str]:

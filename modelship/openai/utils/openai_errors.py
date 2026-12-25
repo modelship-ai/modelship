@@ -10,7 +10,8 @@ from typing import Any
 
 
 class InvalidRequestError(ValueError):
-    """A request the client has to change. A ``ValueError``, so it is a 400 wherever it surfaces."""
+    """A request the client has to change. A ``ValueError``, so it is a 400 wherever it surfaces. The class methods make
+    the kinds that several checks share."""
 
     def __init__(self, message: str, param: str | None = None, code: str | None = None):
         super().__init__(message, param, code)
@@ -21,31 +22,33 @@ class InvalidRequestError(ValueError):
     def __str__(self) -> str:
         return self.message
 
+    @classmethod
+    def missing(cls, param: str) -> InvalidRequestError:
+        return cls(f"Missing required parameter: {param!r}.", param=param, code="missing_required_parameter")
 
-def missing_parameter(param: str) -> InvalidRequestError:
-    return InvalidRequestError(
-        f"Missing required parameter: {param!r}.", param=param, code="missing_required_parameter"
-    )
+    @classmethod
+    def wrong_type(cls, param: str, expected: str, value: Any) -> InvalidRequestError:
+        """*expected* is what the field takes, article included: ``"a string or an array"``."""
+        message = f"Invalid type for {param!r}: expected {expected}, but got {_json_type(value)} instead."
+        return cls(message, param=param, code="invalid_type")
 
+    @classmethod
+    def unsupported_value(cls, param: str, value: Any, supported: Sequence[str]) -> InvalidRequestError:
+        names = listed([repr(name) for name in supported], "and")
+        message = f"Invalid value: {value!r}. Supported values are: {names}."
+        return cls(message, param=param, code="invalid_value")
 
-def wrong_type(param: str, expected: str, value: Any) -> InvalidRequestError:
-    """*expected* is what the field takes, article included: ``"a string or an array"``."""
-    message = f"Invalid type for {param!r}: expected {expected}, but got {_json_type(value)} instead."
-    return InvalidRequestError(message, param=param, code="invalid_type")
-
-
-def unsupported_value(param: str, value: Any, supported: Sequence[str]) -> InvalidRequestError:
-    names = listed([repr(name) for name in supported], "and")
-    return InvalidRequestError(
-        f"Invalid value: {value!r}. Supported values are: {names}.", param=param, code="invalid_value"
-    )
+    @classmethod
+    def unsupported_parameter(cls, param: str, message: str) -> InvalidRequestError:
+        """For a field OpenAI takes and modelship doesn't; *message* says so."""
+        return cls(message, param=param, code="unsupported_parameter")
 
 
 def required(fields: Mapping[str, Any], key: str, parent: str) -> Any:
     """The value of *key* in *fields*, the object at the param path *parent*; refuses one that is absent or empty."""
     value = fields.get(key)
     if not value:
-        raise missing_parameter(f"{parent}.{key}")
+        raise InvalidRequestError.missing(f"{parent}.{key}")
     return value
 
 
@@ -53,7 +56,7 @@ def required_string(fields: Mapping[str, Any], key: str, parent: str) -> str:
     """``required``, for a key that takes only a string."""
     value = required(fields, key, parent)
     if not isinstance(value, str):
-        raise wrong_type(f"{parent}.{key}", "a string", value)
+        raise InvalidRequestError.wrong_type(f"{parent}.{key}", "a string", value)
     return value
 
 
@@ -81,9 +84,6 @@ def _json_type(value: Any) -> str:
 __all__ = [
     "InvalidRequestError",
     "listed",
-    "missing_parameter",
     "required",
     "required_string",
-    "unsupported_value",
-    "wrong_type",
 ]

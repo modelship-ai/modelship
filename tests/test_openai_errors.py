@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, ValidationError, model_validator
 
 from modelship.openai.protocol import create_error_response
-from modelship.openai.utils.openai_errors import missing_parameter
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.openai.utils.validation_errors import to_invalid_request
 
 
@@ -162,7 +162,7 @@ class TestUnions:
 
 class TestCreateErrorResponse:
     def test_a_refusal_keeps_its_param_and_code(self):
-        error = create_error_response(missing_parameter("a.b"))
+        error = create_error_response(InvalidRequestError.missing("a.b"))
         assert error._http_status == 400
         assert error.error.model_dump() == {
             "message": "Missing required parameter: 'a.b'.",

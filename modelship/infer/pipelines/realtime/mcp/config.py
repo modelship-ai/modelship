@@ -5,7 +5,7 @@ from collections.abc import Collection
 
 from modelship.openai.mcp.egress import https_problem
 from modelship.openai.protocol.realtime import McpTool, RealtimeError, Tool
-from modelship.openai.utils.openai_errors import InvalidRequestError, missing_parameter
+from modelship.openai.utils.openai_errors import InvalidRequestError
 
 _REDACTED = "<redacted>"
 
@@ -51,7 +51,7 @@ def _approval_filters(tool: McpTool, where: str) -> RealtimeError | None:
     for key in ("always", "never"):
         given = getattr(setting, key)
         if given is not None and given.tool_names is None:
-            return RealtimeError.refusal(missing_parameter(f"{where}.require_approval.{key}.tool_names"))
+            return RealtimeError.refusal(InvalidRequestError.missing(f"{where}.require_approval.{key}.tool_names"))
     return None
 
 

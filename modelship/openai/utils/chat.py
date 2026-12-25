@@ -22,8 +22,6 @@ from modelship.openai.utils.openai_errors import (
     InvalidRequestError,
     required,
     required_string,
-    unsupported_value,
-    wrong_type,
 )
 
 logger = get_logger("openai.utils.chat")
@@ -133,7 +131,7 @@ def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audi
     if isinstance(part, str):
         return {"type": "text", "text": part}
     if not isinstance(part, dict):
-        raise wrong_type(where, "a string or an object", part)
+        raise InvalidRequestError.wrong_type(where, "a string or an object", part)
 
     ptype = required(part, "type", where)
     if ptype in _TEXT_TYPES:
@@ -143,12 +141,12 @@ def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audi
             logger.warning("%s: skipping empty %r part", where, ptype)
             return None
         if not isinstance(text, str):
-            raise wrong_type(f"{where}.{key}", "a string", text)
+            raise InvalidRequestError.wrong_type(f"{where}.{key}", "a string", text)
         return {"type": "text", "text": text}
 
     if ptype in _IMAGE_TYPES:
         if not supports_image:
-            raise _not_supported("image", where)
+            raise InvalidRequestError("This model does not support image input.", param=where)
         url = part_url(part, "image_url", where)
         if url is None:
             logger.warning("%s: skipping empty %r part", where, ptype)
@@ -165,7 +163,7 @@ def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audi
 
     if ptype in _AUDIO_TYPES:
         if not supports_audio:
-            raise _not_supported("audio", where)
+            raise InvalidRequestError("This model does not support audio input.", param=where)
         if part.get(ptype) is None:
             logger.warning("%s: skipping empty %r part", where, ptype)
             return None
@@ -174,12 +172,12 @@ def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audi
             return part
         audio = part["input_audio"]
         if not isinstance(audio, dict):
-            raise wrong_type(f"{where}.input_audio", "an object", audio)
+            raise InvalidRequestError.wrong_type(f"{where}.input_audio", "an object", audio)
         for key in ("data", "format"):
             required_string(audio, key, f"{where}.input_audio")
         return part
 
-    raise unsupported_value(f"{where}.type", ptype, (*_TEXT_TYPES, *_IMAGE_TYPES, *_AUDIO_TYPES))
+    raise InvalidRequestError.unsupported_value(f"{where}.type", ptype, (*_TEXT_TYPES, *_IMAGE_TYPES, *_AUDIO_TYPES))
 
 
 def part_url(part: dict[str, Any], key: str, where: str) -> str | None:
@@ -191,12 +189,8 @@ def part_url(part: dict[str, Any], key: str, where: str) -> str | None:
     if isinstance(value, dict):
         return required_string(value, "url", f"{where}.{key}")
     if not isinstance(value, str):
-        raise wrong_type(f"{where}.{key}", "a string or an object", value)
+        raise InvalidRequestError.wrong_type(f"{where}.{key}", "a string or an object", value)
     return required_string(part, key, where)
-
-
-def _not_supported(kind: str, where: str) -> InvalidRequestError:
-    return InvalidRequestError(f"This model does not support {kind} input.", param=where)
 
 
 async def truncate_messages_to_fit(
