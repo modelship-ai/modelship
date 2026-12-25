@@ -71,6 +71,8 @@ def to_wav(audio: np.ndarray, sample_rate: int) -> bytes:
 def decode_audio(data: bytes, target_sr: int) -> tuple[np.ndarray, float]:
     """Decode audio bytes and resample to `target_sr`. Returns (samples, duration_seconds)."""
     samples, source_sr = sf.read(io.BytesIO(data), dtype="float32")
+    if not np.isfinite(samples).all():
+        raise ValueError("the audio contains NaN or infinite samples")
     if samples.ndim > 1:
         samples = np.mean(samples, axis=1)
     duration_seconds = len(samples) / source_sr

@@ -51,3 +51,12 @@ class TestDecodeAudio:
         assert duration == 1.0
         middle = slice(1000, 15000)
         np.testing.assert_allclose(samples[middle], _tone(TARGET_RATE)[middle] / 2, atol=1e-3)
+
+    @pytest.mark.parametrize("rate", [16000, 24000])
+    @pytest.mark.parametrize("value", [np.nan, np.inf])
+    def test_samples_that_are_not_finite_are_refused(self, rate, value):
+        tone = _tone(rate)
+        tone[10] = value
+
+        with pytest.raises(ValueError, match="NaN or infinite"):
+            decode_audio(_wav(tone, rate), TARGET_RATE)
