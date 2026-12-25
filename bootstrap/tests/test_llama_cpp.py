@@ -1,6 +1,7 @@
 import dataclasses
 import os
 import stat
+import subprocess
 
 import pytest
 
@@ -24,10 +25,11 @@ def release_dir(tmp_path, monkeypatch):
 def _install_build(release_dir: str, mode: int = 0o755) -> str:
     extract_dir = os.path.join(release_dir, "extracted")
     os.makedirs(extract_dir)
-    binary = os.path.join(extract_dir, "llama")
-    open(binary, "w").close()
-    os.chmod(binary, mode)
-    return binary
+    for program in llama_cpp.SERVER.programs:
+        binary = os.path.join(extract_dir, program)
+        open(binary, "w").close()
+        os.chmod(binary, mode)
+    return os.path.join(extract_dir, llama_cpp.SERVER.programs[0])
 
 
 def test_provision_writes_a_wrapper_any_uid_can_run(release_dir):
@@ -35,6 +37,26 @@ def test_provision_writes_a_wrapper_any_uid_can_run(release_dir):
     wrapper = llama_cpp.SERVER.provision(_CPU)
     assert wrapper == os.path.join(release_dir, "llama-server.sh")
     assert stat.S_IMODE(os.stat(wrapper).st_mode) == 0o755
+
+
+def test_the_wrapper_runs_the_program_its_first_argument_names(release_dir):
+    _install_build(release_dir)
+    for program in llama_cpp.SERVER.programs:
+        with open(os.path.join(release_dir, "extracted", program), "w") as f:
+            f.write('#!/bin/sh\necho "$(basename "$0") $*"\n')
+    wrapper = llama_cpp.SERVER.provision(_CPU)
+    for argument, program in (("server", "llama-server"), ("fit-params", "llama-fit-params")):
+        output = subprocess.run(
+            [wrapper, argument, "-m", "a b.gguf"], capture_output=True, text=True, check=True
+        ).stdout
+        assert output == f"{program} -m a b.gguf\n"
+
+
+def test_a_build_missing_a_program_is_not_usable(release_dir):
+    _install_build(release_dir)
+    llama_cpp.SERVER.provision(_CPU)
+    os.remove(os.path.join(release_dir, "extracted", "llama-fit-params"))
+    assert llama_cpp.SERVER.status(_CPU).state is State.MISSING
 
 
 def test_provision_fetches_a_rebuild_of_an_installed_tag(release_dir, monkeypatch):
@@ -137,14 +159,15 @@ def test_provision_fails_when_the_download_fails(release_dir, monkeypatch):
 
 
 def _fake_fetch(fetched: list[str]):
-    """Each archive extracts to the one file its consumer looks for."""
+    """Each archive extracts to the files its consumer looks for."""
 
     def fetch(url, sha256, archive_path, extract_dir, **kwargs):
         name = url.rsplit("/", 1)[1]
         fetched.append(name)
         os.makedirs(extract_dir)
-        target = name.split(f"-{llama_cpp._LLAMA_CPP_TAG}-")[0] + ".so" if name.startswith("libggml-") else "llama"
-        open(os.path.join(extract_dir, target), "w").close()
+        backend = name.split(f"-{llama_cpp._LLAMA_CPP_TAG}-")[0] + ".so"
+        for target in (backend,) if name.startswith("libggml-") else llama_cpp.SERVER.programs:
+            open(os.path.join(extract_dir, target), "w").close()
 
     return fetch
 

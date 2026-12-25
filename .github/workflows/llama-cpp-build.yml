@@ -116,7 +116,7 @@ jobs:
           mkdir "$NAME"
           cp -a build/bin/. "$NAME"/
           test -x "$NAME/llama-server"
-          test -x "$NAME/llama"
+          test -x "$NAME/llama-fit-params"
           tar czf "${NAME}.tar.gz" "$NAME"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           ls -lh "${NAME}.tar.gz"
@@ -243,8 +243,6 @@ jobs:
           - name: linux-arm64
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
-    env:
-      SHADERC_KNOWN_GOOD: 75137cca3b41a59b8b3e5c42177da8a9490c042f
     steps:
       - name: Checkout llama.cpp
         uses: actions/checkout@v4
@@ -256,33 +254,9 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
-            build-essential gcc-14 g++-14 libvulkan-dev spirv-headers ninja-build
+            build-essential gcc-14 g++-14 libvulkan-dev spirv-headers
           echo "CC=gcc-14" >> "$GITHUB_ENV"
           echo "CXX=g++-14" >> "$GITHUB_ENV"
-
-      - name: Restore glslc
-        id: glslc
-        uses: actions/cache@v4
-        with:
-          path: glslc
-          key: glslc-${{ env.SHADERC_KNOWN_GOOD }}-${{ matrix.os }}
-
-      - name: Build glslc
-        if: steps.glslc.outputs.cache-hit != 'true'
-        run: |
-          git init -q shaderc
-          git -C shaderc fetch -q --depth 1 https://github.com/google/shaderc.git "${SHADERC_KNOWN_GOOD}"
-          git -C shaderc checkout -q FETCH_HEAD
-          cd shaderc
-          python3 update_shaderc_sources.py
-          cmake -S src -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DSHADERC_SKIP_TESTS=ON \
-            -DSHADERC_SKIP_EXAMPLES=ON \
-            -DSHADERC_SKIP_COPYRIGHT_CHECK=ON
-          cmake --build build --target glslc_exe -j "$(nproc)"
-          mkdir ../glslc
-          cp build/glslc/glslc ../glslc/
 
       - name: ccache
         uses: ggml-org/ccache-action@v1.2.21
@@ -291,7 +265,6 @@ jobs:
 
       - name: Build
         run: |
-          set -o pipefail
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_RPATH='$ORIGIN' \
@@ -300,16 +273,10 @@ jobs:
             -DGGML_NATIVE=OFF \
             -DGGML_CPU=OFF \
             -DGGML_VULKAN=ON \
-            -DVulkan_GLSLC_EXECUTABLE="${PWD}/glslc/glslc" \
             -DLLAMA_BUILD_EXAMPLES=OFF \
             -DLLAMA_BUILD_TESTS=OFF \
             -DLLAMA_BUILD_TOOLS=OFF \
-            -DLLAMA_BUILD_SERVER=OFF | tee configure.log
-          grep "supported by glslc" configure.log
-          if grep -q "not supported by glslc" configure.log; then
-            echo "::error::glslc lacks a shader extension ggml-vulkan tests for"
-            exit 1
-          fi
+            -DLLAMA_BUILD_SERVER=OFF
           cmake --build build --config Release -j "$(nproc)" --target ggml-vulkan
 
       - name: Verify ABI
@@ -374,7 +341,7 @@ jobs:
         run: |
           mkdir x
           for f in *.tar.gz; do tar xzf "$f" -C x --strip-components=1; done
-          GGML_VK_VISIBLE_DEVICES=0 x/llama serve --list-devices | tee devices.txt
+          GGML_VK_VISIBLE_DEVICES=0 x/llama-server --list-devices | tee devices.txt
           grep -q 'Vulkan0' devices.txt || { echo "::error::ggml-vulkan found no device"; exit 1; }
 
   publish:

@@ -93,7 +93,7 @@ def main() -> int:
 
     args = [
         binary,
-        "serve",
+        "server",
         "--host",
         "0.0.0.0",
         "--port",

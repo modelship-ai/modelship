@@ -558,8 +558,8 @@ MODEL_CONFIGS: dict[str, dict] = {
     },
     "forced-tools-llama-server": {
         "name": "forced-tools-llama-server",
-        # Qwen3.5 ignores a named or required tool_choice on llama-server (it picks the tool it likes, b12981); Qwen3's
-        # JSON tool format honours it, so the tests that force a call run on this one.
+        # Qwen3.5 doesn't always follow a named tool_choice on llama-server and ignores `required` (b13710); Qwen3's
+        # JSON tool format honours both, so the tests that force a call run on this one.
         "model": "lmstudio-community/Qwen3-0.6B-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",

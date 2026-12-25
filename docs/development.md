@@ -67,7 +67,7 @@ The following environment variables are set in the dev image with sensible defau
 | `MSHIP_GATEWAY_MAX_REPLICAS` | `4` | Most replicas each API gateway autoscales up to (`--gateway-max-replicas`). |
 | `MSHIP_GATEWAY_TARGET_ONGOING_REQUESTS` | `64` | Ongoing requests per gateway replica that autoscaling aims for (`--gateway-target-ongoing-requests`). A streamed response counts until it ends. |
 | `MSHIP_GATEWAY_MAX_ONGOING_REQUESTS` | `1024` | Per-replica Ray Serve concurrency cap for the gateway (`--gateway-max-ongoing-requests`). The gateway holds a slot for the whole lifetime of each streamed response, so a low cap throttles before the engine does. |
-| `MSHIP_LLAMA_SERVER_BIN` | `/opt/mship/bin/llama-server.sh` in the Dev Container (unset otherwise) | Unified `llama` executable used by the `llama_server` loader and its preflight; see [llama-server binary](#llama-server-binary-llama_server-loader). |
+| `MSHIP_LLAMA_SERVER_BIN` | `/opt/mship/bin/llama-server.sh` in the Dev Container (unset otherwise) | Wrapper of the `llama-server` and `llama-fit-params` executables used by the `llama_server` loader and its preflight; see [llama-server binary](#llama-server-binary-llama_server-loader). |
 | `MSHIP_SD_SERVER_BIN` | `/opt/mship/bin/sd-server.sh` in the Dev Container (unset otherwise) | `sd-server` executable used by the `stable_diffusion_cpp` loader; see [sd-server binary](#sd-server-binary-stable_diffusion_cpp-loader). |
 | `MSHIP_ESPEAK_NG_LIB` | `/opt/mship/espeak-ng/libespeak-ng.so` in the Dev Container (unset otherwise) | libespeak-ng the Kokoro frontend phonemizes with; see [espeak-ng library](#espeak-ng-library-kokoro-text-to-speech). |
 | `MSHIP_ESPEAK_NG_DATA` | `/opt/mship/espeak-ng/espeak-ng-data` in the Dev Container (unset otherwise) | The `espeak-ng-data` directory compiled with that library. |
@@ -123,17 +123,19 @@ uv run python -m modelship.launcher start
 
 ## llama-server binary (`llama_server` loader)
 
-The `llama_server` loader and its preflight both invoke the unified `llama` binary (`llama serve` / `llama fit-params`) found via `MSHIP_LLAMA_SERVER_BIN` — the env var name predates the binary's unification and stuck. `mship bootstrap` provisions it (downloaded, sha256-verified, cached under `$MSHIP_HOME/builds/<variant>/llama.cpp/`) and `mship deploy` points the env var at its wrapper script — see `bootstrap/mship_bootstrap/llama_cpp.py` and its `_SERVER_BUILDS` table. These are modelship's own builds of one llama.cpp tag for every platform it ships, published to [`modelship-ai/engine-builds`](https://github.com/modelship-ai/engine-builds) by `.github/workflows/llama-cpp-build.yml`, so every node in a cluster runs the identical binary. The `cuda` and `vulkan` variants add their ggml backend (`libggml-cuda.so`, `libggml-vulkan.so`) beside it, from its `_GGML_BACKENDS` table. The `thin` variant ships no binary at all — it never loads a model.
+The `llama_server` loader and its preflight run llama.cpp's `llama-server` and `llama-fit-params` through one wrapper script, found via `MSHIP_LLAMA_SERVER_BIN`: its first argument names the program (`llama-server.sh server …`, `llama-server.sh fit-params …`). modelship never runs the unified `llama` binary, whose `llama serve` hands the model to a background service shared by the whole machine. `mship bootstrap` provisions it (downloaded, sha256-verified, cached under `$MSHIP_HOME/builds/<variant>/llama.cpp/`) and `mship deploy` points the env var at its wrapper script — see `bootstrap/mship_bootstrap/llama_cpp.py` and its `_SERVER_BUILDS` table. These are modelship's own builds of one llama.cpp tag for every platform it ships, published to [`modelship-ai/engine-builds`](https://github.com/modelship-ai/engine-builds) by `.github/workflows/llama-cpp-build.yml`, so every node in a cluster runs the identical binary. The `cuda` and `vulkan` variants add their ggml backend (`libggml-cuda.so`, `libggml-vulkan.so`) beside it, from its `_GGML_BACKENDS` table. The `thin` variant ships no binary at all — it never loads a model.
 
 The published images run that same bootstrap at build time, so they arrive preconfigured. The `dev` target does **not** run it, but the Dev Container fetches it for you: `.devcontainer/provision-servers.sh` runs from `postCreateCommand`, importing `bootstrap/mship_bootstrap/llama_cpp.py` and `sd_cpp.py` straight from source (they're stdlib-only) to reuse their fetch/verify logic against the `cuda` variant, and `MSHIP_LLAMA_SERVER_BIN` and `MSHIP_SD_SERVER_BIN` are preset (via `remoteEnv`) to the stable symlinks it leaves at `$MSHIP_HOME/bin/llama-server.sh` and `$MSHIP_HOME/bin/sd-server.sh`. Building and running the dev image manually still skips this — set `MSHIP_LLAMA_SERVER_BIN` yourself, run that script, or run `mship bootstrap` inside it, to exercise the `llama_server` loader there.
 
-For a platform outside that table, or to use a different llama.cpp build than the pinned one, download a build from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) and extract it. The raw `llama` binary does **not** run standalone — it dynamically links the `libggml*`/`libllama*` libraries that ship as sibling files in the same archive, so point `MSHIP_LLAMA_SERVER_BIN` at a small wrapper that puts the extracted directory on the loader path:
+For a platform outside that table, or to use a different llama.cpp build than the pinned one, download a build from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) and extract it. Point `MSHIP_LLAMA_SERVER_BIN` at a small wrapper that runs the program its first argument names, with the extracted directory, where the libraries are, on the loader path:
 
 ```bash
 #!/bin/sh
 # llama-server.sh — use DYLD_LIBRARY_PATH instead on macOS
 export LD_LIBRARY_PATH="/path/to/extracted${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec /path/to/extracted/llama "$@"
+program="$1"
+shift
+exec "/path/to/extracted/llama-$program" "$@"
 ```
 
 ```bash

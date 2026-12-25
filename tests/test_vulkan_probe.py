@@ -352,7 +352,7 @@ def test_the_probe_agrees_with_llama_cpp():
     assert binary is not None
     env = {k: v for k, v in os.environ.items() if k != "GGML_VK_VISIBLE_DEVICES"}
     listed = subprocess.run(
-        [binary[1].strip(), "serve", "--list-devices"], capture_output=True, text=True, env=env, check=True
+        [binary[1].strip(), "server", "--list-devices"], capture_output=True, text=True, env=env, check=True
     ).stdout
     rows = _LIST_DEVICES_ROW.findall(listed)
 

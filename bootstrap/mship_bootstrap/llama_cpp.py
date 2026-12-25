@@ -1,5 +1,8 @@
-"""llama.cpp's pinned build: the unified `llama` binary the llama_server loader runs, plus the ggml backend a GPU
-variant adds beside it. `server_build` provisions it."""
+"""llama.cpp's pinned build: the `llama-server` the llama_server loader runs and the `llama-fit-params` its preflight
+runs, plus the ggml backend a GPU variant adds beside them. `server_build` provisions it.
+
+The wrapper runs them as `llama-server.sh server …` and `llama-server.sh fit-params …`, never through the unified
+`llama` binary, whose `serve` hands the model to a background service shared by the whole machine."""
 
 from __future__ import annotations
 
@@ -101,7 +104,8 @@ SERVER = ArchiveServer(
     loader="llama_server",
     folder="llama.cpp",
     release=_LLAMA_CPP_RELEASE,
-    binary="llama",
+    programs=("llama-server", "llama-fit-params"),
+    program_prefix="llama-",
     wrapper="llama-server.sh",
     env_var="MSHIP_LLAMA_SERVER_BIN",
     build=_build,

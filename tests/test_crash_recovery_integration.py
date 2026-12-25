@@ -76,7 +76,7 @@ class TestVllmCrashRecovery:
 
 
 def _kill_llama_server(gguf: str, spared: set[int], deadline_s: float = 30) -> int:
-    """SIGKILL the `llama serve` subprocess serving `gguf`, skipping pids in `spared`; returns its pid."""
+    """SIGKILL the `llama-server` subprocess serving `gguf`, skipping pids in `spared`; returns its pid."""
     import psutil
 
     end = time.time() + deadline_s
@@ -86,11 +86,16 @@ def _kill_llama_server(gguf: str, spared: set[int], deadline_s: float = 30) -> i
                 cmdline = proc.cmdline()
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
-            if cmdline[1:2] == ["serve"] and gguf in " ".join(cmdline) and proc.pid not in spared:
+            if (
+                cmdline[:1]
+                and os.path.basename(cmdline[0]) == "llama-server"
+                and gguf in " ".join(cmdline)
+                and proc.pid not in spared
+            ):
                 proc.kill()
                 return proc.pid
         time.sleep(1)
-    pytest.fail(f"Could not find a new llama serve subprocess for {gguf} within the deadline")
+    pytest.fail(f"Could not find a new llama-server subprocess for {gguf} within the deadline")
 
 
 @pytest.mark.integration

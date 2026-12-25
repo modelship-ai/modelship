@@ -37,6 +37,7 @@ class ServerProcess:
         self._log_lock = threading.Lock()
         self._recent_log_lines: deque[str] = deque(maxlen=_RECENT_LOG_LINES)
         self._stopping = False
+        self._kill_reason: str | None = None
 
     async def launch(self, args: list[str], *, cwd: str | None = None, env: Mapping[str, str] | None = None) -> None:
         """`env` replaces the inherited environment when given."""
@@ -106,8 +107,15 @@ class ServerProcess:
         rc = proc.wait()
         if self._stopping:
             return
-        logger.error("%s for '%s' exited unexpectedly (rc=%s)", self.label, self.model_name, rc)
-        self._on_exit(f"{self.label} exited (rc={rc})")
+        reason = self._kill_reason or f"{self.label} exited (rc={rc})"
+        logger.error("%s for '%s' is gone: %s", self.label, self.model_name, reason)
+        self._on_exit(reason)
+
+    def kill(self, reason: str) -> None:
+        """SIGKILL a server that runs but no longer works; the exit watch gives `on_exit` this reason."""
+        if self.proc is not None:
+            self._kill_reason = reason
+            self.proc.kill()
 
     def stop(self) -> None:
         """SIGTERM, then SIGKILL after 10 s from a thread; never blocks."""
