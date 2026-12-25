@@ -22,7 +22,7 @@ class VoiceDetector:
     in that, resampled on its own. One call at a time."""
 
     def __init__(self, model: SileroModel, rate: int, start_ms: float, wake: WakeStream | None = None) -> None:
-        # modelship.utils.audio imports librosa, which only a replica running server VAD needs
+        # modelship.utils.audio imports soxr and soundfile, which the thin variant doesn't install
         from modelship.utils.audio import StreamResampler
 
         self.rate = rate
