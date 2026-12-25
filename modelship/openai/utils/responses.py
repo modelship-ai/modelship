@@ -6,16 +6,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from pydantic import ValidationError
-
 from modelship.openai import compaction_crypto
 from modelship.openai.protocol import (
     ChatCompletionRequest,
-    ErrorResponse,
     ResponseObject,
     ResponsesRequest,
     UsageInfo,
-    create_error_response,
 )
 from modelship.openai.protocol.responses.adapter import (
     _status_for,
@@ -111,9 +107,3 @@ def build_compaction(*, summary_items: list[Any], usage: UsageInfo) -> CompactRe
     ``id``/``created_at`` are freshly minted; a compaction result is never persisted."""
     encrypted_content = compaction_crypto.encrypt_items(summary_items)
     return CompactResource(output=[CompactionItem(encrypted_content=encrypted_content)], usage=_usage_from_chat(usage))
-
-
-def responses_validation_error(exc: ValidationError) -> ErrorResponse:
-    """400 for a pydantic ``ValidationError`` surfaced by ``responses_request_to_chat``,
-    same shape as every other rejection."""
-    return create_error_response(message=str(exc), err_type="invalid_request_error")

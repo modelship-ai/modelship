@@ -44,20 +44,21 @@ from modelship.openai.protocol import (
     create_error_response,
     frame_sse,
 )
-from modelship.openai.protocol.responses.adapter import UnsupportedResponsesFeatureError
 from modelship.openai.protocol.responses.streaming import with_error_events
 from modelship.openai.realtime_relay import ServePipelineSession, serve_relay
 from modelship.openai.replies import reply, responses_failure_frames
 from modelship.openai.responses import stored_responses
 from modelship.openai.responses.background_stream import follow
 from modelship.openai.responses.errors import background_store_false_error
-from modelship.openai.responses.history import StoreHistory, as_input_items, resolve_previous
+from modelship.openai.responses.history import StoreHistory, resolve_previous
+from modelship.openai.responses.input_items import client_input_items
 from modelship.openai.responses.targets import TurnTargets
 from modelship.openai.responses.turn import ResponsesTurn
 from modelship.openai.responses.websocket import ResponsesSocket
 from modelship.openai.uploads import read_uploads
 from modelship.openai.utils import affinity
 from modelship.openai.utils.audio import transcript_render_plan
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.openai.utils.responses import (
     build_compaction,
     build_summarization_request,
@@ -348,7 +349,7 @@ class ModelshipAPI:
     @app.post("/v1/responses/compact")
     async def compact_response(self, request: CompactRequest, raw_request: Request):
         async with self._gateway_call(request.model, "compact_response", raw_request) as call:
-            items = as_input_items(request.input) if request.input is not None else []
+            items = client_input_items(request.input) if request.input is not None else []
             if request.previous_response_id is not None:
                 history = await resolve_previous(self._state_store, call.identity, request.previous_response_id)
                 items = [*history.items, *items]
@@ -367,10 +368,8 @@ class ModelshipAPI:
 
             try:
                 chat_request = build_summarization_request(request.model, items, request.instructions)
-            except UnsupportedResponsesFeatureError as e:
-                raise GatewayError(
-                    create_error_response(str(e), err_type="invalid_request_error"), "validation_error"
-                ) from None
+            except InvalidRequestError as e:
+                raise GatewayError(create_error_response(e), "validation_error") from None
 
             session = affinity.chat_key(chat_request, call.identity)
             stream = call.handle.generate.options(stream=True, session_id=session).remote(chat_request, call.context)

@@ -105,3 +105,14 @@ class TestRefusals:
 
         assert isinstance(prepared, ErrorResponse)
         assert prepared.error.type == "invalid_request_error"
+
+    @pytest.mark.asyncio
+    async def test_content_a_responses_request_may_not_send_is_named_by_its_input(self):
+        # the refusal is of a chat message the adapter built, which the client never sent
+        image = {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+        request = ResponsesRequest(model="m", input=[{"role": "user", "content": [image]}])
+
+        prepared = await _Infer()._prepare_responses(request, RawRequestProxy({}))
+
+        assert isinstance(prepared, ErrorResponse)
+        assert (prepared.error.message, prepared.error.param) == ("This model does not support image input.", "input")

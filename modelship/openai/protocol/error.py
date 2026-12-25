@@ -8,6 +8,7 @@ from pydantic import PrivateAttr, ValidationError
 
 from modelship.logging import get_logger, request_id_var
 from modelship.openai.protocol.base import OpenAIBaseModel
+from modelship.openai.utils.openai_errors import InvalidRequestError
 
 logger = get_logger("openai.protocol.error")
 
@@ -37,7 +38,9 @@ def create_error_response(
     param: str | None = None,
     code: str | None = None,
 ) -> ErrorResponse:
-    if isinstance(message, Exception):
+    if isinstance(message, InvalidRequestError):
+        message, param, code = message.message, message.param, message.code
+    elif isinstance(message, Exception):
         exc = message
         if isinstance(exc, ValueError):
             err_type = "invalid_request_error"

@@ -11,7 +11,7 @@ from ray.exceptions import ActorUnavailableError, RayTaskError
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.app import app, max_body_bytes
-from modelship.openai.protocol import create_error_response, encode_error_sse
+from modelship.openai.protocol import ResponseObject, create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
 from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
 
@@ -124,6 +124,9 @@ def _error(resp) -> tuple:
 _MESSAGES = {"messages": [{"role": "user", "content": "hi"}]}
 
 
+_RESPONSE = ResponseObject(id="resp_" + "a" * 32, model="m", created_at=1, status="completed", output=[])
+
+
 class TestGatewayRefusalsHaveOpenAIsShape:
     @pytest.mark.parametrize(
         ("path", "body"),
@@ -153,6 +156,21 @@ class TestGatewayRefusalsHaveOpenAIsShape:
         expected = (400, message, "invalid_request_error", "model", "missing_required_parameter")
         assert _error(gateway.client.post("/v1/responses", json={"input": "hi"})) == expected
 
+    @pytest.mark.parametrize(
+        ("method", "path", "sent", "param", "code"),
+        [
+            ("POST", "/v1/embeddings", {"json": {"model": "m", "input": 5}}, "input", "invalid_type"),
+            ("POST", "/v1/embeddings", {"json": {"model": "m"}}, "input", "missing_required_parameter"),
+            ("POST", "/v1/embeddings", {}, "body", "missing_required_parameter"),
+            ("GET", "/v1/responses/r?starting_after=x", {}, "starting_after", "invalid_type"),
+            ("POST", "/v1/images/variations", {"data": {"model": "m", "n": "x"}}, "n", "invalid_type"),
+        ],
+        ids=["json", "json-missing", "no-body", "query", "form"],
+    )
+    def test_an_invalid_field_is_named_wherever_the_request_holds_it(self, gateway, method, path, sent, param, code):
+        status, _, _, *named = _error(gateway.client.request(method, path, **sent))
+        assert (status, *named) == (400, param, code)
+
     def test_a_model_with_nothing_serving_yet(self, gateway):
         route_models(gateway.api, {}, expected=["m"])
         expected = (503, "model not ready", "api_error", None, None)
@@ -167,6 +185,28 @@ class TestGatewayRefusalsHaveOpenAIsShape:
             "previous_response_id",
             "previous_response_not_found",
         )
+
+    @pytest.mark.parametrize("path", ["/v1/responses", "/v1/responses/compact"])
+    def test_a_malformed_input_item_is_named_by_its_place_in_what_the_client_sent(self, gateway, path):
+        gateway.infer.result = lambda: _RESPONSE
+        first = gateway.client.post("/v1/responses", json={"model": "m", "input": "hi"}).json()
+        body = {
+            "model": "m",
+            "input": [{"type": "function_call", "call_id": "c1"}],
+            "previous_response_id": first["id"],
+        }
+        assert _error(gateway.client.post(path, json=body)) == (
+            400,
+            "Missing required parameter: 'input[0].name'.",
+            "invalid_request_error",
+            "input[0].name",
+            "missing_required_parameter",
+        )
+
+    def test_a_malformed_input_item_refuses_a_background_response_at_once(self, gateway):
+        body = {"model": "m", "input": [{"type": "smell"}], "background": True}
+        status, _, _, param, code = _error(gateway.client.post("/v1/responses", json=body))
+        assert (status, param, code) == (400, "input[0].type", "invalid_value")
 
     def test_an_empty_compaction(self, gateway):
         message = "Compaction requires either `input` items or a `previous_response_id`."

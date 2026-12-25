@@ -17,7 +17,6 @@ into the top-level ``protocol`` package — so no import cycle exists here.
 """
 
 from modelship.openai.protocol.responses.adapter import (
-    UnsupportedResponsesFeatureError,
     parse_output_item,
     responses_request_to_chat,
 )
@@ -81,7 +80,6 @@ __all__ = [
     "ResponseUsage",
     "ResponsesRequest",
     "ResponsesStreamTranslator",
-    "UnsupportedResponsesFeatureError",
     "encode_sse_event",
     "ending",
     "error_ws_frame",

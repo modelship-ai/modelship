@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 from modelship.openai.mcp.entry import McpEntry
 from modelship.openai.protocol.chat import ReasoningEffort
 from modelship.openai.protocol.error import ErrorResponse
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.utils import random_uuid
 
 SessionType = Literal["realtime", "transcription"]
@@ -525,6 +526,11 @@ class RealtimeError(BaseModel):
         """The error a model's *response* carries."""
         error = response.error
         return cls(message=error.message, type=error.type, code=error.code, param=error.param)
+
+    @classmethod
+    def refusal(cls, error: InvalidRequestError) -> "RealtimeError":
+        """The error for what is wrong with a client's event."""
+        return cls(message=error.message, code=error.code, param=error.param)
 
     @classmethod
     def server(cls, message: str) -> "RealtimeError":

@@ -28,7 +28,6 @@ import contextlib
 import enum
 import itertools
 from collections.abc import AsyncGenerator
-from http import HTTPStatus
 from typing import Any, cast
 
 from pydantic import ValidationError
@@ -55,20 +54,12 @@ from modelship.openai.protocol import (
 )
 from modelship.openai.protocol.base import random_uuid
 from modelship.openai.protocol.responses.schemas import McpListToolsItem, McpListToolsTool, ResponsesRequest
-from modelship.openai.responses.errors import ResponsesApiError
 from modelship.openai.responses.history import as_input_items
 from modelship.openai.utils import affinity
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.openai.utils.remote_stream import RemoteStream
 
 logger = get_logger("openai.mcp.loop")
-
-
-def _mcp_error(message: str) -> ResponsesApiError:
-    return ResponsesApiError(
-        create_error_response(
-            message, err_type="invalid_request_error", status_code=HTTPStatus.BAD_REQUEST, param="tools"
-        )
-    )
 
 
 def _stored_tools(server: McpServer, listing: dict | None) -> list[McpListToolsTool] | None:
@@ -174,15 +165,16 @@ class McpResponse:
             configured = {server.label for server in self._configured}
             for server in client_servers:
                 if server.label in configured:
-                    raise _mcp_error(f"server_label {server.label!r} is the name of a configured mcp server.")
+                    message = f"server_label {server.label!r} is the name of a configured mcp server."
+                    raise InvalidRequestError(message, param="tools")
                 if (reason := self._egress.check(server.target.url)) is not None:
-                    raise _mcp_error(reason)
+                    raise InvalidRequestError(reason, param="tools")
             self._servers = [*client_servers, *self._configured]
             tool_choice = self._request.tool_choice
             if isinstance(tool_choice, dict) and tool_choice.get("type") == "mcp":
-                raise _mcp_error("tool_choice forcing a specific mcp tool is not supported.")
-        except ResponsesApiError as exc:
-            return exc.err
+                raise InvalidRequestError("tool_choice forcing a specific mcp tool is not supported.", param="tools")
+        except InvalidRequestError as exc:
+            return create_error_response(exc)
         return None
 
     async def discover(self) -> AsyncGenerator[dict[str, Any], None]:

@@ -112,6 +112,23 @@ class TestResponsesLlamaServer:
             client.responses.create(model="no-such-model", input="hi")
         assert exc.value.code == "model_not_found"
 
+    def test_a_malformed_item_after_a_stored_response_is_named_by_its_place_in_the_request(self, client):
+        first = client.responses.create(model="chat-llama-server", input="hi", max_output_tokens=16)
+        with pytest.raises(openai.BadRequestError) as exc:
+            client.responses.create(
+                model="chat-llama-server",
+                input=[{"type": "function_call", "call_id": "c1"}],
+                previous_response_id=first.id,
+            )
+        assert (exc.value.param, exc.value.code) == ("input[0].name", "missing_required_parameter")
+
+    def test_an_unreadable_compaction_item_is_refused(self, client):
+        with pytest.raises(openai.BadRequestError) as exc:
+            client.responses.create(
+                model="chat-llama-server", input=[{"type": "compaction", "encrypted_content": "zzz"}]
+            )
+        assert (exc.value.param, exc.value.code) == ("input", "invalid_encrypted_content")
+
 
 # Responses tools use the *flattened* function shape (name/parameters at the
 # top level), unlike chat completions which nests them under "function".

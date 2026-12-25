@@ -5,12 +5,10 @@ import pytest
 
 from modelship.openai import compaction_crypto
 from modelship.openai.protocol import ResponsesRequest
-from modelship.openai.protocol.responses import (
-    UnsupportedResponsesFeatureError,
-    responses_request_to_chat,
-)
+from modelship.openai.protocol.responses import responses_request_to_chat
 from modelship.openai.protocol.responses.adapter import _content_to_chat, build_response_object
 from modelship.openai.protocol.responses.schemas import ResponseReasoningItem
+from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.state import MemoryStoreActor
 
 _MemoryStore = MemoryStoreActor.__ray_metadata__.modified_class
@@ -129,12 +127,6 @@ class TestRequestInputTranslation:
             {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
         ]
 
-    def test_unknown_content_part_type_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="content part"):
-            responses_request_to_chat(
-                _req(input=[{"role": "user", "content": [{"type": "input_audio", "input_audio": {}}]}])
-            )
-
     def test_role_shorthand_without_type_is_a_message(self):
         chat = responses_request_to_chat(_req(input=[{"role": "user", "content": "yo"}]))
         assert chat.messages == [{"role": "user", "content": "yo"}]
@@ -154,30 +146,13 @@ class TestRequestInputTranslation:
         assert chat.messages[1]["tool_calls"][0]["function"]["name"] == "get_weather"
         assert chat.messages[2] == {"role": "tool", "tool_call_id": "call_1", "content": "sunny"}
 
-    def test_function_call_missing_name_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="function_call"):
-            responses_request_to_chat(_req(input=[{"type": "function_call", "call_id": "call_1", "arguments": "{}"}]))
-
-    def test_function_call_missing_call_id_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="function_call"):
-            responses_request_to_chat(_req(input=[{"type": "function_call", "name": "f", "arguments": "{}"}]))
-
-    def test_function_call_output_missing_call_id_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="function_call_output"):
-            responses_request_to_chat(_req(input=[{"type": "function_call_output", "output": "sunny"}]))
-
-    def test_function_call_output_with_non_text_output_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="content shape"):
-            responses_request_to_chat(
-                _req(input=[{"type": "function_call_output", "call_id": "call_1", "output": {"bad": "shape"}}])
-            )
-
     def test_function_call_output_with_no_matching_call_is_rejected(self):
         # No preceding function_call for call_id "call_1" — an orphaned tool result.
-        with pytest.raises(UnsupportedResponsesFeatureError, match="unknown call_id"):
+        with pytest.raises(InvalidRequestError) as refused:
             responses_request_to_chat(
                 _req(input=[{"type": "function_call_output", "call_id": "call_1", "output": "sunny"}])
             )
+        assert (refused.value.param, refused.value.code) == ("input", "validation_error")
 
     def test_function_call_output_matching_an_earlier_call_in_the_same_input_is_accepted(self):
         # Pins that the orphan check doesn't regress the happy path.
@@ -231,10 +206,6 @@ class TestRequestInputTranslation:
         )
         assert chat.messages[1] == {"role": "assistant", "content": "hello", "reasoning": "greet back"}
 
-    def test_unknown_input_item_type_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError):
-            responses_request_to_chat(_req(input=[{"type": "image_generation_call"}]))
-
 
 _TWO_TURNS = [
     {"role": "user", "content": "hi"},
@@ -269,10 +240,6 @@ class TestReasoningContext:
         )
         assert chat.messages[1] == {"role": "assistant", "content": "hello"}
         assert chat.messages[3]["reasoning"] == "need the tool"
-
-    def test_unknown_context_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match=r"reasoning\.context"):
-            responses_request_to_chat(_req(reasoning={"context": "last_turn"}))
 
 
 class TestCompactionInputDecode:
@@ -320,22 +287,19 @@ class TestCompactionInputDecode:
         nested_blob = compaction_crypto.encrypt_items(
             [{"type": "compaction", "id": "cmp_inner", "encrypted_content": "irrelevant"}]
         )
-        with pytest.raises(UnsupportedResponsesFeatureError, match="nest"):
+        with pytest.raises(InvalidRequestError, match="another"):
             responses_request_to_chat(
                 _req(input=[{"type": "compaction", "id": "cmp_1", "encrypted_content": nested_blob}])
             )
 
-    def test_missing_encrypted_content_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="encrypted_content"):
-            responses_request_to_chat(_req(input=[{"type": "compaction", "id": "cmp_1"}]))
-
     def test_tampered_encrypted_content_is_a_clean_rejection(self):
         blob = compaction_crypto.encrypt_items([{"role": "assistant", "content": "x"}])
         tampered = blob[:-4] + ("AAAA" if blob[-4:] != "AAAA" else "BBBB")
-        with pytest.raises(UnsupportedResponsesFeatureError, match="could not be decoded"):
+        with pytest.raises(InvalidRequestError, match="could not be decoded") as refused:
             responses_request_to_chat(
                 _req(input=[{"type": "compaction", "id": "cmp_1", "encrypted_content": tampered}])
             )
+        assert refused.value.code == "invalid_encrypted_content"
 
     def test_wrong_key_is_the_same_clean_rejection_as_tampering(self, monkeypatch):
         # Both a tampered blob and one encrypted under a different key must produce
@@ -349,7 +313,7 @@ class TestCompactionInputDecode:
         # changed: clear this process's cache and overwrite what the store holds.
         compaction_crypto._cached_key = None
         get_state_store().set("compaction/key", {"key": Fernet.generate_key().decode("ascii")})
-        with pytest.raises(UnsupportedResponsesFeatureError, match="could not be decoded"):
+        with pytest.raises(InvalidRequestError, match="could not be decoded"):
             responses_request_to_chat(_req(input=[{"type": "compaction", "id": "cmp_1", "encrypted_content": blob}]))
 
 
@@ -577,54 +541,6 @@ class TestMcpInputItems:
         )
         assert chat.messages[-1] == {"role": "tool", "tool_call_id": "mcp_1", "content": "boom"}
 
-    def test_mcp_call_missing_id_and_name_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="mcp_call"):
-            responses_request_to_chat(_req(input=[{"type": "mcp_call", "output": "9"}]))
-
-    def test_mcp_call_missing_output_and_error_rejected(self):
-        # A client-sent mcp_call with neither 'output' nor 'error' must be a clear 400,
-        # not a tool message with content=None.
-        with pytest.raises(UnsupportedResponsesFeatureError, match=r"output.*error"):
-            responses_request_to_chat(
-                _req(input=[{"type": "mcp_call", "id": "mcp_1", "name": "roll", "arguments": "{}"}])
-            )
-
-    def test_mcp_call_non_text_output_rejected(self):
-        # A non-text output/error shape (e.g. a raw dict) must be a clean 400 here,
-        # not reach the chat layer untouched and surface as a downstream 500.
-        with pytest.raises(UnsupportedResponsesFeatureError, match="content shape"):
-            responses_request_to_chat(
-                _req(
-                    input=[
-                        {
-                            "type": "mcp_call",
-                            "id": "mcp_1",
-                            "name": "roll",
-                            "arguments": "{}",
-                            "server_label": "dice",
-                            "output": {"total": 9},
-                        }
-                    ]
-                )
-            )
-
-    def test_mcp_call_non_text_error_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="content shape"):
-            responses_request_to_chat(
-                _req(
-                    input=[
-                        {
-                            "type": "mcp_call",
-                            "id": "mcp_1",
-                            "name": "roll",
-                            "arguments": "{}",
-                            "server_label": "dice",
-                            "error": {"code": 1},
-                        }
-                    ]
-                )
-            )
-
     def test_mcp_list_tools_and_approved_or_unanswered_approval_items_are_skipped(self):
         # An approved call shows up as its own mcp_call item; an unanswered one isn't the model's yet.
         chat = responses_request_to_chat(
@@ -668,7 +584,7 @@ class TestMcpInputItems:
         assert responses_request_to_chat(_req(input=[denial])).messages == []
 
     def test_mcp_tool_type_rejected_by_tools_to_chat(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="gateway"):
+        with pytest.raises(ValueError, match="gateway"):
             responses_request_to_chat(_req(tools=[{"type": "mcp", "server_label": "s", "server_url": "http://x"}]))
 
 
@@ -705,20 +621,25 @@ class TestContentToChat:
             {"type": "image_url", "image_url": {"url": "https://x/y.png"}},
         ]
 
-    def test_unknown_part_type_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="content part type"):
-            _content_to_chat([{"type": "input_audio", "input_audio": {}}])
-
-    def test_non_dict_part_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="content part"):
-            _content_to_chat(["oops"])
-
-    def test_non_list_non_string_content_rejected(self):
-        with pytest.raises(UnsupportedResponsesFeatureError, match="content shape"):
-            _content_to_chat({"type": "input_text", "text": "not wrapped in a list"})
-
 
 class TestRequestRejections:
+    @pytest.mark.parametrize(
+        ("fields", "param", "code"),
+        [
+            ({"reasoning": {"context": "last_turn"}}, "reasoning.context", "invalid_value"),
+            ({"reasoning": {"effort": "mega"}}, "reasoning.effort", "invalid_value"),
+            ({"text": {"format": "json_object"}}, "text.format", "invalid_type"),
+            ({"text": {"format": {"name": "x"}}}, "text.format.type", "missing_required_parameter"),
+            ({"text": {"format": {"type": "xml"}}}, "text.format.type", "invalid_value"),
+            ({"tool_choice": {"type": "magic"}}, "tool_choice.type", "invalid_value"),
+            ({"tool_choice": {"name": "f"}}, "tool_choice.type", "missing_required_parameter"),
+        ],
+    )
+    def test_a_field_it_cannot_translate_is_named(self, fields, param, code):
+        with pytest.raises(InvalidRequestError) as refused:
+            responses_request_to_chat(_req(**fields))
+        assert (refused.value.param, refused.value.code) == (param, code)
+
     def test_previous_response_id_accepted(self):
         # The gateway resolves it into `input` before the Ray hop; the adapter only
         # echoes it, so reaching here with one set is legitimate.
@@ -733,12 +654,6 @@ class TestRequestRejections:
     def test_hosted_tool_dropped(self):
         chat = responses_request_to_chat(_req(tools=[{"type": "web_search"}]))
         assert chat.tools is None
-
-    def test_text_format_as_string_rejected(self):
-        # A malformed text.format (string instead of object) must be a clean
-        # 400, not an AttributeError -> 500.
-        with pytest.raises(UnsupportedResponsesFeatureError, match="must be an object"):
-            responses_request_to_chat(_req(text={"format": "json_object"}))
 
     def test_store_true_is_accepted(self):
         # store defaults to true on OpenAI; we accept-but-don't-persist rather than reject.

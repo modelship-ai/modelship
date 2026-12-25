@@ -1,39 +1,13 @@
 """Parsing the client's frames into Realtime client events, and the OpenAI error each one that doesn't parse gets."""
 
 import json
+from typing import Any
 
 from pydantic import ValidationError
 
 from modelship.openai.protocol.realtime import CLIENT_EVENTS, ClientEvent, RealtimeError
-from modelship.openai.utils.openai_errors import first_problem
-
-# the union members pydantic names in a validation error's location; they aren't part of the client's param path
-_UNION_TAGS = frozenset(
-    {
-        "user",
-        "system",
-        "assistant",
-        "message",
-        "function",
-        "mcp",
-        "function_call",
-        "function_call_output",
-        "mcp_approval_response",
-        "item_reference",
-        "input_text",
-        "input_audio",
-        "output_text",
-        "output_audio",
-        "audio/pcm",
-        "audio/pcmu",
-        "audio/pcma",
-        "str",
-        "object",
-        "VoiceId",
-        "server_vad",
-        "semantic_vad",
-    }
-)
+from modelship.openai.utils.openai_errors import InvalidRequestError
+from modelship.openai.utils.validation_errors import to_invalid_request
 
 
 def parse_event(text: str, accepted: list[str]) -> ClientEvent | RealtimeError:
@@ -42,9 +16,13 @@ def parse_event(text: str, accepted: list[str]) -> ClientEvent | RealtimeError:
     try:
         event: ClientEvent = CLIENT_EVENTS.validate_json(text)
     except ValidationError as e:
-        kind = _raw_field(text, "type")
-        error = unsupported_type(kind, accepted) if kind is not None and kind not in accepted else _invalid(e, accepted)
-        error.event_id = _raw_field(text, "event_id")
+        sent = _json_object(text)
+        kind, event_id = sent.get("type"), sent.get("event_id")
+        if isinstance(kind, str) and kind not in accepted:
+            error = unsupported_type(kind, accepted)
+        else:
+            error = _invalid(e, sent, accepted)
+        error.event_id = event_id if isinstance(event_id, str) else None
         return error
     if event.type not in accepted:
         error = unsupported_type(event.type, accepted)
@@ -55,40 +33,28 @@ def parse_event(text: str, accepted: list[str]) -> ClientEvent | RealtimeError:
 
 def unsupported_type(given: str, accepted: list[str]) -> RealtimeError:
     """The error for an event of type *given*, which the session doesn't take."""
-    supported = ", ".join(repr(kind) for kind in accepted)
-    return RealtimeError(
-        message=f"Invalid value: {given!r}. Supported values are: {supported}.", code="invalid_value", param="type"
-    )
+    return RealtimeError.refusal(InvalidRequestError.unsupported_value("type", given, accepted))
 
 
-def _missing(param: str) -> RealtimeError:
-    return RealtimeError(
-        message=f"Missing required parameter: {param!r}.", code="missing_required_parameter", param=param
-    )
-
-
-def _invalid(error: ValidationError, accepted: list[str]) -> RealtimeError:
-    """The error for a client event that isn't valid, from the first problem pydantic found in it."""
+def _invalid(error: ValidationError, sent: dict[str, Any], accepted: list[str]) -> RealtimeError:
+    """The error for the client event *sent*, which isn't valid."""
     errors = error.errors()
-    problem = errors[0]
-    if not problem["loc"]:
-        if problem["type"] == "json_invalid":
+    first = errors[0]
+    if not first["loc"]:
+        if first["type"] == "json_invalid":
             return RealtimeError(message="The event is not valid JSON.")
-        if problem["type"] == "union_tag_invalid":
-            return unsupported_type(str(problem.get("ctx", {}).get("tag")), accepted)
-        if problem["type"] == "union_tag_not_found":
-            return _missing("type")
+        if first["type"] == "union_tag_invalid":
+            return unsupported_type(str(first.get("ctx", {}).get("tag")), accepted)
+        if first["type"] == "union_tag_not_found":
+            return RealtimeError.refusal(InvalidRequestError.missing("type"))
         return RealtimeError(message='An event is a JSON object with a "type".')
-    # the location's first part is the event's type, which isn't part of the param path
-    found = first_problem(errors, skip=_UNION_TAGS, drop=1)
-    return RealtimeError(message=found.message, code=found.code, param=found.param)
+    return RealtimeError.refusal(to_invalid_request(errors, sent))
 
 
-def _raw_field(text: str, name: str) -> str | None:
-    """Field *name* of an event that didn't validate, if it is a string."""
+def _json_object(text: str) -> dict[str, Any]:
+    """The JSON object in *text*, or an empty one when it holds none."""
     try:
-        raw = json.loads(text)
+        value = json.loads(text)
     except ValueError:
-        return None
-    found = raw.get(name) if isinstance(raw, dict) else None
-    return found if isinstance(found, str) else None
+        return {}
+    return value if isinstance(value, dict) else {}

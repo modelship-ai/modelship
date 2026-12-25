@@ -14,6 +14,7 @@ from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.protocol import ErrorResponse, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending
 from modelship.openai.responses.history import HistorySource, as_input_items, resume_from
+from modelship.openai.responses.input_items import client_input_items
 from modelship.openai.responses.persistence import CreateRecord, TerminalWrite, persist_response
 from modelship.openai.state import responses as responses_state
 from modelship.openai.state.responses import mcp_listings_in
@@ -36,8 +37,9 @@ class ResponsesTurn:
     ) -> ResponsesTurn:
         """*request* with its parent's conversation before its own input and the approvals that input answers
         resolved against the parent's state, which is empty for a request with no parent; *mcp_labels* are the MCP
-        servers an approval may answer for. Raises ``ResponsesApiError`` before anything runs."""
-        input_items = as_input_items(request.input)
+        servers an approval may answer for. Raises ``ResponsesApiError`` before anything runs, for a malformed input
+        item too."""
+        input_items = client_input_items(request.input)
         parent = None
         if request.previous_response_id is not None:
             parent = await history.parent(request.previous_response_id)
