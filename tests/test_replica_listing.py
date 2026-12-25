@@ -7,19 +7,19 @@ from unittest.mock import create_autospec
 import pytest
 import ray
 import ray.serve.context
+from ray.serve._private.common import DeploymentID
 from ray.serve.context import _get_global_client
 from ray.serve.exceptions import RayServeException
 
 from modelship.deploy.replica_listing import ListedDeployment, ListedReplica, ServeSnapshot, read_serve_snapshot
 
 
-def _deployment(replicas=(), dead=(), target=1, config=None) -> dict:
+def _deployment(replicas=(), target=1, config=None) -> dict:
     return {
         "status": "UPDATING",
         "target_num_replicas": target,
         "deployment_config": config or {"num_replicas": 1},
         "replicas": list(replicas),
-        "recent_dead_replicas": list(dead),
     }
 
 
@@ -28,10 +28,34 @@ def _app(status="RUNNING", **deployments) -> dict:
 
 
 @pytest.fixture
-def serve(monkeypatch) -> dict:
+def failed_starts(monkeypatch) -> dict:
+    """(app, deployment) -> the failed starts Serve's controller holds and the last one's error."""
+    monkeypatch.setattr(ray, "get", lambda ref: ref)
+    return {}
+
+
+class _Controller:
+    """Serve's controller handle: runs what it is sent on a stand-in controller holding *failed_starts*."""
+
+    def __init__(self, failed_starts: dict):
+        self._failed_starts = failed_starts
+        self.__ray_call__ = SimpleNamespace(remote=self._run)
+
+    def _run(self, fn):
+        states = {
+            DeploymentID(name=deployment, app_name=app): SimpleNamespace(
+                _replica_failure_count=count, _replica_failure_message=message
+            )
+            for (app, deployment), (count, message) in self._failed_starts.items()
+        }
+        return fn(SimpleNamespace(deployment_state_manager=SimpleNamespace(_deployment_states=states)))
+
+
+@pytest.fixture
+def serve(monkeypatch, failed_starts) -> dict:
     """Serve's details, as the private client returns them."""
     details: dict = {"applications": {}}
-    client = SimpleNamespace(get_serve_details=lambda: details)
+    client = SimpleNamespace(get_serve_details=lambda: details, _controller=_Controller(failed_starts))
     # Autospec: a call the real signature rejects fails here too.
     monkeypatch.setattr(
         "ray.serve.context._get_global_client", create_autospec(_get_global_client, return_value=client)
@@ -60,8 +84,9 @@ class TestReadServeSnapshot:
                     "DEPLOYING",
                     "UPDATING",
                     2,
-                    [ListedReplica("r1", "RUNNING", "n1"), ListedReplica("r2", "STARTING", None)],
-                    [],
+                    [ListedReplica("r1", "RUNNING"), ListedReplica("r2", "STARTING")],
+                    0,
+                    None,
                 )
             ]
         )
@@ -72,10 +97,14 @@ class TestReadServeSnapshot:
         (listed,) = read_serve_snapshot().deployments
         assert listed.ceiling == 4
 
-    def test_dead_replicas_are_listed_with_their_node(self, serve):
-        dead = [{"replica_id": "r0", "state": "STOPPED", "node_id": "n2"}]
-        serve["applications"]["g.a-1"] = _app(ModelDeployment=_deployment(dead=dead))
-        assert read_serve_snapshot().deployments[0].dead == [ListedReplica("r0", "STOPPED", "n2")]
+    def test_each_deployments_failed_starts_come_from_the_controller(self, serve, failed_starts):
+        for app in ("g.a-1", "g.b-1"):
+            serve["applications"][app] = _app(ModelDeployment=_deployment())
+        failed_starts["g.b-1", "ModelDeployment"] = (4, "ActorDiedError()")
+        assert [(d.app, d.failed_starts, d.last_failure) for d in read_serve_snapshot().deployments] == [
+            ("g.a-1", 0, None),
+            ("g.b-1", 4, "ActorDiedError()"),
+        ]
 
     def test_no_controller_raises(self, monkeypatch):
         # Ray's own lookup, with no controller registered and no client cached
@@ -97,7 +126,6 @@ class TestReadServeSnapshot:
                         {"replica_id": "r1", "state": "RUNNING", "node_id": "n1"},
                         {"replica_id": "r2", "state": "STARTING"},
                     ],
-                    dead=[{"replica_id": "r0", "state": "STOPPED", "node_id": "n1"}],
                 )
             ),
             "g": _app(ModelshipAPI=_deployment()),
@@ -118,37 +146,54 @@ class TestServeStillListsReplicas:
 
         assert hasattr(ServeControllerClient, "get_serve_details")
         assert hasattr(ServeController, "get_serve_instance_details")
-        assert {"replica_id", "state", "node_id"} <= set(ReplicaDetails.model_fields)
-        assert {"status", "deployment_config", "replicas", "recent_dead_replicas"} <= set(
-            DeploymentDetails.model_fields
-        )
+        assert {"replica_id", "state"} <= set(ReplicaDetails.model_fields)
+        assert {"status", "deployment_config", "replicas"} <= set(DeploymentDetails.model_fields)
 
-    def test_dead_replicas_are_kept_and_listed(self):
+    def test_the_replica_states_it_tells_apart(self):
+        from ray.serve._private.common import ReplicaState
+
+        states = {"STARTING", "UPDATING", "RECOVERING", "RUNNING", "STOPPING", "PENDING_MIGRATION"}
+        assert states <= {state.value for state in ReplicaState}
+
+
+class TestServeStillCountsFailedStarts:
+    """Fails loudly if a Ray bump changes the count of failed starts the deploy coordinator reads in Serve's
+    controller, or what Serve counts."""
+
+    def test_the_names_it_reads(self):
+        from ray.actor import ActorHandle
+        from ray.serve._private.client import ServeControllerClient
+        from ray.serve._private.controller import ServeController
         from ray.serve._private.deployment_state import DeploymentState, DeploymentStateManager
 
-        assert "recent_dead_replicas=deployment_state.list_recent_dead_replicas()" in inspect.getsource(
-            DeploymentStateManager.get_deployment_details
-        )
-        assert "self._recent_dead_replicas.append(" in inspect.getsource(
-            DeploymentState._check_and_update_transitioning_replicas
-        )
+        assert "def __ray_call__(" in inspect.getsource(inspect.getmodule(ActorHandle))
+        assert "self._controller" in inspect.getsource(ServeControllerClient.__init__)
+        assert "self.deployment_state_manager = " in inspect.getsource(inspect.unwrap(ServeController.__init__))
+        assert "self._deployment_states: " in inspect.getsource(DeploymentStateManager.__init__)
+        source = inspect.getsource(DeploymentState.__init__)
+        assert "self._replica_failure_count: int = 0" in source
+        assert "self._replica_failure_message: Optional[str] = None" in source
 
-    def test_a_dead_replica_still_dumps_its_id_and_node(self):
-        from ray.serve._private.common import ReplicaState
-        from ray.serve.schema import ReplicaDetails
+    def test_a_failed_start_counts_whether_or_not_a_replica_has_run(self):
+        from ray.serve._private.deployment_state import DeploymentState
 
-        replica = ReplicaDetails(
-            replica_id="r", state=ReplicaState.STARTING, node_id="n", log_file_path="/x", start_time_s=1.0
-        )
-        dumped = replica.model_copy(update={"state": ReplicaState.STOPPED}).model_dump(exclude_unset=True)
-        assert {"replica_id", "node_id", "state"} <= dumped.keys()
+        assert "self.record_replica_startup_failure(" in inspect.getsource(DeploymentState._check_startup_replicas)
+        source = inspect.getsource(DeploymentState.record_replica_startup_failure)
+        assert source.index("self._record_replica_failure(") < source.index("self._replica_has_started")
+        assert "self._replica_failure_count += 1" in inspect.getsource(DeploymentState._record_replica_failure)
+
+    def test_a_replica_serve_stops_is_not_a_failed_start(self):
+        from ray.serve._private.deployment_state import DeploymentState
+
+        for stop in (DeploymentState._stop_replica, DeploymentState.stop_replicas):
+            assert "failure" not in inspect.getsource(stop)
 
     def test_serve_gives_up_by_itself_only_before_a_replica_has_started(self):
         from ray.serve._private.deployment_state import DeploymentState
 
         assert "not self._replica_has_started" in inspect.getsource(DeploymentState._terminally_failed)
 
-    def test_healthy_is_where_serve_resets_its_own_failed_starts(self):
+    def test_healthy_is_where_serve_restarts_the_count(self):
         from ray.serve._private.common import DeploymentStatus
         from ray.serve._private.deployment_state import DeploymentState
 
@@ -156,20 +201,3 @@ class TestServeStillListsReplicas:
         source = inspect.getsource(DeploymentState.check_curr_status)
         healthy = source.index("trigger=DeploymentStatusInternalTrigger.HEALTHY")
         assert "self._replica_failure_count = 0" in source[healthy : healthy + 300]
-
-    def test_serve_calls_the_destructor_of_every_replica_it_stops_even_while_loading(self):
-        # a replica's stopping report comes from its __del__ (replica_reports.report_stopping)
-        from ray.serve._private.replica import Replica, UserCallableWrapper
-
-        initialize = inspect.getsource(UserCallableWrapper.initialize_callable)
-        created = initialize.index("self._callable = self._deployment_def.__new__(self._deployment_def)")
-        assert created < initialize.index("self._callable.__init__")
-        assert "await self.shutdown()" in inspect.getsource(Replica._perform_graceful_shutdown)
-        assert "await self._user_callable_wrapper.call_destructor()" in inspect.getsource(Replica.shutdown)
-        assert "self._callable.__del__" in inspect.getsource(UserCallableWrapper.call_destructor)
-
-    def test_the_replica_states_it_tells_apart(self):
-        from ray.serve._private.common import ReplicaState
-
-        states = {"STARTING", "UPDATING", "RECOVERING", "RUNNING", "STOPPING", "PENDING_MIGRATION"}
-        assert states <= {state.value for state in ReplicaState}
