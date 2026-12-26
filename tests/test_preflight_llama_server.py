@@ -191,6 +191,22 @@ class TestLlamaServerPreflightParsing:
             rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
         assert rec["n_ctx"] == 4096
 
+    @pytest.mark.parametrize("n_ctx", [None, 16384])
+    def test_a_shared_context_is_fitted_as_one_slots(self, tmp_path, monkeypatch, n_ctx):
+        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
+        cfg = _make_config(
+            resolved_path=str(_write_dummy_gguf(tmp_path)),
+            num_gpus=1,
+            llama_server_kwargs={"parallel": 4, "kv_unified": True} | ({} if n_ctx is None else {"n_ctx": n_ctx}),
+        )
+        with patch("subprocess.run", return_value=_fit_result("-c 16384 -ngl 33\n")) as run:
+            rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
+        args = _fit_call(run)
+        assert args[args.index("--parallel") + 1] == "1"
+        assert ("-c" in args) == (n_ctx is not None)
+        assert not [arg for arg in args if "kv-unified" in arg]
+        assert rec["n_ctx"] == 16384
+
     def test_no_context_per_slot_declines(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
         cfg = _make_config(
@@ -648,6 +664,18 @@ class TestLlamaServerPreflightGpuRam:
         assert estimate_args[estimate_args.index("-fitp") + 1] == "on"
         assert "-fitt" not in estimate_args
         assert "-fitc" not in estimate_args
+
+    def test_the_estimate_counts_a_shared_context_once(self, tmp_path):
+        cfg = _make_config(
+            resolved_path=str(_write_dummy_gguf(tmp_path)),
+            num_gpus=1,
+            llama_server_kwargs={"parallel": 2, "kv_unified": True},
+        )
+        results = [_fit_result("-c 16384 -ngl 49\n"), _fit_result("CUDA0 7000 300 300\nHost 3000 400 24\n")]
+        _, run = self._recommend(cfg, results)
+        estimate_args = run.call_args_list[1][0][0]
+        assert estimate_args[estimate_args.index("--parallel") + 1] == "1"
+        assert estimate_args[estimate_args.index("-c") + 1] == "16384"
 
     def test_a_full_offload_is_estimated_as_one(self, tmp_path):
         cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1)

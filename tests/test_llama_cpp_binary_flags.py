@@ -38,6 +38,8 @@ _SERVE_FLAGS = [
     "-ctk",
     "-ctv",
     "--parallel",
+    "--kv-unified",
+    "--no-kv-unified",
     "--jinja",
     "--reasoning-format",
     "--no-webui",

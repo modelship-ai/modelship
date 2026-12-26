@@ -214,7 +214,8 @@ class TestLazyMode:
 
 
 class TestContext:
-    """A set n_ctx launches `-c n_ctx * parallel`; unset, llama-server fits the context itself."""
+    """A set n_ctx launches `-c` for every slot's context, or for the one they share; unset, llama-server fits the
+    context itself."""
 
     def test_unset_passes_no_context(self):
         args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(), None)
@@ -224,7 +225,16 @@ class TestContext:
     def test_set_passes_the_total_across_slots(self):
         args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(n_ctx=4096, parallel=2), None)
         assert args[args.index("-c") + 1] == "8192"
+        assert "--no-kv-unified" in args
         assert "-fitc" not in args
+
+    def test_a_shared_context_is_passed_as_it_is(self):
+        config = LlamaServerConfig(n_ctx=4096, parallel=2, kv_unified=True)
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), config, None)
+        assert args[args.index("-c") + 1] == "4096"
+        assert args[args.index("--parallel") + 1] == "2"
+        assert "--kv-unified" in args
+        assert "--no-kv-unified" not in args
 
     @pytest.mark.asyncio
     async def test_the_deployed_context_is_read_from_props(self, tmp_path, monkeypatch):

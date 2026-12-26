@@ -173,7 +173,7 @@ class LlamaServerConfig(_StrictModel):
     """Tunables for the ``llama_server`` loader, which drives a `llama-server`
     subprocess over its native OpenAI-compatible HTTP API."""
 
-    # Per slot. Unset, preflight sizes it, else llama-server's own fit does.
+    # The most one request can use. Unset, preflight sizes it, else llama-server's own fit does.
     n_ctx: int | None = Field(default=None, ge=1)
     # Unset, preflight sizes both batch fields for an encoder; otherwise llama.cpp's defaults hold.
     n_batch: int | None = None
@@ -182,9 +182,9 @@ class LlamaServerConfig(_StrictModel):
     n_gpu_layers: int = -1
     # Preflight recommends num_cpus here when the deploy reserves whole CPUs.
     threads: int | None = None
-    # A set n_ctx launches the process with `n_ctx * parallel`: llama-server
-    # splits its total context across slots.
     parallel: int = Field(default=1, ge=1)
+    # Whether the slots share one context of `n_ctx`, instead of each having its own.
+    kv_unified: bool = False
     chat_template: str | None = None
     mmproj: str | None = None
     # Checked by `resolve_all_model_sources`, downloaded by
@@ -211,6 +211,16 @@ class LlamaServerConfig(_StrictModel):
     # llama-server fetches http(s) media URLs itself; unset, it refuses local and private addresses.
     media_allow_private_urls: bool = False
     spec: LlamaServerSpecConfig | None = None
+
+    @property
+    def contexts(self) -> int:
+        """How many contexts of `n_ctx` llama-server holds: one that the slots share, or one per slot."""
+        return 1 if self.kv_unified else self.parallel
+
+    @property
+    def total_n_ctx(self) -> int | None:
+        """llama.cpp's `-c`, which covers every context; None when `n_ctx` is unset."""
+        return None if self.n_ctx is None else self.n_ctx * self.contexts
 
     @field_validator("flash_attn", "reasoning", "lazy_mode", mode="before")
     @classmethod
