@@ -390,6 +390,41 @@ class TestChatLlamaServer:
 
 @pytest.mark.integration
 @pytest.mark.llama_server
+class TestSharedContextLlamaServer:
+    """`kv_unified`: four slots share one context of 4096 tokens."""
+
+    @pytest.fixture(autouse=True, scope="class")
+    def _deploy(self, model_deployer):
+        model_deployer.deploy("chat-llama-server-shared-context")
+
+    def test_a_request_can_use_more_than_its_share_while_others_run(self, client):
+        """A quarter of the context is 1024 tokens, which the long prompt alone is over."""
+
+        def ask(content: str):
+            return client.chat.completions.create(
+                model="chat-llama-server-shared-context",
+                messages=[{"role": "user", "content": content}],
+                max_tokens=32,
+            )
+
+        long_prompt = "The committee met again to discuss the bridge. " * 180 + "What did they discuss?"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            long = pool.submit(ask, long_prompt)
+            short = [pool.submit(ask, f"What is {n} plus {n}?") for n in range(1, 4)]
+            answers = [future.result() for future in (long, *short)]
+
+        assert answers[0].usage.prompt_tokens > 1024
+        assert all(answer.choices[0].message.content for answer in answers)
+
+    def test_one_context_is_launched_for_every_slot(self):
+        cmdline = _llama_server("chat-llama-server-shared-context").cmdline()
+        assert cmdline[cmdline.index("--parallel") + 1] == "4"
+        assert cmdline[cmdline.index("-c") + 1] == "4096"
+        assert "--kv-unified" in cmdline
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
 class TestForcedToolChoiceLlamaServer:
     """A named `tool_choice` forces that function; runs on the Qwen3 GGUF because Qwen3.5 ignores forcing."""
 
