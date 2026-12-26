@@ -5,11 +5,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
+from fastapi.testclient import TestClient
 
 from modelship import metrics
 from modelship.infer.pipelines.relay import RealtimeOpening
 from modelship.metrics import RequestTracker
 from modelship.openai.api import ModelshipAPI
+from modelship.openai.app import build_app
 from modelship.openai.gateway_call import model_handle, recorded
 from modelship.openai.protocol import SpeechAudio
 from modelship.openai.realtime_relay import ServePipelineSession
@@ -605,6 +608,33 @@ class TestSpeechAudio:
         with pytest.raises(RuntimeError, match="no voice"):
             await anext(body)
         assert request_outcomes() == [("m", "create_speech", "error", "stream_error")]
+
+
+def test_a_reply_that_breaks_halfway_is_not_ended():
+    """The server drops the connection of a reply whose app raises, unless the app ended the body first."""
+    app = build_app()
+
+    async def broken():
+        yield b"one"
+        raise RuntimeError("no voice")
+
+    @app.get("/broken")
+    async def reply_with_broken():
+        return StreamingResponse(broken(), media_type="audio/mpeg")
+
+    bodies = []
+
+    async def watched(scope, receive, send):
+        async def record(message):
+            if message["type"] == "http.response.body":
+                bodies.append((message["body"], message["more_body"]))
+            await send(message)
+
+        await app(scope, receive, record)
+
+    with pytest.raises(RuntimeError, match="no voice"):
+        TestClient(watched).get("/broken")
+    assert bodies == [(b"one", True)]
 
 
 class TestRequestOutcomes:

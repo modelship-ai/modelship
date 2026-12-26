@@ -9,9 +9,9 @@ from http import HTTPStatus
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from modelship.logging import get_logger
 from modelship.openai.protocol import create_error_response, server_error
@@ -29,21 +29,24 @@ def max_body_bytes() -> int:
     return int(os.environ.get("MSHIP_MAX_REQUEST_BODY_BYTES", _DEFAULT_MAX_BODY_BYTES))
 
 
-class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
+class PayloadSizeLimitMiddleware:
+    """Refuses a request whose body is larger than *max_bytes* with a 413. A plain ASGI middleware: Starlette's
+    ``BaseHTTPMiddleware`` ends a reply's body normally when the app breaks off halfway, which hides from the client
+    that its audio file is cut short."""
+
     def __init__(self, app: ASGIApp, max_bytes: int = _DEFAULT_MAX_BODY_BYTES):
-        super().__init__(app)
+        self.app = app
         self.max_bytes = max_bytes
 
-    async def dispatch(self, request: Request, call_next):
-        content_length = request.headers.get("content-length")
-        if content_length is not None and int(content_length) > self.max_bytes:
-            return error_reply(
-                create_error_response(
-                    f"Request body too large (limit: {self.max_bytes} bytes)",
-                    status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                )
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and int(Headers(scope=scope).get("content-length", 0)) > self.max_bytes:
+            error = create_error_response(
+                f"Request body too large (limit: {self.max_bytes} bytes)",
+                status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
             )
-        return await call_next(request)
+            await error_reply(error)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def build_app():
