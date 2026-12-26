@@ -11,6 +11,7 @@ from modelship.infer.pipelines.relay import RealtimeOpening
 from modelship.metrics import RequestTracker
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.gateway_call import model_handle, recorded
+from modelship.openai.protocol import SpeechAudio
 from modelship.openai.realtime_relay import ServePipelineSession
 from modelship.openai.replies import reply, responses_failure_frames
 from tests.conftest import build_gateway, route_models
@@ -568,6 +569,42 @@ class TestHandleResponse:
         assert event["response"]["id"].startswith("resp_")
         assert event["response"]["output"] == []
         assert event["response"]["status"] == "failed"
+
+
+class TestSpeechAudio:
+    """A speech's file, which the gateway sends on piece by piece."""
+
+    @staticmethod
+    async def _reply(*audio: bytes, then: Exception | None = None):
+        async def pieces():
+            for piece in audio:
+                yield SpeechAudio(audio=piece, media_type="audio/mpeg")
+            if then is not None:
+                raise then
+
+        return await reply(pieces(), RequestTracker("m", "create_speech"))
+
+    @pytest.mark.asyncio
+    async def test_each_piece_is_sent_on_under_the_files_content_type(self, api, request_outcomes):
+        result = await self._reply(b"one", b"two")
+        assert (result.status_code, result.media_type) == (200, "audio/mpeg")
+        assert [chunk async for chunk in result.body_iterator] == [b"one", b"two"]
+        assert request_outcomes() == [("m", "create_speech", "ok", None)]
+
+    @pytest.mark.asyncio
+    async def test_a_failure_before_the_first_piece_is_an_error_reply(self, api, request_outcomes):
+        result = await self._reply(then=RuntimeError("no voice"))
+        assert result.status_code == 500
+        assert request_outcomes() == [("m", "create_speech", "error", "unhandled")]
+
+    @pytest.mark.asyncio
+    async def test_a_failure_after_the_first_piece_breaks_the_reply(self, api, request_outcomes):
+        result = await self._reply(b"one", then=RuntimeError("no voice"))
+        body = result.body_iterator
+        assert await anext(body) == b"one"
+        with pytest.raises(RuntimeError, match="no voice"):
+            await anext(body)
+        assert request_outcomes() == [("m", "create_speech", "error", "stream_error")]
 
 
 class TestRequestOutcomes:

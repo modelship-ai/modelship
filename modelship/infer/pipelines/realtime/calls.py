@@ -8,7 +8,7 @@ from typing import Any
 from modelship.deploy.routes import ModelState
 from modelship.openai.protocol import (
     ErrorResponse,
-    RawSpeechResponse,
+    SpeechAudio,
     SpeechRequest,
     SttCapabilities,
     SttStreamOptions,
@@ -61,7 +61,5 @@ class PipelineCalls(ABC):
         """Drops *model*'s stream *key*."""
 
     @abstractmethod
-    async def speak(
-        self, model: str, request: SpeechRequest, session_id: str
-    ) -> RawSpeechResponse | ErrorResponse | None:
-        """*model* speaking *request*'s text, as a WAV; None while nothing serves *model*."""
+    async def speak(self, model: str, request: SpeechRequest, session_id: str) -> SpeechAudio | ErrorResponse | None:
+        """*model* speaking *request*'s text, as one whole file; None while nothing serves *model*."""

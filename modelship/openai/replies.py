@@ -1,5 +1,5 @@
 """Turning what a model's handle call sends into the gateway's HTTP reply: an error, a whole response, or a stream of
-SSE frames. The gateway's routes reply through :func:`reply`."""
+SSE frames or of an audio file's bytes. The gateway's routes reply through :func:`reply`."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from modelship.openai.protocol import (
     ERROR_SSE_PREFIX,
     TERMINAL_EVENT_TYPES,
     ErrorResponse,
-    RawSpeechResponse,
+    SpeechAudio,
     create_error_response,
     encode_error_sse,
     encode_sse_event,
@@ -99,9 +99,9 @@ async def reply(
     failure: FailureFrames = plain_failure_frames,
 ) -> Response:
     """The HTTP reply to a handle call's *stream*, judged by its first item, with the request's outcome recorded on
-    *tracker*: an error, a whole response (rendered by *render* when given) or a stream of SSE frames, which records
-    its own end and closes with *failure*'s frames when it breaks. *stream* is untyped because Ray's stub types
-    ``remote()`` as a response or a generator."""
+    *tracker*: an error, a whole response (rendered by *render* when given), a speech's audio file sent as it is
+    generated, or a stream of SSE frames, which closes with *failure*'s frames when it breaks. A stream records its own
+    end. *stream* is untyped because Ray's stub types ``remote()`` as a response or a generator."""
     model, operation = tracker.model, tracker.operation
     first, error_type = await await_first(stream, model)
     if error_type is not None:
@@ -116,9 +116,9 @@ async def reply(
         case Response():
             tracker.finish("ok")
             return first
-        case RawSpeechResponse():
-            tracker.finish("ok")
-            return Response(content=first.audio, media_type=first.media_type)
+        case SpeechAudio():
+            audio = (piece.audio async for piece in stream)
+            return StreamingResponse(content=_relay(first.audio, audio, tracker), media_type=first.media_type)
         case BaseModel() if render is not None:
             rendered = render(first)
             if isinstance(rendered, ErrorResponse):
@@ -130,12 +130,14 @@ async def reply(
             tracker.finish("ok")
             return JSONResponse(content=first.model_dump(mode="json"))
         case _:
-            return StreamingResponse(content=_sse(first, stream, tracker, failure), media_type="text/event-stream")
+            return StreamingResponse(content=_relay(first, stream, tracker, failure), media_type="text/event-stream")
 
 
-async def _sse(first: Any, rest: AsyncIterator[Any], tracker: RequestTracker, failure: FailureFrames):
-    """*first* then *rest*, counting each frame and recording the stream's end on *tracker*; a stream that breaks after
-    its headers went out can't change its status, so it ends with *failure*'s frames and ``[DONE]``."""
+async def _relay(first: Any, rest: AsyncIterator[Any], tracker: RequestTracker, failure: FailureFrames | None = None):
+    """*first* then *rest*, counting each chunk and recording the stream's end on *tracker*. A stream that breaks after
+    its headers went out can't change its status: SSE ends with *failure*'s frames and ``[DONE]``. With no *failure*,
+    for an audio file, which has no room for an error, it raises, so the server drops the connection and the client
+    sees that the file is cut short."""
     model = tracker.model
     last = first
     status, error_type, cause = "ok", None, None
@@ -155,6 +157,8 @@ async def _sse(first: Any, rest: AsyncIterator[Any], tracker: RequestTracker, fa
     except Exception as exc:
         status, error_type, cause = "error", "stream_error", exc
         logger.exception("stream failed mid-response endpoint=%s model=%s", tracker.operation, model)
+        if failure is None:
+            raise
         for error_chunk in failure(model, first, last):
             tracker.chunk_sent(_is_final_chunk(error_chunk))
             yield error_chunk

@@ -28,6 +28,12 @@ def _dropped_stream(path: str, **kwargs) -> None:
         next(line for line in resp.iter_lines() if line.startswith("data: "))
 
 
+def _dropped_audio(path: str, **kwargs) -> None:
+    with httpx.stream("POST", f"{OPENAI_API_BASE}{path}", timeout=120, **kwargs) as resp:
+        assert resp.status_code == 200
+        next(resp.iter_raw())
+
+
 def _audio(model: str, audio: bytes, **fields: str) -> dict:
     return {"data": {"model": model, **fields}, "files": {"file": ("speech.wav", audio, "audio/wav")}}
 
@@ -92,7 +98,7 @@ class TestTheRequestAfterADroppedOne:
             if stream:
                 _dropped_stream("/audio/speech", json={**long, "stream_format": "sse"})
             else:
-                _dropped_post("/audio/speech", 0.5, json=long)
+                _dropped_audio("/audio/speech", json=long)
 
         resp = _assert_served_by_the_same_replica(
             "tts-model",

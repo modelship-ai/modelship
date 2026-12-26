@@ -11,7 +11,7 @@ from ray.exceptions import ActorUnavailableError, RayTaskError
 from modelship.infer.model_deployment import ModelDeployment
 from modelship.openai.api import ModelshipAPI
 from modelship.openai.app import app, max_body_bytes
-from modelship.openai.protocol import RawSpeechResponse, ResponseObject, create_error_response, encode_error_sse
+from modelship.openai.protocol import ResponseObject, SpeechAudio, create_error_response, encode_error_sse
 from modelship.state import MemoryStoreActor
 from tests.conftest import CancellableStream, InProcessResponsesApp, build_gateway, route_models, wire_responses_app
 
@@ -167,7 +167,7 @@ class TestGatewayRefusalsHaveOpenAIsShape:
 
     @pytest.mark.parametrize("fields", [{}, {"response_format": "pcm"}], ids=["unset", "pcm"])
     def test_an_sse_speech_in_pcm_is_taken(self, gateway, fields):
-        gateway.infer.result = lambda: RawSpeechResponse(audio=b"\x00\x00", media_type="audio/pcm")
+        gateway.infer.result = lambda: SpeechAudio(audio=b"\x00\x00", media_type="audio/pcm")
         body = {"model": "m", "input": "hi", "stream_format": "sse", **fields}
         resp = gateway.client.post("/v1/audio/speech", json=body)
         assert (resp.status_code, resp.headers["content-type"]) == (200, "audio/pcm")

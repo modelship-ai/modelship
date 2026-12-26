@@ -180,14 +180,16 @@ class SpeechResponse(OpenAIBaseModel):
     )
 
 
-class RawSpeechResponse(BaseModel):
-    audio: bytes = Field(..., description="full audio file bytes")
-    media_type: str = Field(..., description="audio bytes media type")
+class SpeechAudio(BaseModel):
+    """A piece of a speech's audio file, the way a tts model sends it to its caller: the pieces joined are the file."""
+
+    audio: bytes
+    media_type: str = Field(..., description="The file's content type.")
 
 
 __all__ = [
     "AudioResponseFormat",
-    "RawSpeechResponse",
+    "SpeechAudio",
     "SpeechFormat",
     "SpeechRequest",
     "SpeechResponse",

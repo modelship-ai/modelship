@@ -10,6 +10,7 @@ import threading
 import time
 import types
 import wave
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,7 +20,7 @@ from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig, Mode
 from modelship.infer.sherpa_onnx.family import kokoro
 from modelship.infer.sherpa_onnx.registry import REGISTRY, SherpaOnnxRegistryEntry
 from modelship.infer.sherpa_onnx.tts_infer import SherpaOnnxTtsInfer
-from modelship.openai.protocol import ErrorResponse, RawSpeechResponse, SpeechRequest
+from modelship.openai.protocol import SpeechAudio, SpeechRequest
 
 _ENTRY: SherpaOnnxRegistryEntry = REGISTRY["kokoro-en-v0_19"]
 
@@ -250,35 +251,41 @@ class TestShutdown:
         assert infer.frontend is None
 
 
+async def _speak(infer: SherpaOnnxTtsInfer, **fields) -> list[SpeechAudio]:
+    """The pieces *infer* sends for a speech request of *fields*."""
+    pieces = await _started(infer, **fields)
+    return [piece async for piece in pieces]
+
+
+async def _started(infer: SherpaOnnxTtsInfer, **fields) -> AsyncGenerator:
+    request = SpeechRequest(**{"input": "hi", "model": "tts", "voice": "af_bella", **fields})
+    result = await infer.create_speech(request, RawRequestProxy({}))
+    assert isinstance(result, AsyncGenerator)
+    return result
+
+
 class TestCreateSpeech:
     @pytest.mark.asyncio
     async def test_unknown_voice_speaks_with_the_default_voice(self):
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts, sherpa_onnx_config={"default_voice": "af_bella"})
-        req = SpeechRequest(input="hi", model="tts", voice="alloy")
-        result = await infer.create_speech(req, RawRequestProxy({}))
-        assert isinstance(result, RawSpeechResponse)
+        await _speak(infer, voice="alloy")
         assert tts.generate_calls[0][1] == _ENTRY.voice_names.index("af_bella")
         assert infer.frontend.calls == [("hi", "af_bella")]
 
     @pytest.mark.asyncio
     async def test_no_voice_speaks_with_the_first_voice(self):
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
-        infer = _infer(tts=tts)
-        req = SpeechRequest(input="hi", model="tts")
-        result = await infer.create_speech(req, RawRequestProxy({}))
-        assert isinstance(result, RawSpeechResponse)
+        await _speak(_infer(tts=tts), voice=None)
         assert tts.generate_calls[0][1] == 0
 
     @pytest.mark.asyncio
     async def test_generates_the_audio_and_passes_codepoints_sid_speed(self):
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts)
-        req = SpeechRequest(input="hello world", model="tts", voice="af_bella", speed=1.5, response_format="wav")
-        result = await infer.create_speech(req, RawRequestProxy({}))
-        assert isinstance(result, RawSpeechResponse)
-        with wave.open(io.BytesIO(result.audio)) as wav:
-            assert wav.getnframes() == 3
+        pieces = await _speak(infer, input="hello world", speed=1.5, response_format="wav")
+        with wave.open(io.BytesIO(b"".join(piece.audio for piece in pieces))) as wav:
+            assert len(wav.readframes(wav.getnframes())) == 2 * 3
         assert infer.frontend.calls == [("hello world", "af_bella")]
         text, sid, speed, codepoints = tts.generate_calls[0]
         assert text == ""
@@ -292,66 +299,102 @@ class TestCreateSpeech:
         [({}, "audio/mpeg"), ({"response_format": "pcm"}, "audio/pcm"), ({"response_format": "opus"}, "audio/opus")],
     )
     async def test_the_audio_comes_in_the_requested_format_or_mp3(self, fields, media_type):
-        req = SpeechRequest(input="hi", model="tts", voice="af_bella", **fields)
-        result = await _infer().create_speech(req, RawRequestProxy({}))
-        assert isinstance(result, RawSpeechResponse)
-        assert result.media_type == media_type
+        assert {piece.media_type for piece in await _speak(_infer(), **fields)} == {media_type}
 
     @pytest.mark.asyncio
     async def test_numeric_voice_resolves_to_sid(self):
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         infer = _infer(tts=tts)
-        req = SpeechRequest(input="hi", model="tts", voice="2")
-        result = await infer.create_speech(req, RawRequestProxy({}))
-        assert isinstance(result, RawSpeechResponse)
+        await _speak(infer, voice="2")
         assert tts.generate_calls[0][1] == 2
         assert infer.frontend.calls == [("hi", _ENTRY.voice_names[2])]
 
-    @pytest.mark.asyncio
-    async def test_unknown_voice_streams_with_the_default_voice(self):
-        infer = _infer(sherpa_onnx_config={"default_voice": "af_bella"})
-        req = SpeechRequest(input="hi", model="tts", voice="alloy", stream_format="sse")
-        result = await infer.create_speech(req, RawRequestProxy({}))
-        assert not isinstance(result, ErrorResponse)
-        events = [e async for e in result]
-        assert infer.frontend.calls == [("hi", "af_bella")]
-        assert '"type":"speech.audio.done"' in events[-1]
+
+def _tts_of(*chunks: list[float]) -> _FakeOfflineTts:
+    samples = [np.array(chunk, dtype=np.float32) for chunk in chunks]
+    return _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names), chunks=samples)
 
 
 class TestStreaming:
     @pytest.mark.asyncio
-    async def test_yields_delta_per_chunk_then_done(self):
-        chunks = [np.array([0.0, 0.1], dtype=np.float32), np.array([0.2, -0.2], dtype=np.float32)]
-        tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names), chunks=chunks)
-        infer = _infer(tts=tts)
-        req = SpeechRequest(input="hi there", model="tts", voice="af_bella", stream_format="sse")
-        result = await infer.create_speech(req, RawRequestProxy({}))
-        events = [e async for e in result]
+    async def test_each_chunk_is_a_piece_of_the_file(self):
+        pieces = await _speak(_infer(tts=_tts_of([0.0, 0.5], [-0.5])), response_format="pcm")
+        assert [np.frombuffer(piece.audio, dtype="<i2").tolist() for piece in pieces] == [[0, 16384], [-16384]]
+
+    @pytest.mark.asyncio
+    async def test_the_first_piece_comes_while_the_rest_is_generated(self):
+        tts = _tts_of(*[[0.0, 0.1]] * 5)
+        rest = threading.Event()
+        generate = tts.generate
+
+        def held(text, gen_config=None, callback=None):
+            def on_chunk(samples, progress):
+                go_on = callback(samples, progress)
+                rest.wait(5)
+                return go_on
+
+            return generate(text, gen_config, on_chunk)
+
+        tts.generate = held
+        pieces = await _started(_infer(tts=tts), response_format="wav")
+        first = await asyncio.wait_for(pieces.__anext__(), 2)
+        assert first.audio.startswith(b"RIFF")
+        rest.set()
+        assert len([piece async for piece in pieces]) == 4
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("response_format", "audio"), [("pcm", b""), ("wav", b"RIFF")])
+    async def test_a_text_with_nothing_to_say_is_one_empty_file(self, response_format, audio):
+        tts = _tts_of([0.0])
+        tts.generate = lambda *_args: SimpleNamespace(samples=[], sample_rate=0)
+        (piece,) = await _speak(_infer(tts=tts), input="...", response_format=response_format)
+        assert piece.audio[:4] == audio
+
+    @pytest.mark.asyncio
+    async def test_a_text_with_nothing_to_say_streams_no_delta(self):
+        tts = _tts_of([0.0])
+        tts.generate = lambda *_args: SimpleNamespace(samples=[], sample_rate=0)
+        (event,) = [e async for e in await _started(_infer(tts=tts), input="...", stream_format="sse")]
+        assert '"type":"speech.audio.done"' in event
+
+    @pytest.mark.asyncio
+    async def test_a_failure_reaches_the_reader(self):
+        tts = _tts_of([0.0])
+
+        def generate(_text, _config, callback):
+            callback(np.zeros(2, dtype=np.float32), 0.5)
+            raise RuntimeError("no more")
+
+        tts.generate = generate
+        pieces = await _started(_infer(tts=tts), response_format="pcm")
+        assert (await pieces.__anext__()).audio == bytes(4)
+        with pytest.raises(RuntimeError, match="no more"):
+            await pieces.__anext__()
+
+    @pytest.mark.asyncio
+    async def test_sse_yields_delta_per_chunk_then_done(self):
+        infer = _infer(tts=_tts_of([0.0, 0.1], [0.2, -0.2]))
+        events = [e async for e in await _started(infer, stream_format="sse")]
         assert len(events) == 3  # 2 deltas + 1 done
         assert '"type":"speech.audio.delta"' in events[0]
         assert '"type":"speech.audio.delta"' in events[1]
         assert '"type":"speech.audio.done"' in events[2]
 
     @pytest.mark.asyncio
-    async def test_early_aclose_stops_generation_before_all_chunks_sent(self):
-        chunks = [np.zeros(2, dtype=np.float32) for _ in range(5)]
-        tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names), chunks=chunks)
-        infer = _infer(tts=tts)
-        req = SpeechRequest(input="hi", model="tts", voice="af_bella", stream_format="sse")
-        result = await infer.create_speech(req, RawRequestProxy({}))
-        await result.__anext__()  # first delta
-        await result.aclose()
+    @pytest.mark.parametrize("stream_format", ["audio", "sse"])
+    async def test_early_aclose_stops_generation_before_all_chunks_sent(self, stream_format):
+        tts = _tts_of(*[[0.0, 0.0]] * 5)
+        pieces = await _started(_infer(tts=tts), stream_format=stream_format, response_format="pcm")
+        await pieces.__anext__()
+        await pieces.aclose()
         await _until(lambda: tts.aborted_early)
 
 
 class TestCancellation:
     @pytest.mark.asyncio
     async def test_a_cancelled_speech_stops_its_thread(self):
-        chunks = [np.zeros(2, dtype=np.float32) for _ in range(5)]
-        tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names), chunks=chunks)
-        infer = _infer(tts=tts)
-        req = SpeechRequest(input="hi", model="tts", voice="af_bella")
-        task = asyncio.ensure_future(infer.create_speech(req, RawRequestProxy({})))
+        tts = _tts_of(*[[0.0, 0.0]] * 5)
+        task = asyncio.ensure_future(_speak(_infer(tts=tts)))
         await asyncio.to_thread(tts.started.wait, 5)
         task.cancel()
         await _until(lambda: tts.aborted_early)
@@ -367,8 +410,7 @@ class TestCancellation:
         tts = _FakeOfflineTts(_FakeTtsConfig(), num_speakers=len(_ENTRY.voice_names))
         tts.generate = generate
         infer = _infer(tts=tts)
-        req = SpeechRequest(input="hi", model="tts", voice="af_bella")
-        await asyncio.gather(*(infer.create_speech(req, RawRequestProxy({})) for _ in range(2)))
+        await asyncio.gather(*(_speak(infer) for _ in range(2)))
 
 
 async def _until(condition) -> None:
