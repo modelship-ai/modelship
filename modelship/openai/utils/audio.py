@@ -1,21 +1,31 @@
 import base64
+import contextlib
 from collections.abc import AsyncGenerator, Callable
 
 from fastapi.responses import Response
 
-from modelship.openai.protocol import ErrorResponse, SpeechResponse, TranscriptionSegment, create_error_response
+from modelship.openai.protocol import (
+    ErrorResponse,
+    SpeechAudio,
+    SpeechResponse,
+    TranscriptionSegment,
+    create_error_response,
+)
 
 _TRANSCRIPT_MEDIA_TYPE = "text/plain; charset=utf-8"
 
 
-async def sse_stream_speech(chunks: AsyncGenerator[tuple[bytes, int], None]) -> AsyncGenerator[str, None]:
-    """Frame a stream of `(pcm16_bytes, sample_rate)` chunks as
-    `speech.audio.delta`/`speech.audio.done` SSE events. Shared by every
-    loader that streams TTS output."""
-    async for pcm, _sample_rate in chunks:
-        audio_b64 = base64.b64encode(pcm).decode("ascii")
-        event = SpeechResponse(type="speech.audio.delta", audio=audio_b64)
-        yield f"data: {event.model_dump_json()}\n\n"
+async def sse_stream_speech(pieces: AsyncGenerator[SpeechAudio, None]) -> AsyncGenerator[str, None]:
+    """A speech's *pieces* as `speech.audio.delta` SSE events and the `speech.audio.done` that ends them. Shared by
+    every loader that streams TTS output."""
+    async with contextlib.aclosing(pieces):
+        async for piece in pieces:
+            # the one piece of a speech with nothing to say
+            if not piece.audio:
+                continue
+            audio_b64 = base64.b64encode(piece.audio).decode("ascii")
+            event = SpeechResponse(type="speech.audio.delta", audio=audio_b64)
+            yield f"data: {event.model_dump_json()}\n\n"
     done = SpeechResponse(type="speech.audio.done")
     yield f"data: {done.model_dump_json()}\n\n"
 

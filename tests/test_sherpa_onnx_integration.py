@@ -5,6 +5,7 @@ the same logic against a stub."""
 import io
 import itertools
 import json
+import time
 import wave
 
 import httpx
@@ -31,9 +32,10 @@ def _sse_events(body: str) -> list[dict]:
     ]
 
 
-def _wav_frames_and_rate(audio: bytes) -> tuple[int, int]:
+def _wav_seconds(audio: bytes) -> float:
+    # the header of a WAV sent as it is generated doesn't state its length
     with wave.open(io.BytesIO(audio)) as w:
-        return w.getnframes(), w.getframerate()
+        return len(w.readframes(w.getnframes())) / w.getsampwidth() / w.getframerate()
 
 
 def _transcribe(client, audio: bytes, tmp_path) -> str:
@@ -96,9 +98,7 @@ class TestSherpaOnnx:
                 model="tts-model", voice="af_bella", input=text, speed=speed, response_format="wav"
             ).content
 
-        normal_frames, normal_rate = _wav_frames_and_rate(speak(1.0))
-        fast_frames, fast_rate = _wav_frames_and_rate(speak(2.0))
-        assert (fast_frames / fast_rate) < (normal_frames / normal_rate)
+        assert _wav_seconds(speak(2.0)) < _wav_seconds(speak(1.0))
 
     def test_streaming_sse_speech(self):
         response = _post_speech(voice="af_bella", input="Streaming synthesis test.", stream_format="sse")
@@ -138,6 +138,24 @@ class TestSherpaOnnx:
         assert np.abs(np.frombuffer(response.content[:44], dtype="<i2")).max() < 1000
         assert "banana" in _transcribe(client, _wav(response.content, 24000), tmp_path)
 
+    @pytest.mark.parametrize("response_format", ["mp3", "opus", "wav", "pcm"])
+    def test_the_audio_is_sent_as_it_is_generated(self, client, tmp_path, response_format):
+        text = " ".join(["The quick brown fox jumps over the lazy dog."] * 8 + ["The wizard counted purple bananas."])
+        body = {"model": "tts-model", "voice": "af_bella", "input": text, "response_format": response_format}
+        start = time.monotonic()
+        with httpx.stream("POST", f"{OPENAI_API_BASE}/audio/speech", json=body, timeout=120) as response:
+            assert response.status_code == 200
+            pieces = [(time.monotonic() - start, piece) for piece in response.iter_raw()]
+        first, last = pieces[0][0], pieces[-1][0]
+        assert first < last / 2, f"first audio after {first:.2f} s of {last:.2f} s"
+        audio = b"".join(piece for _, piece in pieces)
+        # the last sentence is there: the file isn't cut short
+        assert "banana" in _transcribe(client, _wav(audio, 24000) if response_format == "pcm" else audio, tmp_path)
+
+    @pytest.mark.parametrize("response_format", ["mp3", "wav"])
+    def test_a_text_with_nothing_to_say_is_an_empty_speech(self, response_format):
+        assert _post_speech(voice="af_bella", input="...", response_format=response_format).status_code == 200
+
     @pytest.mark.parametrize(
         "fields", [{"response_format": "aac"}, {"response_format": "mp3", "stream_format": "sse"}], ids=["aac", "sse"]
     )
@@ -155,11 +173,6 @@ _RUN_ON = (
 )
 
 
-def _frames(audio: bytes) -> int:
-    with wave.open(io.BytesIO(audio)) as w:
-        return w.getnframes()
-
-
 @pytest.mark.integration
 @pytest.mark.sherpa_onnx
 class TestSherpaOnnxMultiLang:
@@ -175,12 +188,12 @@ class TestSherpaOnnxMultiLang:
     def test_chinese_produces_non_trivial_audio(self, client):
         audio = self._speak(client, "zf_xiaobei", "今天天气很好，我们去公园散步吧。")
         assert audio.startswith(b"RIFF")
-        assert _frames(audio) > 16000
+        assert _wav_seconds(audio) > 0.6
 
     def test_japanese_produces_non_trivial_audio(self, client):
         audio = self._speak(client, "jf_alpha", "東京駅で友達と待ち合わせをしました。")
         assert audio.startswith(b"RIFF")
-        assert _frames(audio) > 16000
+        assert _wav_seconds(audio) > 0.6
 
     def test_spanish_and_english_voices_differ(self, client):
         spanish = self._speak(client, "ef_dora", "Hola, ¿cómo estás? Hoy hace mucho sol.")

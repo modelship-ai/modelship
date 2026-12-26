@@ -993,11 +993,13 @@ A `tts` model serves `/v1/audio/speech` in the request's `response_format`:
 
 | `response_format` | Content type | |
 |---|---|---|
-| `mp3` | `audio/mpeg` | The default |
+| `mp3` | `audio/mpeg` | The default; constant bitrate |
 | `opus` | `audio/opus` | In an Ogg file |
-| `flac` | `audio/flac` | 16-bit |
-| `wav` | `audio/wav` | 16-bit PCM |
+| `flac` | `audio/flac` | 16-bit; sent once the whole speech is generated |
+| `wav` | `audio/wav` | 16-bit PCM; its header gives the length as unknown (`0xFFFFFFFF`), so count the samples for the duration |
 | `pcm` | `audio/pcm` | The samples of `wav` without its header: 16-bit signed little-endian, mono, at the model's rate (24 kHz for Kokoro) |
+
+Except for `flac`, the audio is sent as it is generated, a sentence or so at a time, so a player can start before the speech is finished. If generation fails after the first audio went out, the connection closes before the end of the reply, and an HTTP client reports an incomplete body.
 
 `aac` is refused with a 400. With `stream_format: "sse"`, every `speech.audio.delta` carries `pcm` as the audio is generated, and naming another format is a 400.
 

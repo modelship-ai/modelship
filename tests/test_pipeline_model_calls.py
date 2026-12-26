@@ -9,7 +9,13 @@ import pytest
 
 from modelship.infer.callers import Caller
 from modelship.infer.pipelines.realtime.model_calls import ModelCalls
-from modelship.openai.protocol import SttCapabilities, SttStreamOptions, SttStreamText
+from modelship.openai.protocol import (
+    SpeechAudio,
+    SttCapabilities,
+    SttStreamOptions,
+    SttStreamText,
+    create_error_response,
+)
 
 
 class _Routes:
@@ -49,12 +55,15 @@ class _Stream:
         self.cancelled = True
 
 
-class _One:
-    def __init__(self, item) -> None:
-        self.item = item
+class _Ended:
+    """A model call's stream that ends after *items*."""
+
+    def __init__(self, *items) -> None:
+        self.items = items
 
     async def __aiter__(self):
-        yield self.item
+        for item in self.items:
+            yield item
 
 
 def test_a_models_state_comes_from_the_table():
@@ -102,7 +111,7 @@ async def test_it_asks_a_model_what_it_can_do_as_speech_to_text():
 async def test_a_turn_is_transcribed_with_the_connections_plumbing():
     calls, handle = _calls()
     transcript = MagicMock()
-    handle.transcribe.options.return_value.remote.return_value = _One(transcript)
+    handle.transcribe.options.return_value.remote.return_value = _Ended(transcript)
     request = MagicMock()
     assert await calls.transcribe("qwen", b"RIFF", request, "s1") is transcript
     handle.transcribe.options.assert_called_once_with(stream=True, session_id="s1")
@@ -128,15 +137,24 @@ async def test_a_transcription_cancelled_mid_call_stops_the_model():
 @pytest.mark.asyncio
 async def test_speech_is_asked_for_with_the_connections_plumbing():
     calls, handle = _calls()
-    speech = MagicMock()
-    handle.speak.options.return_value.remote.return_value = _One(speech)
+    pieces = [SpeechAudio(audio=audio, media_type="audio/wav") for audio in (b"RIFF", b"rest")]
+    handle.speak.options.return_value.remote.return_value = _Ended(*pieces)
     request = MagicMock()
-    assert await calls.speak("qwen", request, "s1") is speech
+    # the session gets the pieces as one file
+    assert await calls.speak("qwen", request, "s1") == SpeechAudio(audio=b"RIFFrest", media_type="audio/wav")
     handle.speak.options.assert_called_once_with(stream=True, session_id="s1")
     (sent, call), _ = handle.speak.options.return_value.remote.call_args
     expected = (request, {"x-device": "kitchen"}, "caller", CALLERS)
     assert (sent, call.headers, call.identity, call.callers) == expected
     assert await calls.speak("nope", request, "s1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_speech_is_its_error():
+    calls, handle = _calls()
+    refusal = create_error_response("no such voice")
+    handle.speak.options.return_value.remote.return_value = _Ended(refusal)
+    assert await calls.speak("qwen", MagicMock(), "s1") is refusal
 
 
 @pytest.mark.asyncio

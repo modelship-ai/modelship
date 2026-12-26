@@ -2,12 +2,15 @@
 directly and verify Ray Serve respawns a working replica, until repeated deaths
 retire the deployment."""
 
+import os
+import signal
 import time
 
+import httpx
 import pytest
 
 from modelship.deploy.replica_deaths import DEATHS_PER_REPLICA
-from tests.conftest import serve_apps
+from tests.conftest import OPENAI_API_BASE, serve_apps
 
 _PING_PROMPT = [{"role": "user", "content": "hi"}]
 
@@ -115,3 +118,32 @@ class TestRepeatedBackendDeaths:
 
         assert _poll(request_succeeds, deadline_s=120), "Serve did not restart the replica"
         assert app in serve_apps(), "the deployment was deleted"
+
+
+@pytest.mark.integration
+@pytest.mark.sherpa_onnx
+class TestASpeechCutShort:
+    def test_a_speech_whose_replica_dies_breaks_off_and_the_model_speaks_again(self, model_deployer):
+        model_deployer.deploy("tts-model")
+        (app,) = (app for name, app in serve_apps().items() if name.startswith("modelship.tts-model-"))
+        (deployment,) = app["deployments"].values()
+        (replica,) = deployment["replicas"]
+
+        def speech(text: str):
+            body = {"model": "tts-model", "voice": "af_bella", "input": text}
+            return httpx.stream("POST", f"{OPENAI_API_BASE}/audio/speech", json=body, timeout=120)
+
+        def speaks() -> bool:
+            with speech("Still here.") as response:
+                return response.status_code == 200 and bool(response.read())
+
+        with speech("The quick brown fox jumps over the lazy dog. " * 40) as response:
+            assert response.status_code == 200
+            pieces = response.iter_raw()
+            assert next(pieces)
+            os.kill(replica["pid"], signal.SIGKILL)
+            # a reply that ended normally would pass for the whole speech
+            with pytest.raises(httpx.RemoteProtocolError):
+                list(pieces)
+
+        assert _poll(speaks, deadline_s=60), "the replica didn't come back"

@@ -26,9 +26,9 @@ from modelship.openai.protocol import (
     ImageGenerationRequest,
     ImageGenerationResponse,
     ImageVariationRequest,
-    RawSpeechResponse,
     ResponseObject,
     ResponsesRequest,
+    SpeechAudio,
     SpeechRequest,
     SttCapabilities,
     SttStreamOptions,
@@ -493,7 +493,7 @@ class BaseInfer[Prepared](ABC):
 
     async def create_speech(
         self, request: SpeechRequest, raw_request: RawRequestProxy
-    ) -> ErrorResponse | RawSpeechResponse | AsyncGenerator[str, None]:
+    ) -> ErrorResponse | AsyncGenerator[SpeechAudio, None] | AsyncGenerator[str, None]:
         return _NOT_SUPPORTED
 
     async def create_image_generation(

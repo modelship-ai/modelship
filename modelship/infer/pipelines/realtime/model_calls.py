@@ -13,7 +13,7 @@ from modelship.infer.infer_config import CallContext
 from modelship.infer.pipelines.realtime.calls import Answer, PipelineCalls
 from modelship.openai.protocol import (
     ErrorResponse,
-    RawSpeechResponse,
+    SpeechAudio,
     SpeechRequest,
     SttCapabilities,
     SttStreamOptions,
@@ -99,23 +99,29 @@ class ModelCalls(PipelineCalls):
     async def transcribe_close(self, model: str, key: str) -> None:
         await self._stream_call("transcribe_close", model, key)
 
-    async def speak(
-        self, model: str, request: SpeechRequest, session_id: str
-    ) -> RawSpeechResponse | ErrorResponse | None:
-        return await self._request("speak", model, session_id, request)
+    async def speak(self, model: str, request: SpeechRequest, session_id: str) -> SpeechAudio | ErrorResponse | None:
+        items = await self._items("speak", model, session_id, request)
+        if not items or isinstance(items[0], ErrorResponse):
+            return items[0] if items else None
+        return SpeechAudio(audio=b"".join(piece.audio for piece in items), media_type=items[0].media_type)
 
     async def _request(self, method: str, model: str, session_id: str, *args: Any) -> Any:
+        """The one item `_items` gets for a call answered whole; None for none."""
+        items = await self._items(method, model, session_id, *args)
+        return items[0] if items else None
+
+    async def _items(self, method: str, model: str, session_id: str, *args: Any) -> list[Any]:
         """Calls handle method *method* of *model* with *args* the way the gateway calls a model, followed by a
-        `CallContext` for a new request id, and routed on *session_id*. The one item it streams back; None for none, or while nothing serves *model*."""
+        `CallContext` for a new request id, and routed on *session_id*. All it streams back; nothing while nothing
+        serves *model*."""
         handle = self._routes.handle(model)
         if handle is None:
-            return None
+            return []
         call = self._call()
         method_call = getattr(handle, method).options(stream=True, session_id=session_id)
         stream = cast("DeploymentResponseGenerator[Any]", method_call.remote(*args, call))
         async with RemoteStream(stream) as items:
-            results = [result async for result in items]
-        return results[0] if results else None
+            return [item async for item in items]
 
     async def _stream_call(self, method: str, model: str, key: str, *args: Any) -> Any:
         """Calls handle method *method* of *model* on stream *key*, with *args* after the key; None while nothing

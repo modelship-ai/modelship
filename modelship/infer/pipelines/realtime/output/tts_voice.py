@@ -9,7 +9,7 @@ from modelship.infer.pipelines.realtime.codecs import G711_RATE, bytes_per_secon
 from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.infer.pipelines.realtime.output.speech import SendAudio, Speech, Spoken
 from modelship.logging import get_logger
-from modelship.openai.protocol import ErrorResponse, RawSpeechResponse, SpeechRequest
+from modelship.openai.protocol import ErrorResponse, SpeechAudio, SpeechRequest
 from modelship.openai.protocol.realtime import AudioG711, AudioPcm, RealtimeError, Voice, VoiceId
 
 logger = get_logger("realtime")
@@ -71,7 +71,7 @@ class TtsVoice:
         except Exception:
             logger.exception("Realtime session %s: speaking with %r failed", self._session_id, self._model)
             result = None
-        if isinstance(result, RawSpeechResponse):
+        if isinstance(result, SpeechAudio):
             return result.audio
         if isinstance(result, ErrorResponse):
             return RealtimeError.of(result)
