@@ -4,6 +4,55 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.16.0] - 2026-12-26
+
+### Added
+- send /v1/audio/speech audio as it is generated
+- the bootstrapper prunes uv's cache once, freeing the wheels uv 0.12 cached
+
+### Fixed
+- let a reply that breaks halfway reach the client as broken
+- return speech in the requested response_format
+- refuse audio with NaN or infinite samples
+- name a refused field from what the client sent, not from a list of union members
+- give every refused request a param and code from one error type
+- count a replica's failed starts with Serve's own counter
+- answer every gateway refusal in OpenAI's error shape
+- kill the backend of a worker that exits before its joined node's raylet
+- tell the model of a rejected or running MCP call in JSON, not in English
+- refuse MCP calls past max_tool_calls and let the model answer, as OpenAI does
+- size the batch of llama_server embedding models that are encoders
+- count a background request once and keep its run out of the latency and disconnect alerts
+- store a background run's queued record in the gateway, so giving up on its start can't race with it
+- stop a background run the Responses app started after the gateway gave up on it
+- look for a missing heartbeat key again before failing a background run
+
+### Changed
+- expect a 400 for a turn after a response the store doesn't have
+- encode every speech format through soundfile
+- resample uploads with soxr and drop librosa
+- raise every refusal as InvalidRequestError, with a constructor per shared kind
+- make InvalidRequestError the only type a refused request has
+- wait for the replacement Responses replica before the next request
+- download models in the environment a replica downloads in
+- download an integration test's models before mship runs
+- leave llama_server's batch defaults to llama-server
+- drop the load-deaths integration test
+- keep the PID file of a run that starts while the previous one is stopping
+- don't pin a deploy's wait for the replica it stops
+- name the gateway's side of a background start BackgroundStarter, and test what ends a run
+- keep the session cluster's start-up from racing the first test or killing another cluster
+- skip what the box can't run and detect vLLM parsers in the bootstrapped env
+- run background responses in the Responses app
+- keep a background run's heartbeat as an expiring state-store key
+- rename the MCP app to the Responses app and size it like the gateway
+- split the gateway's /v1/responses paths out of api.py
+- make the interfaces we implement ABCs their implementations inherit
+- split the gateway's request plumbing out of api.py
+- keep the mcp SDK out of gateway and pipeline replicas
+- drop ray[data], which pulls pandas and pyarrow into every env
+- bump uv to 0.14.0, whose uv_build writes pax sdists
+
 ## [0.15.0] - 2026-12-19
 
 ### Added
