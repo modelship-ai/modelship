@@ -144,9 +144,9 @@ reports the same check afterwards.
 GPU. `llama_server` gets a CUDA ggml backend beside the same binary every other
 platform runs. A GPU deploy names its devices (`--device CUDA0`…), so a backend that
 didn't load fails the deploy with `invalid device: CUDA0` instead of running on CPU;
-`"$MSHIP_LLAMA_SERVER_BIN" server --list-devices` shows what llama.cpp loaded. `stable_diffusion_cpp`
-runs on the GPU too, pinned the same way (`--backend cuda0`). `whispercpp` and `sherpa_onnx` are CPU-only here,
-same as in the image.
+`<path> server --list-devices`, with the `llama-server` path `mship info` prints, shows what
+llama.cpp loaded. `stable_diffusion_cpp` runs on the GPU too, pinned the same way (`--backend cuda0`).
+`whispercpp` and `sherpa_onnx` are CPU-only here, same as in the image.
 
 ## Files on disk
 

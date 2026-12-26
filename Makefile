@@ -19,10 +19,8 @@ integration:
 	@case "$(VARIANT)" in ""|cuda|cpu|vulkan|metal) ;; *) echo "Error: usage: make integration [VARIANT=cuda|cpu|vulkan|metal]" >&2; exit 1;; esac
 	@test -x $(BOOTSTRAP_DIR)/venv/bin/mship && test -f $(BOOTSTRAP_DIR)/home/env || \
 		{ echo "Error: no mship installed in $(BOOTSTRAP_DIR): run make bootstrap VARIANT=cuda|cpu|vulkan|metal" >&2; exit 1; }
-	@if [ -n "$$MSHIP_LLAMA_SERVER_BIN" ]; then echo "Ignoring MSHIP_LLAMA_SERVER_BIN=$$MSHIP_LLAMA_SERVER_BIN: mship bootstrap provides llama-server"; fi
-	@if [ -n "$$MSHIP_SD_SERVER_BIN" ]; then echo "Ignoring MSHIP_SD_SERVER_BIN=$$MSHIP_SD_SERVER_BIN: mship bootstrap provides sd-server"; fi
 	@bin=$$(uv run python -c "import os, sys; print(os.path.dirname(sys.executable))") && \
-	env -u MSHIP_LLAMA_SERVER_BIN -u MSHIP_SD_SERVER_BIN PATH="$$bin:$$PATH" MSHIP_HOME=$(BOOTSTRAP_DIR)/home \
+	PATH="$$bin:$$PATH" MSHIP_HOME=$(BOOTSTRAP_DIR)/home \
 		MSHIP_TEST_BIN=$(BOOTSTRAP_DIR)/venv/bin/mship \
 		"$$bin/python" -m pytest -v -rs -m "integration$(if $(VARIANT), and ($(VARIANT_TESTS)))$(if $(MARK), and ($(MARK)))" $(ARGS)
 
@@ -40,8 +38,7 @@ bootstrap:
 	@$(MAKE) wheel
 	uv venv --allow-existing --python 3.12.15 $(BOOTSTRAP_DIR)/venv
 	uv pip install --python $(BOOTSTRAP_DIR)/venv/bin/python --reinstall --no-cache dist/mship-*.whl
-	@if [ -n "$$MSHIP_LLAMA_SERVER_BIN" ]; then echo "Ignoring MSHIP_LLAMA_SERVER_BIN=$$MSHIP_LLAMA_SERVER_BIN: mship bootstrap provisions llama-server"; fi
-	cd $(BOOTSTRAP_DIR) && env -u MSHIP_LLAMA_SERVER_BIN MSHIP_HOME=$(BOOTSTRAP_DIR)/home UV_FIND_LINKS=$(CURDIR)/dist \
+	cd $(BOOTSTRAP_DIR) && MSHIP_HOME=$(BOOTSTRAP_DIR)/home UV_FIND_LINKS=$(CURDIR)/dist \
 		venv/bin/mship bootstrap --$(VARIANT) --extra-loaders "$(EXTRA_LOADERS)"
 	uv pip install --python $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv/bin/python --no-deps --reinstall --no-cache \
 		dist/mship_engine-*.whl

@@ -67,8 +67,8 @@ The following environment variables are set in the dev image with sensible defau
 | `MSHIP_GATEWAY_MAX_REPLICAS` | `4` | Most replicas each API gateway autoscales up to (`--gateway-max-replicas`). |
 | `MSHIP_GATEWAY_TARGET_ONGOING_REQUESTS` | `64` | Ongoing requests per gateway replica that autoscaling aims for (`--gateway-target-ongoing-requests`). A streamed response counts until it ends. |
 | `MSHIP_GATEWAY_MAX_ONGOING_REQUESTS` | `1024` | Per-replica Ray Serve concurrency cap for the gateway (`--gateway-max-ongoing-requests`). The gateway holds a slot for the whole lifetime of each streamed response, so a low cap throttles before the engine does. |
-| `MSHIP_LLAMA_SERVER_BIN` | `/opt/mship/bin/llama-server.sh` in the Dev Container (unset otherwise) | Wrapper of the `llama-server` and `llama-fit-params` executables used by the `llama_server` loader and its preflight; see [llama-server binary](#llama-server-binary-llama_server-loader). |
-| `MSHIP_SD_SERVER_BIN` | `/opt/mship/bin/sd-server.sh` in the Dev Container (unset otherwise) | `sd-server` executable used by the `stable_diffusion_cpp` loader; see [sd-server binary](#sd-server-binary-stable_diffusion_cpp-loader). |
+| `MSHIP_LLAMA_SERVER_BIN` | `/opt/mship/bin/llama-server.sh` in the Dev Container (unset otherwise) | Read only when running from source; `mship` replaces it with its own build. Wrapper of the `llama-server` and `llama-fit-params` executables used by the `llama_server` loader and its preflight; see [llama-server binary](#llama-server-binary-llama_server-loader). |
+| `MSHIP_SD_SERVER_BIN` | `/opt/mship/bin/sd-server.sh` in the Dev Container (unset otherwise) | Read only when running from source; `mship` replaces it with its own build. `sd-server` executable used by the `stable_diffusion_cpp` loader; see [sd-server binary](#sd-server-binary-stable_diffusion_cpp-loader). |
 | `MSHIP_ESPEAK_NG_LIB` | `/opt/mship/espeak-ng/libespeak-ng.so` in the Dev Container (unset otherwise) | libespeak-ng the Kokoro frontend phonemizes with; see [espeak-ng library](#espeak-ng-library-kokoro-text-to-speech). |
 | `MSHIP_ESPEAK_NG_DATA` | `/opt/mship/espeak-ng/espeak-ng-data` in the Dev Container (unset otherwise) | The `espeak-ng-data` directory compiled with that library. |
 
@@ -127,7 +127,7 @@ The `llama_server` loader and its preflight run llama.cpp's `llama-server` and `
 
 The published images run that same bootstrap at build time, so they arrive preconfigured. The `dev` target does **not** run it, but the Dev Container fetches it for you: `.devcontainer/provision-servers.sh` runs from `postCreateCommand`, importing `bootstrap/mship_bootstrap/llama_cpp.py` and `sd_cpp.py` straight from source (they're stdlib-only) to reuse their fetch/verify logic against the `cuda` variant, and `MSHIP_LLAMA_SERVER_BIN` and `MSHIP_SD_SERVER_BIN` are preset (via `remoteEnv`) to the stable symlinks it leaves at `$MSHIP_HOME/bin/llama-server.sh` and `$MSHIP_HOME/bin/sd-server.sh`. Building and running the dev image manually still skips this — set `MSHIP_LLAMA_SERVER_BIN` yourself, run that script, or run `mship bootstrap` inside it, to exercise the `llama_server` loader there.
 
-For a platform outside that table, or to use a different llama.cpp build than the pinned one, download a build from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) and extract it. Point `MSHIP_LLAMA_SERVER_BIN` at a small wrapper that runs the program its first argument names, with the extracted directory, where the libraries are, on the loader path:
+An installed `mship` always runs its pinned build and ignores a `MSHIP_LLAMA_SERVER_BIN` in its environment. To test another llama.cpp build, run modelship from source: extract a build from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) and point `MSHIP_LLAMA_SERVER_BIN` at a small wrapper that runs the program its first argument names, with the extracted directory, where the libraries are, on the loader path:
 
 ```bash
 #!/bin/sh
@@ -148,7 +148,7 @@ The `stable_diffusion_cpp` loader runs stable-diffusion.cpp's `sd-server`, found
 
 sd-server listens on `127.0.0.1` on a free port, since it can't listen on a Unix socket yet. Any process on the node can reach that port while the model is deployed.
 
-To use another build, extract it and point `MSHIP_SD_SERVER_BIN` at its `sd-server`; the Linux builds find their libraries beside the executable.
+To test another build, run modelship from source with `MSHIP_SD_SERVER_BIN` pointing at its extracted `sd-server`, since an installed `mship` always runs its pinned one; the Linux builds find their libraries beside the executable.
 
 ## espeak-ng library (Kokoro text-to-speech)
 

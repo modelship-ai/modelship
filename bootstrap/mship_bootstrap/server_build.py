@@ -58,7 +58,7 @@ class ArchiveServer:
     # The executables of the build the wrapper runs.
     programs: tuple[str, ...]
     wrapper: str
-    # The variable the engine finds the wrapper by; set by the operator, it replaces the build.
+    # The variable the engine finds the wrapper by.
     env_var: str
     build: Callable[[Variant], Build | None]
     # Set when the build has several programs: the wrapper's first argument, after this prefix, names the one to run.
@@ -69,8 +69,6 @@ class ArchiveServer:
 
     def provision(self, variant: Variant) -> str:
         """Downloads the build when it isn't there yet and writes its wrapper. Returns the wrapper's path."""
-        if explicit := os.environ.get(self.env_var):
-            return explicit
         build = self.build(variant)
         if build is None:
             raise ProvisionError(
@@ -83,8 +81,8 @@ class ArchiveServer:
             raise ProvisionError(f"error: {self.title} provisioning failed: {e}") from e
 
     def engine_env(self, variant: Variant) -> dict[str, str]:
-        wrapper = self.locate(variant)
-        return {self.env_var: wrapper} if wrapper else {}
+        """Empty without a build, so that a value from the caller's environment never reaches the engine."""
+        return {self.env_var: self.locate(variant) or ""}
 
     def locate(self, variant: Variant) -> str | None:
         """The wrapper, never downloading or writing: a command other than `bootstrap` may run as a user that doesn't
@@ -96,8 +94,6 @@ class ArchiveServer:
 
     def status(self, variant: Variant) -> Status:
         """Whether the wrapper can be run by this user, without downloading, writing or printing."""
-        if explicit := os.environ.get(self.env_var):
-            return Status(State.PRESENT, f"set by {self.env_var}", explicit)
         build = self.build(variant)
         if build is None:
             return Status(State.UNAVAILABLE)

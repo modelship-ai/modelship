@@ -16,7 +16,6 @@ _CPU = VARIANTS["cpu"]
 @pytest.fixture
 def release_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MSHIP_HOME", str(tmp_path))
-    monkeypatch.delenv("MSHIP_LLAMA_SERVER_BIN", raising=False)
     monkeypatch.setattr(llama_cpp.platform, "system", lambda: "Linux")
     monkeypatch.setattr(llama_cpp.platform, "machine", lambda: "x86_64")
     return os.path.join(paths.builds_dir("cpu"), "llama.cpp", llama_cpp._LLAMA_CPP_RELEASE)
@@ -97,16 +96,22 @@ def test_provision_makes_an_existing_binary_executable(release_dir):
 
 
 def test_engine_env_names_the_wrapper(release_dir, capsys):
-    assert llama_cpp.SERVER.engine_env(_CPU) == {}
+    assert llama_cpp.SERVER.engine_env(_CPU) == {"MSHIP_LLAMA_SERVER_BIN": ""}
     assert "the llama_server loader will not work" in capsys.readouterr().err
     _install_build(release_dir)
     wrapper = llama_cpp.SERVER.provision(_CPU)
     assert llama_cpp.SERVER.engine_env(_CPU) == {"MSHIP_LLAMA_SERVER_BIN": wrapper}
 
 
-def test_an_explicit_binary_is_passed_through(release_dir, monkeypatch):
+def test_a_binary_the_operator_names_is_ignored(release_dir, monkeypatch):
     monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", "/opt/llama")
-    assert llama_cpp.SERVER.engine_env(_CPU) == {"MSHIP_LLAMA_SERVER_BIN": "/opt/llama"}
+    assert llama_cpp.SERVER.engine_env(_CPU) == {"MSHIP_LLAMA_SERVER_BIN": ""}
+    assert llama_cpp.SERVER.status(_CPU).state is State.MISSING
+    _install_build(release_dir)
+    wrapper = llama_cpp.SERVER.provision(_CPU)
+    assert wrapper == os.path.join(release_dir, "llama-server.sh")
+    assert llama_cpp.SERVER.engine_env(_CPU) == {"MSHIP_LLAMA_SERVER_BIN": wrapper}
+    assert llama_cpp.SERVER.status(_CPU).path == wrapper
 
 
 def test_locate_leaves_the_wrapper_untouched(release_dir):
@@ -187,7 +192,6 @@ def test_vulkan_layers_its_backend_over_the_server_build(release_dir, monkeypatc
 
 def test_vulkan_build_without_its_backend_is_fetched_again(tmp_path, monkeypatch):
     monkeypatch.setenv("MSHIP_HOME", str(tmp_path))
-    monkeypatch.delenv("MSHIP_LLAMA_SERVER_BIN", raising=False)
     monkeypatch.setattr(llama_cpp.platform, "system", lambda: "Linux")
     monkeypatch.setattr(llama_cpp.platform, "machine", lambda: "x86_64")
     _install_build(os.path.join(paths.builds_dir("vulkan"), "llama.cpp", llama_cpp._LLAMA_CPP_RELEASE))
@@ -262,13 +266,6 @@ def test_status_of_a_build_this_user_cannot_execute(release_dir):
     status = llama_cpp.SERVER.status(_CPU)
     assert status.state is State.UNUSABLE
     assert f"{binary} is not executable" in status.warning
-
-
-def test_status_of_a_binary_the_operator_names(release_dir, monkeypatch):
-    monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", "/opt/llama")
-    status = llama_cpp.SERVER.status(_CPU)
-    assert (status.state, status.path) == (State.PRESENT, "/opt/llama")
-    assert "MSHIP_LLAMA_SERVER_BIN" in status.release
 
 
 def test_status_without_a_build_for_the_platform(release_dir, monkeypatch):

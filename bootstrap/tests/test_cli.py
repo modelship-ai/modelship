@@ -130,6 +130,14 @@ class TestEngineEnvironment:
         env = provisioned.call_args[0][2]
         assert env["MSHIP_LLAMA_SERVER_BIN"] == "/builds/llama-server.sh"
 
+    def test_the_operators_own_server_binaries_are_replaced(self, provisioned, monkeypatch):
+        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", "/opt/llama")
+        monkeypatch.setenv("MSHIP_SD_SERVER_BIN", "/opt/sd-server")
+        cli.main(["deploy", "--cpu"])
+        env = provisioned.call_args[0][2]
+        assert env["MSHIP_LLAMA_SERVER_BIN"] == "/builds/llama-server.sh"
+        assert env["MSHIP_SD_SERVER_BIN"] == "/builds/sd-server.sh"
+
     def test_sd_server_bin_is_set_before_exec(self, provisioned):
         cli.main(["deploy", "--cpu"])
         env = provisioned.call_args[0][2]

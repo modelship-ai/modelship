@@ -13,7 +13,6 @@ _CPU = VARIANTS["cpu"]
 @pytest.fixture
 def release_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MSHIP_HOME", str(tmp_path))
-    monkeypatch.delenv("MSHIP_SD_SERVER_BIN", raising=False)
     monkeypatch.setattr(sd_cpp.platform, "system", lambda: "Linux")
     monkeypatch.setattr(sd_cpp.platform, "machine", lambda: "x86_64")
     return os.path.join(paths.builds_dir("cpu"), "stable-diffusion.cpp", sd_cpp._SD_CPP_RELEASE)
@@ -37,11 +36,11 @@ def _fake_fetch(fetched: list[str]):
     return fetch
 
 
-def test_explicit_binary_wins(release_dir, monkeypatch):
+def test_a_binary_the_operator_names_is_ignored(release_dir, monkeypatch):
     monkeypatch.setenv("MSHIP_SD_SERVER_BIN", "/opt/sd-server")
-    monkeypatch.setattr(server_build, "fetch_and_extract_archive", lambda *a, **k: pytest.fail("fetched"))
-    assert sd_cpp.SERVER.provision(_CPU) == "/opt/sd-server"
-    assert sd_cpp.SERVER.locate(_CPU) == "/opt/sd-server"
+    assert sd_cpp.SERVER.engine_env(_CPU) == {"MSHIP_SD_SERVER_BIN": ""}
+    _install_build(release_dir)
+    assert sd_cpp.SERVER.provision(_CPU) == os.path.join(release_dir, "sd-server.sh")
 
 
 def test_provision_writes_a_wrapper_any_uid_can_run(release_dir):
