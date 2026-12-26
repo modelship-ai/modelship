@@ -101,6 +101,7 @@ def serve_args(
         config.cache_type_v,
         "--parallel",
         str(config.parallel),
+        "--kv-unified" if config.kv_unified else "--no-kv-unified",
         "--jinja",
         "--reasoning-format",
         "auto",
@@ -108,9 +109,9 @@ def serve_args(
         "--cache-ram",
         str(config.cache_ram_mib),
     ]
-    # Unset, llama-server fits each slot's context itself.
-    if config.n_ctx is not None:
-        args += ["-c", str(config.n_ctx * config.parallel)]
+    # Unset, llama-server fits the context itself.
+    if config.total_n_ctx is not None:
+        args += ["-c", str(config.total_n_ctx)]
     args += device_args(model_config.num_gpus)
     if fit_margin_mib is not None:
         args += ["-fitt", str(fit_margin_mib)]

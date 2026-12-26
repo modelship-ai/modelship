@@ -23,6 +23,19 @@ from modelship.utils.config_schema import parse_deployment_name
 
 
 class TestLlamaServerConfig:
+    @pytest.mark.parametrize(
+        ("fields", "contexts", "total_n_ctx"),
+        [
+            ({"n_ctx": 4096, "parallel": 4}, 4, 16384),
+            ({"n_ctx": 4096, "parallel": 4, "kv_unified": True}, 1, 4096),
+            ({"parallel": 4}, 4, None),
+            ({"parallel": 4, "kv_unified": True}, 1, None),
+        ],
+    )
+    def test_the_slots_share_one_context_or_have_one_each(self, fields, contexts, total_n_ctx):
+        config = LlamaServerConfig(**fields)
+        assert (config.contexts, config.total_n_ctx) == (contexts, total_n_ctx)
+
     def test_defaults(self):
         config = LlamaServerConfig()
         assert config.n_ctx is None
@@ -30,6 +43,7 @@ class TestLlamaServerConfig:
         assert config.n_gpu_layers == -1
         assert config.threads is None
         assert config.parallel == 1
+        assert config.kv_unified is False
         assert config.chat_template is None
         assert config.cache_reuse == 0
         assert config.context_shift is False
@@ -53,6 +67,7 @@ class TestLlamaServerConfig:
             n_gpu_layers=33,
             threads=8,
             parallel=4,
+            kv_unified=True,
             chat_template="chatml",
             cache_reuse=256,
             context_shift=True,
@@ -74,6 +89,7 @@ class TestLlamaServerConfig:
         assert config.n_gpu_layers == 33
         assert config.threads == 8
         assert config.parallel == 4
+        assert config.kv_unified is True
         assert config.chat_template == "chatml"
         assert config.cache_reuse == 256
         assert config.context_shift is True

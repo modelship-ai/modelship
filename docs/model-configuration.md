@@ -742,11 +742,12 @@ Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/lla
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `n_ctx` | int | unset | Per-slot context length. When set, the launch command multiplies this by `parallel` for llama-server's total `-c`. Unset, preflight gives each slot as much of the model's own context length as fits; when preflight is off or can't size a GPU deploy, llama-server's own fit does the same against the GPU's free memory. Without preflight, a CPU deploy takes the model's full training context per slot, because llama.cpp fits only GPU memory. Preflight shells out to `llama fit-params`, which builds the real KV cache and compute buffers to solve `n_ctx`/`n_gpu_layers`/`tensor_split` together. On `num_gpus: 0` it fits against the node's free RAM (a container memory limit counts), less a reserve of 5% of the node's RAM plus 1 GiB, so each model is sized against what the ones loaded before it left. A model that preflight cannot fit into that, at its smallest context or at a set `n_ctx`, is not loaded and its deploy fails ([Troubleshooting](troubleshooting.md#could-not-be-sized-for-this-node)). A value is required with `num_replicas` above `1` or `autoscaling_config` ([Scaling a Deployment](#scaling-a-deployment)) |
+| `n_ctx` | int | unset | The most context one request can use. Each slot has a context of this length, so llama-server's total `-c` is `n_ctx` × `parallel`; with `kv_unified` the slots share one, and `-c` is `n_ctx`. Unset, preflight gives each slot, or the one they share, as much of the model's own context length as fits; when preflight is off or can't size a GPU deploy, llama-server's own fit does the same against the GPU's free memory. Without preflight, a CPU deploy takes the model's full training context per slot, because llama.cpp fits only GPU memory. Preflight shells out to `llama fit-params`, which builds the real KV cache and compute buffers to solve `n_ctx`/`n_gpu_layers`/`tensor_split` together. On `num_gpus: 0` it fits against the node's free RAM (a container memory limit counts), less a reserve of 5% of the node's RAM plus 1 GiB, so each model is sized against what the ones loaded before it left. A model that preflight cannot fit into that, at its smallest context or at a set `n_ctx`, is not loaded and its deploy fails ([Troubleshooting](troubleshooting.md#could-not-be-sized-for-this-node)). A value is required with `num_replicas` above `1` or `autoscaling_config` ([Scaling a Deployment](#scaling-a-deployment)) |
 | `n_batch` | int | unset | Logical batch size for prompt processing (`-b`). Unset, llama-server's default applies (2048), except on an encoder, where preflight sizes it: see [Embeddings](#embeddings-gguf). |
 | `n_gpu_layers` | int | auto (preflight); `-1` when preflight declines or answers negatively | Layers offloaded to GPU when `num_gpus > 0`; forced to `0` when `num_gpus` is `0`. Preflight records a count only when `fit-params` returns a non-negative one, so a `-ngl -1` answer leaves this default in place while its `-c` answer still applies. `-1` hits llama-server's own auto-fit-to-free-memory path — verified for any negative value on b11699 (`--help`'s documented `'auto'`/`'all'` string tokens aren't reachable through this int field) |
 | `threads` | int | `None` (llama-server default: all cores) | Compute thread count (`--threads`). Preflight recommends `num_cpus` when the deploy reserves ≥1 whole CPU and it wouldn't undercut `parallel` |
 | `parallel` | int | `1` | Concurrent request slots (`--parallel`). Also becomes `max_ongoing_requests`'s default when that's unset, so overflow queues in Ray Serve rather than inside llama-server |
+| `kv_unified` | bool | `false` | Share one context of `n_ctx` between the slots (`--kv-unified`) instead of giving each its own (`--no-kv-unified`) — see [Sharing the context between slots](#sharing-the-context-between-slots) |
 | `chat_template` | string | — | Built-in template name (e.g. `chatml`) or a Jinja file path. Omit to use the GGUF's embedded template |
 | `mmproj` | string | — | Multimodal projector file/repo ref for vision models — see [Vision](#vision-gguf) |
 | `cache_reuse` | int | `0` | Min chunk size (tokens) for fuzzy KV-cache reuse via position-shifting (`--cache-reuse`). `0` means exact-prefix reuse only; raise it to also reuse chunks after a mid-prompt divergence (changed system prompt, swapped RAG doc) |
@@ -768,6 +769,21 @@ Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/lla
 On a GPU deploy, whatever doesn't fit on the GPU (layers, or a MoE model's experts) stays in RAM. `llama fit-params` sizes only the GPU, so preflight then asks it what the fitted launch keeps in RAM and refuses the deploy when that is more than the node has free, after the same reserve a CPU deploy keeps. Weights count even though llama.cpp maps them from the file: a model that pages its weights from disk is too slow to use. On a GPU that uses system RAM (a DGX Spark's GB10, an AMD iGPU), the GPU's part, a vision model's `mmproj` included, and the RAM part come out of the same free memory and are checked together.
 
 Each slot keeps the prompt it last processed (`--cache-prompt`, always on), so a follow-up turn, or another chat with the same system prompt, only processes the new tokens. llama-server can also save a conversation to host RAM when an unrelated one takes its slot and restore it when it returns; `cache_ram_mib` caps that cache and defaults to `0` (off), because it grows after load, outside the memory `n_ctx` was sized against. Saved conversations take about as much RAM per token as the context itself. There is no persistent **on-disk** prompt cache; caching is in-memory only and doesn't survive a process restart, unlike modelship's disk cache for other loaders.
+
+#### Sharing the context between slots
+
+By default every slot has a context of its own, so `parallel: 4` takes four times the context memory of `parallel: 1` at the same `n_ctx`. With `kv_unified: true` the slots share one context: it takes the memory of a single one, and any request can still use all of it.
+
+```yaml
+llama_server_config:
+  parallel: 4
+  kv_unified: true
+  n_ctx: 16384
+```
+
+The requests running at once must then fit in `n_ctx` together. llama-server first drops the prompts that idle slots keep; when that isn't enough, every running request fails with a server error, and the log says `Context size has been exceeded.` Set `n_ctx` for the requests you expect at the same time, not for the longest one.
+
+Some models (Qwen3.5, for example) keep extra state per slot, which preflight doesn't count for a shared context: about 130 MiB for Qwen3.5-4B with 4 slots.
 
 #### MLA models (DeepSeek, MiniCPM3)
 

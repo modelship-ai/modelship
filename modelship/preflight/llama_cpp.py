@@ -94,8 +94,10 @@ class LlamaServerPreflight(BasePreflight):
             "fit-params",
             "-m",
             model_path,
+            # fit-params takes no `--kv-unified`: a shared context is sized as one slot's, which leaves out the
+            # state some models keep per slot.
             "--parallel",
-            str(server_config.parallel),
+            str(server_config.contexts),
             *batch_args(server_config),
             "-fa",
             server_config.flash_attn,
@@ -106,8 +108,8 @@ class LlamaServerPreflight(BasePreflight):
         ]
         base_args += device_args(config.num_gpus)
         args = list(base_args)
-        if server_config.n_ctx is not None:
-            args += ["-c", str(server_config.n_ctx * server_config.parallel)]
+        if server_config.total_n_ctx is not None:
+            args += ["-c", str(server_config.total_n_ctx)]
         if pinned_ngl:
             args += ["-ngl", str(server_config.n_gpu_layers)]
         if pinned_ts and server_config.tensor_split:
@@ -124,7 +126,7 @@ class LlamaServerPreflight(BasePreflight):
                     margin_mib = llama_fit_margin_mib(budget) or LLAMA_FIT_MARGIN_MIB
                 else:
                     margin_mib = _cpu_fit_margin_mib(config, args, model_path, budget_mib)
-                rec = _run_fit(config, [*args, "-fitt", str(margin_mib)], server_config.parallel)
+                rec = _run_fit(config, [*args, "-fitt", str(margin_mib)], server_config.contexts)
             except _FitError as e:
                 if budget_mib is None:
                     logger.warning("preflight '%s': %s", config.name, e)
@@ -206,8 +208,8 @@ def _estimate_mib(args: list[str]) -> dict[str, tuple[int, int, int]]:
 def _launch_flags(server_config: LlamaServerConfig, num_gpus: float) -> list[str]:
     """The sizing flags llama_server_infer launches a GPU deploy with."""
     flags = ["-ngl", str(server_config.n_gpu_layers)]
-    if server_config.n_ctx is not None:
-        flags += ["-c", str(server_config.n_ctx * server_config.parallel)]
+    if server_config.total_n_ctx is not None:
+        flags += ["-c", str(server_config.total_n_ctx)]
     if server_config.tensor_split:
         flags += ["-ts", ",".join(str(v) for v in server_config.tensor_split)]
     if server_config.override_tensor and num_gpus > 0:
@@ -282,7 +284,7 @@ def _invoke(args: list[str]) -> subprocess.CompletedProcess[str]:
     return result
 
 
-def _run_fit(config: ModelshipModelConfig, args: list[str], parallel: int) -> dict[str, Any]:
+def _run_fit(config: ModelshipModelConfig, args: list[str], contexts: int) -> dict[str, Any]:
     stdout = _invoke(args).stdout.strip()
     line = stdout.splitlines()[-1] if stdout else ""
     try:
@@ -296,13 +298,13 @@ def _run_fit(config: ModelshipModelConfig, args: list[str], parallel: int) -> di
     except ValueError:
         raise _FitError(f"could not parse fit-params output: {line!r}") from None
 
-    per_slot = ctx_total // parallel
+    n_ctx = ctx_total // contexts
     # A context smaller than one alignment step was pinned that small and stays as it is.
-    if per_slot >= _NCTX_ALIGNMENT:
-        per_slot = per_slot // _NCTX_ALIGNMENT * _NCTX_ALIGNMENT
-    if per_slot < 1:
-        raise _FitError(f"fit-params context {ctx_total} across parallel={parallel} yields no context per slot")
-    rec: dict[str, Any] = {"n_ctx": per_slot}
+    if n_ctx >= _NCTX_ALIGNMENT:
+        n_ctx = n_ctx // _NCTX_ALIGNMENT * _NCTX_ALIGNMENT
+    if n_ctx < 1:
+        raise _FitError(f"fit-params' total context of {ctx_total} leaves none for each of the {contexts} slots")
+    rec: dict[str, Any] = {"n_ctx": n_ctx}
     if ngl >= 0:
         rec["n_gpu_layers"] = ngl
     if tensor_split:

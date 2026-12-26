@@ -534,6 +534,14 @@ MODEL_CONFIGS: dict[str, dict] = {
             "reasoning_budget": 256,
         },
     },
+    "chat-llama-server-shared-context": {
+        "name": "chat-llama-server-shared-context",
+        "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
+        "usecase": "generate",
+        "loader": "llama_server",
+        "num_cpus": 6,
+        "llama_server_config": {"reasoning": "off", "n_ctx": 4096, "parallel": 4, "kv_unified": True},
+    },
     "chat-vlm-llama-server": {
         "name": "chat-vlm-llama-server",
         # Smallest GGUF VLM that fits a CPU deploy; mmproj is what gates image input.
