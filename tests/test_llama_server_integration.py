@@ -416,6 +416,22 @@ class TestSharedContextLlamaServer:
         assert answers[0].usage.prompt_tokens > 1024
         assert all(answer.choices[0].message.content for answer in answers)
 
+    def test_requests_that_overfill_the_context_all_finish(self, client):
+        """Three prompts of over 1366 tokens don't fit in 4096 together, so llama-server pauses the newest."""
+
+        def ask(subject: str):
+            return client.chat.completions.create(
+                model="chat-llama-server-shared-context",
+                messages=[{"role": "user", "content": f"The {subject} was discussed again by the committee. " * 180}],
+                max_tokens=32,
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            answers = list(pool.map(ask, ("bridge", "school", "market")))
+
+        assert sum(answer.usage.prompt_tokens for answer in answers) > 4096
+        assert all(answer.choices[0].message.content for answer in answers)
+
     def test_one_context_is_launched_for_every_slot(self):
         cmdline = _llama_server("chat-llama-server-shared-context").cmdline()
         assert cmdline[cmdline.index("--parallel") + 1] == "4"

@@ -1,5 +1,6 @@
 """An engine server provisioned from pinned archives of modelship's own engine-builds release and run through a wrapper
-script that puts its libraries on the loader path: llama.cpp's `llama` and stable-diffusion.cpp's `sd-server`.
+script that puts its libraries on the loader path: llama.cpp's `llama-server` and `llama-fit-params`, and
+stable-diffusion.cpp's `sd-server`.
 
 Must run *after* the engine environment exists: on a variant with `cuda_runtime`, the wrapper also puts the base
 environment's `nvidia/cu13/lib` on the loader path, where the CUDA build finds libcudart and libcublas; without it
@@ -54,11 +55,14 @@ class ArchiveServer:
     # The build lives in builds/<variant>/<folder>/<release>.
     folder: str
     release: str
-    binary: str
+    # The executables of the build the wrapper runs.
+    programs: tuple[str, ...]
     wrapper: str
     # The variable the engine finds the wrapper by; set by the operator, it replaces the build.
     env_var: str
     build: Callable[[Variant], Build | None]
+    # Set when the build has several programs: the wrapper's first argument, after this prefix, names the one to run.
+    program_prefix: str = ""
 
     def component(self, name: str) -> Component:
         return Component(name, self.provision, self.engine_env, self.status)
@@ -98,14 +102,14 @@ class ArchiveServer:
         if build is None:
             return Status(State.UNAVAILABLE)
         release_dir = self._release_dir(variant)
-        wrapper, binary = os.path.join(release_dir, self.wrapper), self._binary(release_dir)
+        wrapper = os.path.join(release_dir, self.wrapper)
         if not (self._built(release_dir, build) and os.path.isfile(wrapper)):
             warning = (
                 f"no {self.title} build under {release_dir}; the {self.loader} loader will not work. "
                 f"Run: mship bootstrap --{variant.name}"
             )
             return Status(State.MISSING, self.release, warning=warning)
-        for path in (wrapper, binary):
+        for path in (wrapper, *self._program_paths(release_dir)):
             if not os.access(path, os.X_OK):
                 warning = f"{path} is not executable by this user; the {self.loader} loader will not work."
                 return Status(State.UNUSABLE, self.release, path, warning)
@@ -130,7 +134,8 @@ class ArchiveServer:
                 _add_backend(build.backend, variant, release_dir, extract_dir)
 
         # Also repairs an existing build.
-        ensure_executable(self._binary(release_dir))
+        for path in self._program_paths(release_dir):
+            ensure_executable(path)
         wrapper = os.path.join(release_dir, self.wrapper)
         write_script(wrapper, self._wrapper_script(variant, build, extract_dir))
         remove_other_releases(release_dir)
@@ -139,12 +144,12 @@ class ArchiveServer:
     def _release_dir(self, variant: Variant) -> str:
         return os.path.join(paths.builds_dir(variant.name), self.folder, self.release)
 
-    def _binary(self, release_dir: str) -> str:
-        return os.path.join(release_dir, "extracted", self.binary)
+    def _program_paths(self, release_dir: str) -> list[str]:
+        return [os.path.join(release_dir, "extracted", program) for program in self.programs]
 
     def _built(self, release_dir: str, build: Build) -> bool:
         extract_dir = os.path.join(release_dir, "extracted")
-        return os.path.isfile(self._binary(release_dir)) and (
+        return all(os.path.isfile(path) for path in self._program_paths(release_dir)) and (
             build.backend is None or os.path.isfile(os.path.join(extract_dir, build.backend.name))
         )
 
@@ -152,10 +157,10 @@ class ArchiveServer:
         """Bakes in the environment's library path."""
         lib_dirs = [extract_dir, paths.cuda_libs(variant.name)] if variant.cuda_runtime else [extract_dir]
         lib_env = build.lib_env
-        return (
-            f'#!/bin/sh\nexport {lib_env}="{":".join(lib_dirs)}${{{lib_env}:+:${lib_env}}}"\n'
-            f'exec "{extract_dir}/{self.binary}" "$@"\n'
-        )
+        export = f'#!/bin/sh\nexport {lib_env}="{":".join(lib_dirs)}${{{lib_env}:+:${lib_env}}}"\n'
+        if self.program_prefix:
+            return f'{export}program="$1"\nshift\nexec "{extract_dir}/{self.program_prefix}$program" "$@"\n'
+        return f'{export}exec "{extract_dir}/{self.programs[0]}" "$@"\n'
 
 
 def _add_backend(backend: Backend, variant: Variant, release_dir: str, extract_dir: str) -> None:

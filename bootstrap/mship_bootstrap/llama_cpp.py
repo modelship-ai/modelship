@@ -1,5 +1,8 @@
-"""llama.cpp's pinned build: the unified `llama` binary the llama_server loader runs, plus the ggml backend a GPU
-variant adds beside it. `server_build` provisions it."""
+"""llama.cpp's pinned build: the `llama-server` the llama_server loader runs and the `llama-fit-params` its preflight
+runs, plus the ggml backend a GPU variant adds beside them. `server_build` provisions it.
+
+The wrapper runs them as `llama-server.sh server …` and `llama-server.sh fit-params …`, never through the unified
+`llama` binary, whose `serve` hands the model to a background service shared by the whole machine."""
 
 from __future__ import annotations
 
@@ -10,19 +13,19 @@ from .server_build import Archive, ArchiveServer, Backend, Build
 from .variants import Variant
 
 # Own-CI builds for every platform; see .github/workflows/llama-cpp-build.yml.
-_LLAMA_CPP_TAG = "b12981"
-_LLAMA_CPP_RELEASE = "llamacpp-b12981"
+_LLAMA_CPP_TAG = "b13710"
+_LLAMA_CPP_RELEASE = "llamacpp-b13710"
 _ENGINE_BUILDS_REPO = "modelship-ai/engine-builds"
 _LLAMA_CPP_RELEASE_URL = f"https://github.com/{_ENGINE_BUILDS_REPO}/releases/download/{_LLAMA_CPP_RELEASE}"
 
 # Line-anchored: llama-cpp-build.yml's pin job rewrites these by sed.
-_SHA256_LINUX_X64 = "03b19b6774686641e1e688cf2c02009a93945562daab5e0c1581efe65a41d9e0"
-_SHA256_LINUX_ARM64 = "5bb7eec440927e5d630a9bbfff869c4da149844fbc6b7ae8e84ff096d8ac4b47"
-_SHA256_MACOS_ARM64_METAL = "fc92f6dcb20c7a6589ee598bea21178dff798e8ee1b05e5d8866224ca50d2b7a"
-_SHA256_CUDA_X64 = "cec786ba473d59a3905cc501cdebd1d44a0b8c8c5fa57c8d7287aa51441a574c"
-_SHA256_CUDA_ARM64 = "d744d0f2566417eefb0888b71de6f69441115f3446ef835faa9a277aafd7b2a8"
-_SHA256_VULKAN_X64 = "14ad6b6c70c1814264a860ff4dcd402c19061600b759e14dbef80644747c6122"
-_SHA256_VULKAN_ARM64 = "3d58b2cd8274750a89e0aed0caf7c79502e85319e2fdf3b16ef5600bbd46e350"
+_SHA256_LINUX_X64 = "bad8efbed727bd44e13b6f2cd3a50dd388c306f7c6f35f7cf67bf38bb9a30a74"
+_SHA256_LINUX_ARM64 = "4c20504d828568927ced619d1652c169a625d5b711356d7956eaeab5e4104c9d"
+_SHA256_MACOS_ARM64_METAL = "ff83c9b64811ebe1fe99ab0c319ff90e6072a8466ccf05dd873b6f2bf4b00596"
+_SHA256_CUDA_X64 = "fb53c50edd5b56a479f6050ddad6ec2f07d5a50f383cbc838e1a62abebc1b0d8"
+_SHA256_CUDA_ARM64 = "692b54498ab33e0a1e6fea9f3857b9e7e0b63945f2f1a5ec72744f92ad49ca59"
+_SHA256_VULKAN_X64 = "5f2f1b0437b1f51123e90d68096a5bb24ea9c2f6b90d7cb1c6f2533bd28c7b35"
+_SHA256_VULKAN_ARM64 = "a329ec12423938d08d806639b406e7e8132e6c0d636918e2593b9d263ac41a0f"
 
 
 class _ServerBuild(NamedTuple):
@@ -101,7 +104,8 @@ SERVER = ArchiveServer(
     loader="llama_server",
     folder="llama.cpp",
     release=_LLAMA_CPP_RELEASE,
-    binary="llama",
+    programs=("llama-server", "llama-fit-params"),
+    program_prefix="llama-",
     wrapper="llama-server.sh",
     env_var="MSHIP_LLAMA_SERVER_BIN",
     build=_build,

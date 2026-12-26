@@ -3,7 +3,7 @@ import json
 import os
 import secrets
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
 import httpx
@@ -21,6 +21,7 @@ from modelship.infer.infer_config import (
     ModelUsecase,
     RawRequestProxy,
 )
+from modelship.infer.llama_server.decode_check import DecodeCheck
 from modelship.infer.server_process import ServerProcess, close_client
 from modelship.logging import TRACE, get_logger
 from modelship.openai.protocol import (
@@ -65,7 +66,7 @@ _STARTUP_TIMEOUT_S = float(os.environ.get("MSHIP_LLAMA_SERVER_STARTUP_TIMEOUT", 
 
 
 def _spec_args(spec: LlamaServerSpecConfig, num_gpus: float) -> list[str]:
-    """`llama serve`'s speculative-decoding flags, one for each field set."""
+    """`llama-server`'s speculative-decoding flags, one for each field set."""
     flags = {
         "--spec-type": spec.type,
         # `ensure_downloaded` made this a local path.
@@ -85,7 +86,7 @@ def _spec_args(spec: LlamaServerSpecConfig, num_gpus: float) -> list[str]:
 def serve_args(
     model_path: str, model_config: ModelshipModelConfig, config: LlamaServerConfig, fit_margin_mib: int | None
 ) -> list[str]:
-    """`llama serve`'s flags after `--host`; `fit_margin_mib` is `llama_fit_margin_mib`'s, None when the budget is
+    """`llama-server`'s flags after `--host`; `fit_margin_mib` is `llama_fit_margin_mib`'s, None when the budget is
     empty. bench/rawllama_entrypoint.py launches with them too."""
     args = [
         "-m",
@@ -178,10 +179,14 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         self._server: ServerProcess | None = None
         self._socket: str | None = None
         self._client: httpx.AsyncClient | None = None
+        self._decode_check: DecodeCheck | None = None
         # Each slot's context as llama-server reports it in /props, the configured n_ctx until then.
         self._slot_ctx: int | None = self.config.n_ctx
 
     def shutdown(self) -> None:
+        if self._decode_check is not None:
+            self._decode_check.cancel()
+            self._decode_check = None
         if self._server is not None:
             self._server.stop()
             self._server = None
@@ -230,13 +235,20 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             base_url="http://llama-server",
             timeout=httpx.Timeout(timeout=None, connect=10.0),
         )
+        self._decode_check = DecodeCheck(self._client, self.model_config.usecase, self._server.kill)
+        self._client.event_hooks = {"response": [self._decode_check.on_response]}
+
+    def _failed_mid_stream(self) -> None:
+        """A stream's failure comes in its body, which the client's response hook doesn't see."""
+        if self._decode_check is not None:
+            self._decode_check.start()
 
     async def _launch(self, binary: str, model_path: str) -> None:
         self._socket = os.path.join(session_socket_dir(), f"llama-{secrets.token_hex(4)}.sock")
 
         args = [
             binary,
-            "serve",
+            "server",
             "--host",
             self._socket,
             *serve_args(model_path, self.model_config, self.config, self._fit_margin_mib),
@@ -454,13 +466,24 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
             logger.warning("chat request %s failed: %s", request_id, e)
             return create_error_response(f"llama-server request failed: {e}", err_type="api_error", status_code=502)
 
+    def _stream_chunks(
+        self, upstream: httpx.Response, request_id: str
+    ) -> AsyncGenerator[ChatCompletionStreamResponse, None]:
+        assert self._client is not None
+        return _raw_stream_chunks(
+            self._client,
+            upstream,
+            model_name=self.model_config.name,
+            request_id=request_id,
+            on_server_error=self._failed_mid_stream,
+        )
+
     async def _stream_chat_completion_body(
         self, upstream: httpx.Response, request_id: str, raw_request: RawRequestProxy
     ) -> AsyncGenerator[str, None]:
-        assert self._client is not None
         trace = logger.isEnabledFor(TRACE)
         buffered: list[str] = []
-        stream = _raw_stream_chunks(self._client, upstream, model_name=self.model_config.name, request_id=request_id)
+        stream = self._stream_chunks(upstream, request_id)
         try:
             async for chunk in self._observe_first_token(stream, raw_request):
                 if trace:
@@ -493,12 +516,11 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         """Native streaming Responses path: feeds `BaseInfer._stream_responses` directly
         from `_raw_stream_chunks`'s typed chunks, same source `_stream_chat_completion_body`
         uses — no chat SSE text round trip."""
-        assert self._client is not None
         request_id = f"resp-{base_request_id(raw_request)}"
         upstream = await self._open_stream(prepared, request_id)
         if isinstance(upstream, ErrorResponse):
             return upstream
-        chunks = _raw_stream_chunks(self._client, upstream, model_name=self.model_config.name, request_id=request_id)
+        chunks = self._stream_chunks(upstream, request_id)
         return self._stream_responses(
             request,
             chunks,
@@ -769,14 +791,20 @@ async def _send_stream_request(client: httpx.AsyncClient, payload: dict[str, Any
 
 
 async def _raw_stream_chunks(
-    client: httpx.AsyncClient, resp: httpx.Response, *, model_name: str, request_id: str
+    client: httpx.AsyncClient,
+    resp: httpx.Response,
+    *,
+    model_name: str,
+    request_id: str,
+    on_server_error: Callable[[], None],
 ) -> AsyncGenerator[ChatCompletionStreamResponse, None]:
     """Yield typed chunks from a stream `_send_stream_request` opened, and close it.
 
     Shared by `_stream_chat_completion_body` (chat) and `_create_response_stream`
     (Responses) — both need the same parsed chunks, just encoded differently.
     Raises `_LlamaServerStreamError` for an inline `error` field; `httpx.HTTPError`
-    propagates uncaught for transport-level failures. `client` counts reasoning tokens.
+    propagates uncaught for transport-level failures. `client` counts reasoning tokens;
+    `on_server_error` is called for an inline error of status 500 or above.
     """
     try:
         done = False
@@ -803,11 +831,12 @@ async def _raw_stream_chunks(
             if "error" in data:
                 error_data = data["error"] or {}
                 message = error_data.get("message") if isinstance(error_data, dict) else str(error_data)
-                status = error_data.get("code") if isinstance(error_data, dict) else None
+                code = error_data.get("code") if isinstance(error_data, dict) else None
+                status = code if isinstance(code, int) else 500
                 logger.warning("chat request %s failed mid-stream with error: %s", request_id, message)
-                raise _LlamaServerStreamError(
-                    message or "Unknown mid-stream error from llama-server", status if isinstance(status, int) else 500
-                )
+                if status >= 500:
+                    on_server_error()
+                raise _LlamaServerStreamError(message or "Unknown mid-stream error from llama-server", status)
             if timings := data.get("timings"):
                 _report_timings(model_name, request_id, timings)
             if data.get("usage"):
