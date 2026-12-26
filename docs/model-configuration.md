@@ -781,7 +781,7 @@ llama_server_config:
   n_ctx: 16384
 ```
 
-The requests running at once must then fit in `n_ctx` together. llama-server first drops the prompts that idle slots keep; when that isn't enough, every running request fails with a server error, and the log says `Context size has been exceeded.` Set `n_ctx` for the requests you expect at the same time, not for the longest one.
+The requests running at once share `n_ctx`. When it is full, llama-server drops the prompts that idle slots keep, then pauses the newest request and continues it once another one finishes, so its answer stops for a while. It can't pause a request with images or audio, or one that asks for several answers (`n`): when only those are running, all of them fail with a server error, and the log says `Context size has been exceeded.` Set `n_ctx` for the requests you expect at the same time, not for the longest one.
 
 Some models (Qwen3.5, for example) keep extra state per slot, which preflight doesn't count for a shared context: about 130 MiB for Qwen3.5-4B with 4 slots.
 
