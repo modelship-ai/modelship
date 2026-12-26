@@ -26,8 +26,8 @@ class State(Enum):
 
 @dataclass(frozen=True)
 class Status:
-    """Whether a component can be used by this user. `release` names the pinned build (or what set it), `path` is
-    what the engine is pointed at, and `warning` is the sentence a command that needs the component prints when it
+    """Whether a component can be used by this user. `release` names the pinned build, `path` is what the
+    engine is pointed at, and `warning` is the sentence a command that needs the component prints when it
     can't be used."""
 
     state: State
@@ -41,7 +41,7 @@ class Component(NamedTuple):
     # Downloads the component when it isn't there yet; raises ProvisionError. What it returns is for its tests.
     provision: Callable[[Variant], object]
     # The variables the engine finds the component by, read without writing: a command other than `bootstrap` may
-    # run as a user that can't write the builds. Empty, with a warning, when it isn't there.
+    # run as a user that can't write the builds. Names nothing, with a warning, when it isn't there.
     engine_env: Callable[[Variant], dict[str, str]]
     # What `engine_env` is built on, without the warning and without writing: `mship info` reports it.
     status: Callable[[Variant], Status]

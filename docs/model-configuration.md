@@ -736,7 +736,7 @@ models:
 
 ## llama_server Loader
 
-Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/llama.cpp) subprocess and proxying its native OpenAI-compatible HTTP API. Chat templating, tool-call parsing, and reasoning parsing are all llama-server's own (`--jinja --reasoning-format auto`), not modelship's. `--parallel` request slots let concurrent requests actually overlap instead of serializing behind a single lock. Requires the unified `llama` binary discoverable via `MSHIP_LLAMA_SERVER_BIN` (see [development.md](development.md#llama-server-binary-llama_server-loader)); Docker images ship a pinned build under `/opt/mship/builds/<variant>/llama.cpp/`, and `mship` points `MSHIP_LLAMA_SERVER_BIN` at it. llama-server runs with exactly the flags modelship passes: the `LLAMA_ARG_*`, `LLAMA_API_KEY` and `MTMD_BACKEND_DEVICE` environment variables llama.cpp would read as settings are dropped from its environment, and from `llama fit-params`'s.
+Runs GGUF models by launching a [`llama-server`](https://github.com/ggml-org/llama.cpp) subprocess and proxying its native OpenAI-compatible HTTP API. Chat templating, tool-call parsing, and reasoning parsing are all llama-server's own (`--jinja --reasoning-format auto`), not modelship's. `--parallel` request slots let concurrent requests actually overlap instead of serializing behind a single lock. It always runs modelship's own pinned build, which `mship bootstrap` installs and the Docker images ship (see [development.md](development.md#llama-server-binary-llama_server-loader)). llama-server runs with exactly the flags modelship passes: the `LLAMA_ARG_*`, `LLAMA_API_KEY` and `MTMD_BACKEND_DEVICE` environment variables llama.cpp would read as settings are dropped from its environment, and from `llama-fit-params`'s.
 
 `num_gpus` accepts `0` (CPU-only), a fraction `< 1` (shares one physical GPU), or a whole integer — see [Sharing one GPU](#sharing-one-gpu). Configured via `llama_server_config`:
 
@@ -900,7 +900,7 @@ With `preflight: false` llama-server's own default applies, 512 tokens per batch
 
 ## stable-diffusion.cpp Loader
 
-Runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server` as a subprocess, found through `MSHIP_SD_SERVER_BIN` (which `mship bootstrap` provisions, see [development.md](development.md#sd-server-binary-stable_diffusion_cpp-loader)), for GGUF-quantized diffusion checkpoints (SD1.5, SDXL, SD-Turbo, Flux). It runs on the GPU on `cuda`, `vulkan` and `metal` nodes, and on the CPU everywhere. `usecase` defaults to `image`; serves `/v1/images/generations`, `/v1/images/edits`, `/v1/images/variations`.
+Runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server` as a subprocess (the pinned build `mship bootstrap` installs, see [development.md](development.md#sd-server-binary-stable_diffusion_cpp-loader)), for GGUF-quantized diffusion checkpoints (SD1.5, SDXL, SD-Turbo, Flux). It runs on the GPU on `cuda`, `vulkan` and `metal` nodes, and on the CPU everywhere. `usecase` defaults to `image`; serves `/v1/images/generations`, `/v1/images/edits`, `/v1/images/variations`.
 
 `num_gpus` is `0` (CPU), a fraction below `1` (shares one GPU), or `1`. sd-server queues requests and generates one at a time. A client that disconnects cancels its request, queued or running; a running one stops at the end of its current sampling step.
 

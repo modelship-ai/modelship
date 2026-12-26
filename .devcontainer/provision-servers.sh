@@ -5,10 +5,6 @@
 # envs/<variant>/.venv layout those modules expect, so they find torch's bundled CUDA libs.
 set -euo pipefail
 
-# Must be unset: provision() short-circuits on these env vars, and
-# remoteEnv points them at this script's own output.
-unset MSHIP_LLAMA_SERVER_BIN MSHIP_SD_SERVER_BIN
-
 MSHIP_HOME="${MSHIP_HOME:-/opt/mship}"
 mkdir -p "$MSHIP_HOME/envs/cuda"
 ln -sfn /.venv "$MSHIP_HOME/envs/cuda/.venv"
