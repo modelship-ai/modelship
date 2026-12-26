@@ -13,7 +13,7 @@ import redis
 import yaml
 
 from modelship.deploy.serve_utils import local_ray_clusters
-from openai import BadRequestError, NotFoundError, OpenAI
+from openai import BadRequestError, OpenAI
 from tests.conftest import MODEL_CONFIGS, MSHIP, MSHIP_CWD, RAY_TMP_PARENT, wait_for_no_ray_node
 from tests.model_downloads import ensure_models
 from tests.self_signed import SelfSigned, self_signed_cert
@@ -188,6 +188,13 @@ def _create(head: _Head, text: str, previous_response_id: str | None = None, ide
     )
 
 
+def _cannot_continue(head, previous_response_id, **kwargs):
+    """A turn after a response the store doesn't have is refused as OpenAI refuses it: a 400, not a 404."""
+    with pytest.raises(BadRequestError) as refused:
+        _create(head, "Go on.", previous_response_id, **kwargs)
+    assert refused.value.code == "previous_response_not_found"
+
+
 def _input_items(response_id: str, identity: str = "alice") -> list[dict]:
     resp = httpx.get(f"{_API}/responses/{response_id}/input_items", headers={_IDENTITY_HEADER: identity}, timeout=30)
     resp.raise_for_status()
@@ -280,8 +287,7 @@ def test_deleting_a_middle_response_leaves_its_children_whole(head):
     headers = {_IDENTITY_HEADER: "alice"}
     assert httpx.delete(f"{_API}/responses/{second.id}", headers=headers, timeout=30).status_code == 200
     assert httpx.get(f"{_API}/responses/{second.id}", headers=headers, timeout=30).status_code == 404
-    with pytest.raises(NotFoundError):
-        _create(head, "Go on.", second.id)
+    _cannot_continue(head, second.id)
 
     fourth = _create(head, "Go on.", third.id)
     assert _user_texts(_input_items(fourth.id)) == ["My name is Alex.", "I live in Berlin.", "I like tea.", "Go on."]
@@ -289,8 +295,7 @@ def test_deleting_a_middle_response_leaves_its_children_whole(head):
 
 def test_another_identity_cannot_read_or_continue(head):
     mine = _create(head, "My name is Alex.", identity="alice")
-    with pytest.raises(NotFoundError):
-        _create(head, "Go on.", mine.id, identity="bob")
+    _cannot_continue(head, mine.id, identity="bob")
     assert httpx.get(f"{_API}/responses/{mine.id}", headers={_IDENTITY_HEADER: "bob"}, timeout=30).status_code == 404
     assert _create(head, "Go on.", mine.id, identity="alice").previous_response_id == mine.id
 
@@ -481,8 +486,7 @@ def test_a_restarted_head_keeps_conversations_only_on_redis(head):
     head.restart()
 
     if head.backend == "memory":
-        with pytest.raises(NotFoundError):
-            _create(head, "Go on.", second.id)
+        _cannot_continue(head, second.id)
         return
     after = _create(head, "Go on.", second.id)
     assert _user_texts(_input_items(after.id)) == ["My name is Alex.", "I live in Berlin.", "Go on."]
