@@ -17,7 +17,7 @@ from modelship.infer.pipelines import relay
 from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline, RelayChannel
 from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, RealtimeOpening
-from modelship.openai.protocol import NO_CHAT, ErrorInfo, ErrorResponse, SttStreamOptions, SttStreamText
+from modelship.openai.protocol import ErrorInfo, ErrorResponse, SttStreamOptions, SttStreamText, chat_not_allowed
 from modelship.utils import downloads, smart_turn
 from modelship.utils.config_schema import RealtimePipelineConfig
 
@@ -218,7 +218,7 @@ class TestRefusals:
     @pytest.mark.asyncio
     async def test_a_model_call_outside_the_usecase_is_refused(self):
         base = _Base()
-        assert [item async for item in base.generate(MagicMock(), MagicMock())] == [NO_CHAT]
+        assert [item async for item in base.generate(MagicMock(), MagicMock())] == [chat_not_allowed()]
         assert [item async for item in base.speak(MagicMock(), MagicMock())] == [base_infer._NOT_SUPPORTED]
         assert await base.stt_capabilities() is None
 

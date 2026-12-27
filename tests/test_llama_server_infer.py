@@ -32,14 +32,14 @@ from modelship.infer.infer_config import (
 from modelship.infer.llama_server import llama_server_infer
 from modelship.infer.llama_server.llama_server_infer import LlamaServerInfer
 from modelship.openai.protocol import (
-    NO_CHAT,
-    NO_EMBEDDINGS,
     ChatCompletionRequest,
     EmbeddingRequest,
     EmbeddingResponse,
     ErrorResponse,
     ResponsesRequest,
-    unknown_model,
+    chat_not_allowed,
+    embeddings_not_allowed,
+    model_not_found,
 )
 from modelship.utils import socket_dir
 
@@ -1013,16 +1013,16 @@ class TestStreamingProjection:
         infer = LlamaServerInfer(model_config)
         infer._client = httpx.AsyncClient(transport=httpx.MockTransport(_unreachable), base_url="http://test")
 
-        assert await infer.create_chat_completion(_request(), RawRequestProxy({})) == NO_CHAT
+        assert await infer.create_chat_completion(_request(), RawRequestProxy({})) == chat_not_allowed()
         response = await infer.create_response(_responses_request(), RawRequestProxy({}))
-        assert response == unknown_model("test-model")
+        assert response == model_not_found("test-model")
 
     @pytest.mark.asyncio
     async def test_a_chat_model_refuses_embeddings(self):
         """llama-server would answer with a 501."""
         infer = _infer_with_client(_unreachable)
         request = EmbeddingRequest(model="test-model", input="hi")
-        assert await infer.create_embedding(request, RawRequestProxy({})) == NO_EMBEDDINGS
+        assert await infer.create_embedding(request, RawRequestProxy({})) == embeddings_not_allowed()
 
     @pytest.mark.asyncio
     async def test_stage_b4_vision_support(self, tmp_path, monkeypatch):

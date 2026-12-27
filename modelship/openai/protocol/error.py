@@ -68,9 +68,8 @@ def create_error_response(
     return resp
 
 
-def unknown_model(model: str) -> ErrorResponse:
-    """The refusal of a model the gateway doesn't have, and of a Responses request to a model that can't answer one:
-    OpenAI says the same for both."""
+def model_not_found(model: str) -> ErrorResponse:
+    """OpenAI's refusal of a model it doesn't have, and of a Responses request to a model that generates no text."""
     return create_error_response(
         f"The model `{model}` does not exist or you do not have access to it.",
         status_code=HTTPStatus.NOT_FOUND,
@@ -78,11 +77,16 @@ def unknown_model(model: str) -> ErrorResponse:
     )
 
 
-# OpenAI's refusals of a model that can't do what the endpoint asks.
-NO_CHAT = create_error_response("You are not allowed to sample from this model", status_code=HTTPStatus.FORBIDDEN)
-NO_EMBEDDINGS = create_error_response(
-    "You are not allowed to generate embeddings from this model", status_code=HTTPStatus.FORBIDDEN
-)
+def chat_not_allowed() -> ErrorResponse:
+    """OpenAI's refusal of a chat request to a model that generates no text."""
+    return create_error_response("You are not allowed to sample from this model", status_code=HTTPStatus.FORBIDDEN)
+
+
+def embeddings_not_allowed() -> ErrorResponse:
+    """OpenAI's refusal of an embeddings request to a model that makes none."""
+    return create_error_response(
+        "You are not allowed to generate embeddings from this model", status_code=HTTPStatus.FORBIDDEN
+    )
 
 
 def validation_error_from_cause(cause: BaseException) -> ErrorResponse:

@@ -18,7 +18,7 @@ from modelship.infer.infer_config import CallContext
 from modelship.logging import identity_tier_var, identity_var, request_id_var
 from modelship.metrics import RequestTracker
 from modelship.openai.auth import resolve_identity
-from modelship.openai.protocol import ErrorResponse, create_error_response, unknown_model
+from modelship.openai.protocol import ErrorResponse, create_error_response, model_not_found
 from modelship.openai.utils.openai_errors import InvalidRequestError
 
 if TYPE_CHECKING:
@@ -62,7 +62,7 @@ async def model_handle(routes: GatewayRoutes, model: str | None, tracker: Reques
         err = create_error_response("model not ready", status_code=HTTPStatus.SERVICE_UNAVAILABLE)
         raise GatewayError(err, "model_not_ready")
     tracker.model = ""
-    raise GatewayError(unknown_model(model), "model_not_found")
+    raise GatewayError(model_not_found(model), "model_not_found")
 
 
 def _missing_model() -> ErrorResponse:

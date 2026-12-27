@@ -8,7 +8,7 @@ from modelship.deploy.request_router import AffinityRouter, Routing
 from modelship.infer.base_infer import _NOT_SUPPORTED
 from modelship.infer.base_pipeline import refused_realtime
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
-from modelship.openai.protocol import NO_CHAT, NO_EMBEDDINGS, SttCapabilities, unknown_model
+from modelship.openai.protocol import SttCapabilities, chat_not_allowed, embeddings_not_allowed, model_not_found
 
 
 class DeploymentBase:
@@ -21,13 +21,13 @@ class DeploymentBase:
         return Routing(AffinityRouter)
 
     async def generate(self, request, call):
-        yield NO_CHAT
+        yield chat_not_allowed()
 
     async def respond(self, request, call, response_id=None):
-        yield unknown_model(self.config.name)
+        yield model_not_found(self.config.name)
 
     async def embed(self, request, call):
-        yield NO_EMBEDDINGS
+        yield embeddings_not_allowed()
 
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
