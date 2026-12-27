@@ -100,8 +100,8 @@ class TestABackgroundRun:
         _poll(lambda: _llama_processing() == 0, deadline_s=600)
 
     def test_finishes_when_its_gateway_replica_dies(self):
-        # far longer than the kill takes, and short enough to wait for
-        response_id = start_background(_MODEL["name"], tool_choice="none", max_output_tokens=2000)
+        # far longer than the kill takes, and done within `_finished`'s limit at 5 tokens/s, a 4-CPU runner's speed
+        response_id = start_background(_MODEL["name"], tool_choice="none", max_output_tokens=1000)
         assert _poll(lambda: _llama_processing() >= 1, deadline_s=30), "the request never reached the engine"
         killed = kill_replicas(GATEWAY_APP)
         wait_replaced(GATEWAY_APP, killed, 2)
