@@ -1,0 +1,94 @@
+name: Nightly integration (trial)
+
+on:
+  push:
+    branches: [ci/nightly-cpu-integration]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-integration
+  cancel-in-progress: true
+
+env:
+  UV_HTTP_RETRIES: 10
+  UV_HTTP_TIMEOUT: 120
+  UV_CONCURRENT_DOWNLOADS: 4
+
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    outputs:
+      files: ${{ steps.list.outputs.files }}
+    steps:
+      - uses: actions/checkout@v4
+      # Every integration test in the files left out needs a GPU.
+      - id: list
+        run: |
+          files=$(grep -lE '^\s*(@pytest\.mark\.integration|pytestmark.*mark\.integration)' tests/test_*.py \
+            | grep -vE 'test_(vllm_integration|diffusers_integration|audio_integration|fractional_gpu_sharing|vulkan_probe)\.py' \
+            | xargs -n1 basename -s .py | jq -Rnc '[inputs]')
+          echo "files=$files" | tee -a "$GITHUB_OUTPUT"
+
+  integration:
+    needs: files
+    name: ${{ matrix.file }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        file: ${{ fromJSON(needs.files.outputs.files) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+
+      - name: Machine
+        run: |
+          nproc; free -m; df -h / /mnt 2>/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq redis-server >/dev/null
+          sudo systemctl stop redis-server
+
+      - name: Install dependencies
+        run: uv sync --extra dev --extra cpu --extra vllm-cpu
+
+      - name: Bootstrap mship
+        run: |
+          make bootstrap VARIANT=cpu EXTRA_LOADERS="${{ contains(matrix.file, 'vllm') && 'vllm' || '' }}"
+          df -h /
+
+      - name: Run tests
+        env:
+          UV_NO_SYNC: "1"
+          # The configs reserve up to 6 CPUs a model; Ray only counts CPUs, so a node may declare more than it has.
+          MSHIP_NODE_NUM_CPUS: "10"
+        run: |
+          (while sleep 5; do awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; done > "$RUNNER_TEMP/available") &
+          sampler=$!
+          code=0
+          make integration VARIANT=cpu ARGS="tests/${{ matrix.file }}.py --durations=15 --basetemp=$RUNNER_TEMP/pytest" || code=$?
+          kill $sampler
+          {
+            echo "### ${{ matrix.file }}"
+            echo "exit $code, ${SECONDS} s, least memory available $(sort -n "$RUNNER_TEMP/available" | head -1) MiB, disk free $(df -BM --output=avail / | tail -1)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: Collect logs
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP" && find pytest -name '*.log' -size -20M -print0 | tar czf logs.tgz --null -T -
+          sudo dmesg | grep -i 'out of memory' || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ matrix.file }}
+          path: ${{ runner.temp }}/logs.tgz
+          retention-days: 7
