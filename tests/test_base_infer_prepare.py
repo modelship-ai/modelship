@@ -4,14 +4,24 @@ counts each message as 10 tokens."""
 import pytest
 
 from modelship.infer.base_infer import BaseInfer, ContentSupport
-from modelship.infer.infer_config import RawRequestProxy
-from modelship.openai.protocol import ChatCompletionRequest, ErrorResponse, ResponsesRequest
+from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig, ModelUsecase, RawRequestProxy
+from modelship.openai.protocol import ChatCompletionRequest, EmbeddingRequest, ErrorResponse, ResponsesRequest
 
 _TOKENS_PER_MESSAGE = 10
 
 
 class _Infer(BaseInfer[ChatCompletionRequest]):
-    def __init__(self, *, context: int | None = 1000, count_fails: bool = False, accepts: bool = True):
+    def __init__(
+        self,
+        *,
+        context: int | None = 1000,
+        count_fails: bool = False,
+        accepts: bool = True,
+        usecase: ModelUsecase = ModelUsecase.generate,
+    ):
+        super().__init__(
+            ModelshipModelConfig(name="m", model="org/m", usecase=usecase, loader=ModelLoader.llama_server)
+        )
         self.context = context
         self.count_fails = count_fails
         self.accepts = accepts
@@ -41,6 +51,12 @@ class _Infer(BaseInfer[ChatCompletionRequest]):
 
     async def _build_chat(self, request, raw_request):
         return request
+
+
+def _refusal(error: object) -> tuple[int, str, str | None]:
+    assert isinstance(error, ErrorResponse)
+    assert (error.error.type, error.error.param) == ("invalid_request_error", None)
+    return error._http_status, error.error.message, error.error.code
 
 
 def _conversation(turns: int) -> list[dict]:
@@ -84,6 +100,21 @@ class TestResponsesTruncation:
 
 
 class TestRefusals:
+    @pytest.mark.asyncio
+    async def test_a_model_on_an_endpoint_it_cannot_serve_gets_openais_refusal(self):
+        raw = RawRequestProxy({})
+        chat = ChatCompletionRequest(model="m", messages=_conversation(1))
+        embedding_model, chat_model = _Infer(usecase=ModelUsecase.embed), _Infer()
+
+        message = "You are not allowed to sample from this model"
+        assert _refusal(await embedding_model.create_chat_completion(chat, raw)) == (403, message, None)
+        message = "The model `m` does not exist or you do not have access to it."
+        response = await embedding_model.create_response(ResponsesRequest(model="m", input="hi"), raw)
+        assert _refusal(response) == (404, message, "model_not_found")
+        message = "You are not allowed to generate embeddings from this model"
+        embedding = await chat_model.create_embedding(EmbeddingRequest(model="m", input="hi"), raw)
+        assert _refusal(embedding) == (403, message, None)
+
     @pytest.mark.asyncio
     async def test_a_loader_that_takes_no_chat_answers_unsupported(self):
         infer = _Infer(accepts=False)

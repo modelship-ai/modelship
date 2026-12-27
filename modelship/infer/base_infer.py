@@ -10,11 +10,13 @@ from typing import Any, NoReturn, TypeVar
 
 from ray import serve
 
-from modelship.infer.infer_config import ModelshipModelConfig, RawRequestProxy
+from modelship.infer.infer_config import ModelshipModelConfig, ModelUsecase, RawRequestProxy
 from modelship.logging import TRACE, get_logger
 from modelship.metrics import TIME_TO_FIRST_TOKEN_SECONDS
 from modelship.openai.protocol import (
     INVALID_PROMPT,
+    NO_CHAT,
+    NO_EMBEDDINGS,
     SERVER_ERROR,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -40,6 +42,7 @@ from modelship.openai.protocol import (
     TranslationResponse,
     TranslationResponseVerbose,
     create_error_response,
+    unknown_model,
 )
 from modelship.openai.protocol.responses.adapter import responses_request_to_chat
 from modelship.openai.protocol.responses.streaming import ResponsesStreamTranslator
@@ -330,6 +333,8 @@ class BaseInfer[Prepared](ABC):
     ) -> ErrorResponse | Prepared:
         """Normalize a chat request's content and build it into what the loader's
         stream/no-stream seams need (`_build_chat`)."""
+        if self.model_config.usecase is not ModelUsecase.generate:
+            return NO_CHAT
         if not self._accepts_chat():
             return _NOT_SUPPORTED
         request_id = f"chat-{base_request_id(raw_request)}"
@@ -344,6 +349,8 @@ class BaseInfer[Prepared](ABC):
         """Responses counterpart of `_prepare_chat`: converts the request to chat,
         normalizes it, drops its oldest messages to fit the context under
         `truncation: "auto"`, then builds it the same way."""
+        if self.model_config.usecase is not ModelUsecase.generate:
+            return unknown_model(self.model_config.name)
         if not self._accepts_chat():
             return _NOT_SUPPORTED
         try:
@@ -458,7 +465,7 @@ class BaseInfer[Prepared](ABC):
         raise NotImplementedError
 
     async def create_embedding(self, request: EmbeddingRequest, raw_request: RawRequestProxy) -> ErrorResponse:
-        return _NOT_SUPPORTED
+        return NO_EMBEDDINGS
 
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""

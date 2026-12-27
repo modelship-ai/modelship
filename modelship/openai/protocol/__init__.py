@@ -58,6 +58,8 @@ from modelship.openai.protocol.embeddings import (
 from modelship.openai.protocol.error import (
     ERROR_SSE_PREFIX,
     INVALID_PROMPT,
+    NO_CHAT,
+    NO_EMBEDDINGS,
     SERVER_ERROR,
     ErrorInfo,
     ErrorResponse,
@@ -67,6 +69,7 @@ from modelship.openai.protocol.error import (
     failure_error_response,
     response_error_code,
     server_error,
+    unknown_model,
     validation_error_from_cause,
 )
 from modelship.openai.protocol.images import (
@@ -109,6 +112,8 @@ from modelship.openai.protocol.usage import CompletionTokenUsageInfo, PromptToke
 __all__ = [
     "ERROR_SSE_PREFIX",
     "INVALID_PROMPT",
+    "NO_CHAT",
+    "NO_EMBEDDINGS",
     "SERVER_ERROR",
     "TERMINAL_EVENT_TYPES",
     "AudioResponseFormat",
@@ -192,5 +197,6 @@ __all__ = [
     "random_uuid",
     "response_error_code",
     "server_error",
+    "unknown_model",
     "validation_error_from_cause",
 ]

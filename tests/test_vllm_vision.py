@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest as VllmChatCompletionRequest
 
+from modelship.infer.infer_config import ModelUsecase
 from modelship.infer.vllm.capabilities import VllmCapabilities
 from modelship.infer.vllm.vllm_infer import VllmInfer
 from modelship.openai.protocol import ChatCompletionRequest, ErrorResponse
@@ -81,7 +82,7 @@ def _make_infer(*, supports_image: bool, monkeypatch: pytest.MonkeyPatch) -> Vll
     """
     infer = VllmInfer.__new__(VllmInfer)
     infer._caps = VllmCapabilities(supports_image=supports_image)  # type: ignore[attr-defined]
-    infer.model_config = MagicMock()
+    infer.model_config = MagicMock(usecase=ModelUsecase.generate)
     infer.openai_serving_render = MagicMock()
     infer._tokenizer = MagicMock()
     infer._create_chat_completion_stream = AsyncMock(return_value=MagicMock())

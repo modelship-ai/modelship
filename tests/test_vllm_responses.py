@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from vllm.exceptions import VLLMValidationError as VllmValidationError
 
+from modelship.infer.infer_config import ModelUsecase
 from modelship.infer.vllm import engine_ops
 from modelship.infer.vllm.capabilities import VllmCapabilities
 from modelship.infer.vllm.vllm_infer import VllmInfer
@@ -37,7 +38,7 @@ def _make_infer() -> VllmInfer:
     create_response reads are populated (mirrors test_vllm_vision.py)."""
     infer = VllmInfer.__new__(VllmInfer)
     infer._caps = VllmCapabilities(supports_image=False, supports_audio=False)
-    infer.model_config = MagicMock()
+    infer.model_config = MagicMock(usecase=ModelUsecase.generate)
     infer.model_config.name = "m"
     infer.openai_serving_render = MagicMock()
     infer._tokenizer = MagicMock()
@@ -49,6 +50,7 @@ def _make_infer() -> VllmInfer:
 @pytest.mark.asyncio
 async def test_no_render_pipeline_falls_back_to_not_supported():
     infer = VllmInfer.__new__(VllmInfer)  # no openai_serving_render attribute at all
+    infer.model_config = MagicMock(usecase=ModelUsecase.generate)
     request = ResponsesRequest(model="m", input="hi")
 
     result = await infer.create_response(request, raw_request=_FakeRawRequest())

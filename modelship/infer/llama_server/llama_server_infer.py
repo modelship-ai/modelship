@@ -314,7 +314,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
     async def create_embedding(
         self, request: EmbeddingRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | EmbeddingResponse:
-        if self._client is None:
+        if self._client is None or self.model_config.usecase is not ModelUsecase.embed:
             return await super().create_embedding(request, raw_request)
 
         request_id = f"embd-{base_request_id(raw_request)}"
