@@ -89,6 +89,11 @@ def embeddings_not_allowed() -> ErrorResponse:
     )
 
 
+def action_not_supported() -> ErrorResponse:
+    """Our refusal of a call a model can't serve, where OpenAI's own answer isn't known."""
+    return create_error_response("model does not support this action", status_code=HTTPStatus.NOT_FOUND)
+
+
 def validation_error_from_cause(cause: BaseException) -> ErrorResponse:
     # A pydantic ValidationError's .args is only () locally; once it crosses the
     # Ray pickle boundary it becomes (model_title, [line_errors], ...) — args[0]

@@ -20,7 +20,6 @@ from modelship.openai.protocol import (
     ChatCompletionResponse,
     ChatCompletionStreamResponse,
     EmbeddingRequest,
-    ErrorInfo,
     ErrorResponse,
     ImageEditRequest,
     ImageGenerationRequest,
@@ -39,6 +38,7 @@ from modelship.openai.protocol import (
     TranslationRequest,
     TranslationResponse,
     TranslationResponseVerbose,
+    action_not_supported,
     chat_not_allowed,
     create_error_response,
     embeddings_not_allowed,
@@ -53,11 +53,6 @@ from modelship.utils.downloads import locked_download
 from modelship.utils.sources import ModelDownloadError, ModelSourceError, PinnedSource
 
 logger = get_logger("infer")
-
-_NOT_SUPPORTED = ErrorResponse(
-    error=ErrorInfo(message="model does not support this action", type="invalid_request_error")
-)
-_NOT_SUPPORTED._http_status = 404
 
 # 44-byte WAV header + 2 bytes of silence (one 16-bit sample at 16 kHz mono)
 _MINIMAL_WAV_HEADER = struct.pack(
@@ -336,7 +331,7 @@ class BaseInfer[Prepared](ABC):
         if self.model_config.usecase is not ModelUsecase.generate:
             return chat_not_allowed()
         if not self._accepts_chat():
-            return _NOT_SUPPORTED
+            return action_not_supported()
         request_id = f"chat-{base_request_id(raw_request)}"
         messages = self._normalize(request, request_id)
         if isinstance(messages, ErrorResponse):
@@ -352,7 +347,7 @@ class BaseInfer[Prepared](ABC):
         if self.model_config.usecase is not ModelUsecase.generate:
             return model_not_found(self.model_config.name)
         if not self._accepts_chat():
-            return _NOT_SUPPORTED
+            return action_not_supported()
         try:
             chat_request = responses_request_to_chat(request)
         except InvalidRequestError as e:
@@ -474,20 +469,20 @@ class BaseInfer[Prepared](ABC):
     async def create_transcription(
         self, audio_data: bytes, request: TranscriptionRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | TranscriptionResponse | TranscriptionResponseVerbose | AsyncGenerator[str, None]:
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def transcribe_push(
         self, key: str, pcm: bytes, rate: int, options: SttStreamOptions
     ) -> ErrorResponse | SttStreamText:
         """Appends *pcm*, 16-bit mono at *rate*, to stream *key*, opening it with *options* when there is none; its
         text so far."""
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def transcribe_finish(
         self, key: str, pcm: bytes, rate: int, options: SttStreamOptions
     ) -> ErrorResponse | SttStreamText:
         """As `transcribe_push`, then ends stream *key* and drops it; its final text."""
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def transcribe_close(self, key: str) -> None:
         """Drops stream *key*, if there is one."""
@@ -496,17 +491,17 @@ class BaseInfer[Prepared](ABC):
     async def create_translation(
         self, audio_data: bytes, request: TranslationRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | TranslationResponse | TranslationResponseVerbose | AsyncGenerator[str, None]:
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def create_speech(
         self, request: SpeechRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | AsyncGenerator[SpeechAudio, None] | AsyncGenerator[str, None]:
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def create_image_generation(
         self, request: ImageGenerationRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | ImageGenerationResponse:
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def create_image_edit(
         self,
@@ -515,9 +510,9 @@ class BaseInfer[Prepared](ABC):
         request: ImageEditRequest,
         raw_request: RawRequestProxy,
     ) -> ErrorResponse | ImageGenerationResponse:
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def create_image_variation(
         self, image_data: bytes, request: ImageVariationRequest, raw_request: RawRequestProxy
     ) -> ErrorResponse | ImageGenerationResponse:
-        return _NOT_SUPPORTED
+        return action_not_supported()

@@ -17,7 +17,14 @@ from modelship.infer.pipelines import relay
 from modelship.infer.pipelines.realtime import realtime_pipeline
 from modelship.infer.pipelines.realtime.realtime_pipeline import RealtimePipeline, RelayChannel
 from modelship.infer.pipelines.relay import RealtimeClosed, RealtimeOpened, RealtimeOpening
-from modelship.openai.protocol import ErrorInfo, ErrorResponse, SttStreamOptions, SttStreamText, chat_not_allowed
+from modelship.openai.protocol import (
+    ErrorInfo,
+    ErrorResponse,
+    SttStreamOptions,
+    SttStreamText,
+    action_not_supported,
+    chat_not_allowed,
+)
 from modelship.utils import downloads, smart_turn
 from modelship.utils.config_schema import RealtimePipelineConfig
 
@@ -219,23 +226,23 @@ class TestRefusals:
     async def test_a_model_call_outside_the_usecase_is_refused(self):
         base = _Base()
         assert [item async for item in base.generate(MagicMock(), MagicMock())] == [chat_not_allowed()]
-        assert [item async for item in base.speak(MagicMock(), MagicMock())] == [base_infer._NOT_SUPPORTED]
+        assert [item async for item in base.speak(MagicMock(), MagicMock())] == [action_not_supported()]
         assert await base.stt_capabilities() is None
 
     @pytest.mark.asyncio
     async def test_a_streamed_transcription_outside_the_usecase_is_refused(self):
         base = _Base()
         options = SttStreamOptions()
-        assert await base.transcribe_push("k1", b"\0\0", 16000, options) == base_infer._NOT_SUPPORTED
-        assert await base.transcribe_finish("k1", b"", 16000, options) == base_infer._NOT_SUPPORTED
+        assert await base.transcribe_push("k1", b"\0\0", 16000, options) == action_not_supported()
+        assert await base.transcribe_finish("k1", b"", 16000, options) == action_not_supported()
         assert await base.transcribe_close("k1") is None
 
     @pytest.mark.asyncio
     async def test_a_loader_without_streamed_transcription_refuses_it(self):
         infer, loader = MagicMock(), base_infer.BaseInfer
         options = SttStreamOptions()
-        assert await loader.transcribe_push(infer, "k1", b"\0\0", 16000, options) == base_infer._NOT_SUPPORTED
-        assert await loader.transcribe_finish(infer, "k1", b"", 16000, options) == base_infer._NOT_SUPPORTED
+        assert await loader.transcribe_push(infer, "k1", b"\0\0", 16000, options) == action_not_supported()
+        assert await loader.transcribe_finish(infer, "k1", b"", 16000, options) == action_not_supported()
         assert await loader.transcribe_close(infer, "k1") is None
 
     @pytest.mark.asyncio
