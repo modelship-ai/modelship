@@ -117,13 +117,13 @@ class TestPieces:
         assert [(p.offset, len(p.samples)) for p in found] == [(0.0, 10), (31.5, 20)]
 
 
-def _wav(seconds: float = 1.0) -> bytes:
+def _wav(seconds: float = 1.0, level: int = 16384) -> bytes:
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(16000)
-        w.writeframes(np.zeros(int(16000 * seconds), dtype=np.int16).tobytes())
+        w.writeframes(np.full(int(16000 * seconds), level, dtype=np.int16).tobytes())
     return buffer.getvalue()
 
 
@@ -189,7 +189,7 @@ class TestTranscription:
         assert result.usage.seconds == pytest.approx(1.0)
 
     def test_each_pieces_words_are_timed_from_the_start_of_the_input(self, monkeypatch):
-        infer = _infer(monkeypatch, _result((" one", 0.5, 0.1)), _result((" two", 0.5, 0.1)), parts=2)
+        infer = _infer(monkeypatch, _result((" one", 1.0, 0.1)), _result((" two", 1.0, 0.1)), parts=2)
         request = _request(response_format="verbose_json", timestamp_granularities=["word"])
         result = asyncio.run(infer.create_transcription(_wav(), request, None))
         assert isinstance(result, TranscriptionResponseVerbose)
@@ -222,27 +222,27 @@ class TestTranscription:
             {"type": "transcript.text.done", "text": "one two"},
         ]
 
-    def test_audio_that_gives_no_text_is_decoded_again_with_silence_before_it(self, monkeypatch):
-        infer = _infer(monkeypatch, _result(), _result((" one", 0.7, 0.1)))
+    def test_audio_is_decoded_with_silence_before_it(self, monkeypatch):
+        infer = _infer(monkeypatch, _result((" one", 0.7, 0.1)))
         request = _request(response_format="verbose_json", timestamp_granularities=["word"])
         result = asyncio.run(infer.create_transcription(_wav(), request, None))
         assert isinstance(result, TranscriptionResponseVerbose)
         assert result.text == "one"
         # the word's time leaves out the silence added before the audio
         assert [(w.start, w.end) for w in result.words] == [(0.2, 0.3)]
-        first, again = infer.recognizer.heard
-        silence = int(stt_infer.RETRY_SILENCE_S * stt_infer.SAMPLE_RATE)
-        assert len(again) == len(first) + silence
-        assert not again[:silence].any() and np.array_equal(again[silence:], first)
+        silence = int(stt_infer.LEAD_SILENCE_S * stt_infer.SAMPLE_RATE)
+        [heard] = infer.recognizer.heard
+        assert len(heard) == silence + stt_infer.SAMPLE_RATE
+        assert not heard[:silence].any() and (heard[silence:] == 0.5).all()
 
-    def test_audio_is_decoded_again_only_once(self, monkeypatch):
-        infer = _infer(monkeypatch, _result(), _result())
-        result = asyncio.run(infer.create_transcription(_wav(), _request(), None))
+    def test_digital_silence_is_not_decoded(self, monkeypatch):
+        infer = _infer(monkeypatch)
+        result = asyncio.run(infer.create_transcription(_wav(level=0), _request(), None))
         assert isinstance(result, TranscriptionResponse) and result.text == ""
-        assert len(infer.recognizer.heard) == 2
+        assert not infer.recognizer.heard
 
     def test_a_word_heard_in_the_added_silence_is_not_timed_before_its_piece(self, monkeypatch):
-        infer = _infer(monkeypatch, _result((" a", 0, 0.1)), _result(), _result((" two", 0.1, 0.1)), parts=2)
+        infer = _infer(monkeypatch, _result((" a", 0, 0.6)), _result((" two", 0.1, 0.1)), parts=2)
         request = _request(response_format="verbose_json", timestamp_granularities=["word"])
         result = asyncio.run(infer.create_transcription(_wav(), request, None))
         assert isinstance(result, TranscriptionResponseVerbose)
@@ -273,6 +273,7 @@ class TestConfig:
     def test_the_bundle_needs_the_recognizer_files(self):
         assert set(bundle_paths(REGISTRY[PARAKEET])) == {
             "encoder.int8.onnx",
+            "encoder.int8.weights",
             "decoder.int8.onnx",
             "joiner.int8.onnx",
             "tokens.txt",

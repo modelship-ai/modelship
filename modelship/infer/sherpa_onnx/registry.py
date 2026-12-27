@@ -39,7 +39,8 @@ class StreamFeed(NamedTuple):
 
 class AsrEntry(NamedTuple):
     """A speech-to-text bundle. `family` names its module in `family/`; `files` maps the files that family reads to
-    paths relative to the bundle root. `stream` is set on a streaming bundle, None on an offline one."""
+    paths relative to the bundle root. `stream` is set on a streaming bundle, None on an offline one. `external_data`
+    lists the weights files that onnxruntime opens beside a model in `files`."""
 
     tarball_url: str
     sha256: str
@@ -47,6 +48,7 @@ class AsrEntry(NamedTuple):
     usecase: str
     files: dict[str, str]
     stream: StreamFeed | None = None
+    external_data: tuple[str, ...] = ()
 
 
 # copies of k2-fsa/sherpa-onnx's tts-models and asr-models assets; a file name ends in its sha256 prefix
@@ -152,8 +154,8 @@ REGISTRY: dict[str, SherpaOnnxRegistryEntry | AsrEntry] = {
     ),
     # NVIDIA's parakeet-tdt-0.6b-v3 (CC-BY-4.0): 25 European languages, punctuated; takes and reports no language
     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8": AsrEntry(
-        tarball_url=f"{_BUNDLES}/asr/parakeet/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8-1495e91b.tar.bz2",
-        sha256="1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+        tarball_url=f"{_BUNDLES}/asr/parakeet/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8-45894326.tar.bz2",
+        sha256="45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d",
         family="nemo_transducer",
         usecase="transcription",
         files={
@@ -162,6 +164,7 @@ REGISTRY: dict[str, SherpaOnnxRegistryEntry | AsrEntry] = {
             "joiner": "joiner.int8.onnx",
             "tokens": "tokens.txt",
         },
+        external_data=("encoder.int8.weights",),
     ),
     # NVIDIA's nemotron-3.5-asr-streaming-0.6b (OpenMDW-1.1), 160 ms chunks: 35 languages, punctuated; takes a
     # language per stream ("auto" by default) and reports none
