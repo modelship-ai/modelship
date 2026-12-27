@@ -29,5 +29,3 @@ models:
     loader: "llama_server"
     num_cpus: 3
     mcp_servers: ["home", "docs"]
-    llama_server_config:
-      parallel: 4

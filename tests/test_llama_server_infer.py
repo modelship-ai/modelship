@@ -223,16 +223,16 @@ class TestContext:
         assert "-fitc" not in args
 
     def test_set_passes_the_total_across_slots(self):
-        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(n_ctx=4096, parallel=2), None)
+        config = LlamaServerConfig(n_ctx=4096, parallel=2, kv_unified=False)
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), config, None)
         assert args[args.index("-c") + 1] == "8192"
         assert "--no-kv-unified" in args
         assert "-fitc" not in args
 
     def test_a_shared_context_is_passed_as_it_is(self):
-        config = LlamaServerConfig(n_ctx=4096, parallel=2, kv_unified=True)
-        args = llama_server_infer.serve_args("/m.gguf", _make_config(), config, None)
+        args = llama_server_infer.serve_args("/m.gguf", _make_config(), LlamaServerConfig(n_ctx=4096), None)
         assert args[args.index("-c") + 1] == "4096"
-        assert args[args.index("--parallel") + 1] == "2"
+        assert args[args.index("--parallel") + 1] == "4"
         assert "--kv-unified" in args
         assert "--no-kv-unified" not in args
 

@@ -4,8 +4,6 @@ models:
     usecase: "generate"
     loader: "llama_server"
     num_cpus: 3
-    llama_server_config:
-      parallel: 4
 
   - name: "qwen-local"
     model: "/data/cache/huggingface/qwen3-8b-instruct.Q4_K_M.gguf"

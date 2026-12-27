@@ -182,9 +182,9 @@ class LlamaServerConfig(_StrictModel):
     n_gpu_layers: int = -1
     # Unset, llama-server uses one thread per physical core. `num_cpus` only reserves CPUs for scheduling.
     threads: int | None = None
-    parallel: int = Field(default=1, ge=1)
+    parallel: int = Field(default=4, ge=1)
     # Whether the slots share one context of `n_ctx`, instead of each having its own.
-    kv_unified: bool = False
+    kv_unified: bool = True
     chat_template: str | None = None
     mmproj: str | None = None
     # Checked by `resolve_all_model_sources`, downloaded by

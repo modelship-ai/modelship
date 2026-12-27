@@ -521,8 +521,7 @@ MODEL_CONFIGS: dict[str, dict] = {
     },
     "chat-llama-server": {
         "name": "chat-llama-server",
-        # parallel: 4 gives multi-slot concurrency; n_ctx is per-slot (launched with
-        # -c n_ctx*parallel).
+        # Each slot has a context of its own: launched with -c n_ctx*parallel.
         "model": "unsloth/Qwen3.5-4B-MTP-GGUF:*Q4_K_M.gguf",
         "usecase": "generate",
         "loader": "llama_server",
@@ -530,6 +529,7 @@ MODEL_CONFIGS: dict[str, dict] = {
         "llama_server_config": {
             "n_ctx": 4096,
             "parallel": 4,
+            "kv_unified": False,
             # Qwen3.5 thinks at length; the tests leave 512 tokens for the answer.
             "reasoning_budget": 256,
         },
@@ -540,7 +540,8 @@ MODEL_CONFIGS: dict[str, dict] = {
         "usecase": "generate",
         "loader": "llama_server",
         "num_cpus": 6,
-        "llama_server_config": {"reasoning": "off", "n_ctx": 4096, "parallel": 4, "kv_unified": True},
+        # The default slots: four, sharing one context.
+        "llama_server_config": {"reasoning": "off", "n_ctx": 4096},
     },
     "chat-vlm-llama-server": {
         "name": "chat-vlm-llama-server",
