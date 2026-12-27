@@ -21,8 +21,8 @@ def bundle_source(model: str) -> LocalSource | ArchiveSource:
 
 
 def bundle_paths(entry: SherpaOnnxRegistryEntry | AsrEntry) -> tuple[str, ...]:
-    """Every path the loader reads from the bundle, relative to its root."""
+    """Every path the loader needs in the bundle, relative to its root."""
     if isinstance(entry, AsrEntry):
-        return tuple(entry.files.values())
+        return (*entry.files.values(), *entry.external_data)
     lexicon = (entry.chinese_lexicon,) if entry.chinese_lexicon else ()
     return (*entry.files.values(), *lexicon, *(f"{d}/" for d in entry.dirs.values()))

@@ -228,8 +228,8 @@ def _wav(frames: bytes, rate: int) -> bytes:
     return buffer.getvalue()
 
 
-def _speech_frames(client, text: str) -> tuple[bytes, int]:
-    audio = client.audio.speech.create(model="tts-model", voice="af_bella", input=text, response_format="wav").content
+def _speech_frames(client, text: str, voice: str = "af_bella") -> tuple[bytes, int]:
+    audio = client.audio.speech.create(model="tts-model", voice=voice, input=text, response_format="wav").content
     with wave.open(io.BytesIO(audio)) as w:
         return w.readframes(w.getnframes()), w.getframerate()
 
@@ -251,6 +251,12 @@ class TestParakeet:
         frames, rate = _speech_frames(client, "Please turn on the kitchen lights.")
         text = self._transcribe(client, _wav(frames, rate), tmp_path).text.lower()
         assert "kitchen" in text and "lights" in text, text
+
+    def test_no_word_is_dropped_or_merged(self, client, tmp_path):
+        # the first int8 export heard "Please that the bluke opens the garden shed." (sherpa-onnx #4509)
+        said = "Please remember that the blue key opens the garden shed."
+        frames, rate = _speech_frames(client, said, voice="af")
+        assert self._transcribe(client, _wav(frames, rate), tmp_path).text == said
 
     def test_long_audio_is_cut_at_silences_and_keeps_its_timeline(self, client, tmp_path):
         frames, rate = _speech_frames(client, "Open the garage door.")
