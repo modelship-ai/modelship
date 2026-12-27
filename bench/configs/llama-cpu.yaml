@@ -11,6 +11,7 @@ models:
     # deployment isn't the bottleneck during the sweep.
     max_ongoing_requests: 256
     llama_server_config:
+      threads: 8
       # Must cover --concurrency (8) so requests overlap instead of queuing,
       # which would muddy the TTFT/ITL comparison with queue-wait time.
       parallel: 8

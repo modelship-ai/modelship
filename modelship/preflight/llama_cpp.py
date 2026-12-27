@@ -56,22 +56,18 @@ class LlamaServerPreflight(BasePreflight):
     which builds the real KV cache and compute buffers without loading weights."""
 
     def recommend(self, config: ModelshipModelConfig, hw: HardwareProfile, budget: MemoryBudget) -> dict[str, Any]:
-        # Thread alignment is independent of context/offload sizing — recommend
-        # it even when the fit below declines.
-        threads_rec = _recommend_threads(config)
-
         model_path = config._resolved_path
         if not model_path or not model_path.endswith(".gguf") or not os.path.isfile(model_path):
             logger.info("preflight '%s': skipping — resolved path is not a GGUF file: %s", config.name, model_path)
-            return threads_rec
+            return {}
 
         binary = os.environ.get("MSHIP_LLAMA_SERVER_BIN")
         if not binary:
             logger.info("preflight '%s': skipping — MSHIP_LLAMA_SERVER_BIN not set", config.name)
-            return threads_rec
+            return {}
         if not os.path.isfile(binary):
             logger.info("preflight '%s': skipping — MSHIP_LLAMA_SERVER_BIN=%s does not exist", config.name, binary)
-            return threads_rec
+            return {}
 
         server_config = config.llama_server_config or LlamaServerConfig()
         fields_set = server_config.model_fields_set
@@ -130,7 +126,7 @@ class LlamaServerPreflight(BasePreflight):
             except _FitError as e:
                 if budget_mib is None:
                     logger.warning("preflight '%s': %s", config.name, e)
-                    return {**threads_rec, **batch_rec}
+                    return batch_rec
                 raise ModelNotSizedError(
                     f"could not be sized for this node, where {budget_mib} MiB of RAM is available to it: {e}. "
                     "Give the node more free memory or lower n_ctx on its models, "
@@ -140,7 +136,7 @@ class LlamaServerPreflight(BasePreflight):
         if config.num_gpus > 0:
             launch = _launch_flags(server_config.model_copy(update=rec), config.num_gpus)
             _check_ram_outside_the_gpu(config, hw, [*base_args, *launch], model_path, server_config.mmproj)
-        return {**threads_rec, **batch_rec, **rec}
+        return {**batch_rec, **rec}
 
 
 def _recommend_batch(
@@ -321,22 +317,3 @@ def _run_fit(config: ModelshipModelConfig, args: list[str], contexts: int) -> di
         rec.get("override_tensor"),
     )
     return rec
-
-
-def _recommend_threads(config: ModelshipModelConfig) -> dict[str, Any]:
-    """Aligns llama-server's threads to `config.num_cpus` (>= 1 only; the 0.1
-    default isn't a real budget). Declines rather than undercut `parallel`."""
-    if config.num_cpus < 1:
-        return {}
-    threads = int(config.num_cpus)
-    parallel = config.llama_server_config.parallel if config.llama_server_config else 1
-    if threads < parallel:
-        logger.info(
-            "preflight '%s': skipping thread alignment — num_cpus=%d would undercut parallel=%d slots",
-            config.name,
-            threads,
-            parallel,
-        )
-        return {}
-    logger.info("preflight '%s': aligning llama-server threads to num_cpus=%d", config.name, threads)
-    return {"threads": threads}

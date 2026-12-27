@@ -7,7 +7,7 @@ from modelship.deploy.capabilities import deployment_label_selector, runs_on_gpu
 from modelship.infer.infer_config import ModelLoader, ModelshipModelConfig
 from modelship.logging import get_logger
 from modelship.state import state_store_env_var
-from modelship.utils.config_schema import McpConfig, PipelineConfig
+from modelship.utils.config_schema import LlamaServerConfig, McpConfig, PipelineConfig
 from modelship.utils.loader_envs import OPTIONAL_LOADERS, launcher_name
 from modelship.utils.runtime_env import MODEL_ENV_VARS, build_env_vars, cluster_env_vars
 
@@ -114,8 +114,7 @@ def build_deployment_options(config: ModelshipModelConfig, env: dict[str, str] |
     # Serve's per-replica concurrency cap; llama_server defaults it to its parallel slots.
     max_ongoing = config.max_ongoing_requests
     if max_ongoing is None and config.loader == ModelLoader.llama_server:
-        parallel = config.llama_server_config.parallel if config.llama_server_config else 1
-        max_ongoing = parallel
+        max_ongoing = (config.llama_server_config or LlamaServerConfig()).parallel
 
     if max_ongoing is not None:
         opts["max_ongoing_requests"] = max_ongoing

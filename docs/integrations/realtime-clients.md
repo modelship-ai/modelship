@@ -9,7 +9,8 @@ pipeline's name as the model.
 
 [`config/examples/realtime.yaml`](https://github.com/modelship-ai/modelship/blob/main/config/examples/realtime.yaml)
 is a voice assistant called `assistant` that runs on CPU. It reserves eight CPU
-cores, so lower each model's `num_cpus` on a smaller machine.
+cores, so lower each model's `num_cpus`, and the LLM's `threads`, on a smaller
+machine.
 
 ```bash
 curl -LO https://raw.githubusercontent.com/modelship-ai/modelship/main/config/examples/realtime.yaml

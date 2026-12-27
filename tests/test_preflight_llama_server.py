@@ -18,7 +18,7 @@ from modelship.infer.infer_config import (
     ModelshipModelConfig,
     ModelUsecase,
 )
-from modelship.preflight import ModelNotSizedError, merge_with_user_overrides, run_preflight
+from modelship.preflight import ModelNotSizedError, run_preflight
 from modelship.preflight.llama_cpp import LlamaServerPreflight, _FitError, _invoke
 
 
@@ -185,7 +185,7 @@ class TestLlamaServerPreflightParsing:
     def test_ctx_divided_across_parallel_slots(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
         cfg = _make_config(
-            resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1, llama_server_kwargs={"parallel": 4}
+            resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1, llama_server_kwargs={"kv_unified": False}
         )
         with patch("subprocess.run", return_value=_fit_result("-c 16384 -ngl 33\n")):
             rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
@@ -197,7 +197,7 @@ class TestLlamaServerPreflightParsing:
         cfg = _make_config(
             resolved_path=str(_write_dummy_gguf(tmp_path)),
             num_gpus=1,
-            llama_server_kwargs={"parallel": 4, "kv_unified": True} | ({} if n_ctx is None else {"n_ctx": n_ctx}),
+            llama_server_kwargs={} if n_ctx is None else {"n_ctx": n_ctx},
         )
         with patch("subprocess.run", return_value=_fit_result("-c 16384 -ngl 33\n")) as run:
             rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
@@ -210,7 +210,9 @@ class TestLlamaServerPreflightParsing:
     def test_no_context_per_slot_declines(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
         cfg = _make_config(
-            resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1, llama_server_kwargs={"parallel": 64}
+            resolved_path=str(_write_dummy_gguf(tmp_path)),
+            num_gpus=1,
+            llama_server_kwargs={"parallel": 64, "kv_unified": False},
         )
         with patch("subprocess.run", return_value=_fit_result("-c 32 -ngl 33\n")):
             rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
@@ -303,7 +305,7 @@ class TestLlamaServerPreflightArgs:
         cfg = _make_config(
             resolved_path=str(_write_dummy_gguf(tmp_path)),
             num_gpus=1,
-            llama_server_kwargs={"n_ctx": 8192, "parallel": 2},
+            llama_server_kwargs={"n_ctx": 8192, "parallel": 2, "kv_unified": False},
         )
         with patch("subprocess.run", return_value=_fit_result("-c 16384 -ngl 18 -ts 10,8\n")) as run:
             _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
@@ -561,16 +563,16 @@ class TestLlamaServerPreflightCpuBudget:
         )
 
     @pytest.mark.parametrize(
-        ("parallel", "fit"),
+        ("slots", "fit"),
         [
-            (1, subprocess.TimeoutExpired(cmd=["llama"], timeout=30)),
-            (1, _fit_result("not the expected format\n")),
-            (64, _fit_result("-c 32 -ngl -1\n")),
+            ({}, subprocess.TimeoutExpired(cmd=["llama"], timeout=30)),
+            ({}, _fit_result("not the expected format\n")),
+            ({"parallel": 64, "kv_unified": False}, _fit_result("-c 32 -ngl -1\n")),
         ],
         ids=["timeout", "unparseable", "no context per slot"],
     )
-    def test_a_fit_without_a_usable_context_fails_the_load(self, tmp_path, parallel, fit):
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), llama_server_kwargs={"parallel": parallel})
+    def test_a_fit_without_a_usable_context_fails_the_load(self, tmp_path, slots, fit):
+        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), llama_server_kwargs=slots)
         with patch("subprocess.run", side_effect=[_ESTIMATE, fit]), pytest.raises(ModelNotSizedError):
             _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
 
@@ -588,40 +590,13 @@ class TestLlamaServerPreflightCpuBudget:
 
 
 class TestLlamaServerPreflightThreads:
-    def test_threads_recommended_even_when_fit_declines(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", str(tmp_path / "nonexistent"))
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=8)
-        rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        assert rec == {"threads": 8}
-
-    def test_default_fractional_num_cpus_has_no_threads_recommendation(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("MSHIP_LLAMA_SERVER_BIN", raising=False)
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)))  # num_cpus defaults to 0.1
-        rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        assert "threads" not in rec
-
-    def test_user_set_threads_wins_at_merge_level(self):
-        merged = merge_with_user_overrides({"threads": 4}, {"threads": 16}, model_name="m")
-        assert merged["threads"] == 16
-
-    def test_threads_declined_when_it_would_undercut_parallel_slots(self, tmp_path, monkeypatch):
-        # num_cpus=2 with parallel=4: capping to 2 threads would starve the 4 concurrent
-        # slots of compute — decline and let llama-server keep all cores.
-        monkeypatch.delenv("MSHIP_LLAMA_SERVER_BIN", raising=False)
-        cfg = _make_config(
-            resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=2, llama_server_kwargs={"parallel": 4}
-        )
-        rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        assert "threads" not in rec
-
-    def test_threads_recommended_when_it_covers_parallel_slots(self, tmp_path, monkeypatch):
+    def test_reserved_cpus_set_no_thread_count(self, tmp_path, monkeypatch):
+        """`num_cpus` is for Ray's scheduling; llama-server picks its own thread count unless `threads` is set."""
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
-        cfg = _make_config(
-            resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=4, llama_server_kwargs={"parallel": 4}
-        )
+        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=8)
         with patch("subprocess.run", side_effect=[_ESTIMATE, _fit_result("-c 4096 -ngl -1\n")]):
             rec = _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
-        assert rec["threads"] == 4
+        assert rec == {"n_ctx": 4096}
 
 
 class TestRunPreflightDispatch:
@@ -650,7 +625,9 @@ class TestLlamaServerPreflightGpuRam:
 
     def test_the_estimate_is_for_the_fitted_launch(self, tmp_path):
         cfg = _make_config(
-            resolved_path=str(_write_dummy_gguf(tmp_path)), num_gpus=1, llama_server_kwargs={"parallel": 2}
+            resolved_path=str(_write_dummy_gguf(tmp_path)),
+            num_gpus=1,
+            llama_server_kwargs={"parallel": 2, "kv_unified": False},
         )
         fit = _fit_result('-c 16384 -ngl 49 -ot "blk\\.47\\.ffn_.*=CPU"\n')
         rec, run = self._recommend(cfg, [fit, _fit_result("CUDA0 7000 300 300\nHost 3000 400 24\n")])
@@ -669,7 +646,7 @@ class TestLlamaServerPreflightGpuRam:
         cfg = _make_config(
             resolved_path=str(_write_dummy_gguf(tmp_path)),
             num_gpus=1,
-            llama_server_kwargs={"parallel": 2, "kv_unified": True},
+            llama_server_kwargs={"parallel": 2},
         )
         results = [_fit_result("-c 16384 -ngl 49\n"), _fit_result("CUDA0 7000 300 300\nHost 3000 400 24\n")]
         _, run = self._recommend(cfg, results)

@@ -391,7 +391,7 @@ class TestChatLlamaServer:
 @pytest.mark.integration
 @pytest.mark.llama_server
 class TestSharedContextLlamaServer:
-    """`kv_unified`: four slots share one context of 4096 tokens."""
+    """The default: four slots share one context, here of 4096 tokens."""
 
     @pytest.fixture(autouse=True, scope="class")
     def _deploy(self, model_deployer):

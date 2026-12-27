@@ -26,10 +26,10 @@ class TestLlamaServerConfig:
     @pytest.mark.parametrize(
         ("fields", "contexts", "total_n_ctx"),
         [
-            ({"n_ctx": 4096, "parallel": 4}, 4, 16384),
-            ({"n_ctx": 4096, "parallel": 4, "kv_unified": True}, 1, 4096),
-            ({"parallel": 4}, 4, None),
-            ({"parallel": 4, "kv_unified": True}, 1, None),
+            ({"n_ctx": 4096}, 1, 4096),
+            ({"n_ctx": 4096, "kv_unified": False}, 4, 16384),
+            ({}, 1, None),
+            ({"kv_unified": False}, 4, None),
         ],
     )
     def test_the_slots_share_one_context_or_have_one_each(self, fields, contexts, total_n_ctx):
@@ -42,8 +42,8 @@ class TestLlamaServerConfig:
         assert config.n_batch is None
         assert config.n_gpu_layers == -1
         assert config.threads is None
-        assert config.parallel == 1
-        assert config.kv_unified is False
+        assert config.parallel == 4
+        assert config.kv_unified is True
         assert config.chat_template is None
         assert config.cache_reuse == 0
         assert config.context_shift is False
@@ -66,8 +66,8 @@ class TestLlamaServerConfig:
             n_batch=1024,
             n_gpu_layers=33,
             threads=8,
-            parallel=4,
-            kv_unified=True,
+            parallel=2,
+            kv_unified=False,
             chat_template="chatml",
             cache_reuse=256,
             context_shift=True,
@@ -88,8 +88,8 @@ class TestLlamaServerConfig:
         assert config.n_batch == 1024
         assert config.n_gpu_layers == 33
         assert config.threads == 8
-        assert config.parallel == 4
-        assert config.kv_unified is True
+        assert config.parallel == 2
+        assert config.kv_unified is False
         assert config.chat_template == "chatml"
         assert config.cache_reuse == 256
         assert config.context_shift is True
