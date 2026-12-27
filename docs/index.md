@@ -231,5 +231,5 @@ See [Architecture](architecture.md) for the full request lifecycle and design.
 
 - [Installation](installation.md) — Docker, native, and Helm install guides
 - [Model Configuration](model-configuration.md) — the full `models.yaml` reference
-- [Integrations](integrations/index.md) — connecting the OpenAI SDK, Open WebUI, Dify, n8n, and Responses-speaking agents
+- [Integrations](integrations/index.md) — connecting the OpenAI SDK, Open WebUI, OpenClaw, Dify, n8n, and Responses-speaking agents
 - [Production Readiness](production-readiness.md) — verified cluster behaviour and the hardening roadmap
