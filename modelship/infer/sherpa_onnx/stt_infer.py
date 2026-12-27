@@ -3,8 +3,7 @@
 Audio longer than `MAX_SEGMENT_S` is cut at Silero's silences into pieces of at most that length, decoded one
 after another. A transducer's memory and time grow faster than its input.
 
-A piece is decoded with silence before it, or Parakeet adds words to the end of some short recordings. One that gives no
-text is decoded once more with more silence, which reads it.
+A piece is decoded with silence before it, or Parakeet adds words to the end of some short recordings.
 """
 
 import contextlib
@@ -44,8 +43,6 @@ SAMPLE_RATE = 16000
 MAX_SEGMENT_S = 30.0
 # the silence put before every piece
 LEAD_SILENCE_S = 0.5
-# the silence put before a piece that is decoded again
-RETRY_SILENCE_S = 1.0
 # a transcript segment ends at a word ending in one of these
 _SENTENCE_ENDS = (".", "?", "!", "。", "？", "！")
 # verbose_json needs a language; these models neither take nor report one
@@ -125,23 +122,15 @@ class SherpaOnnxSttInfer(SherpaOnnxInfer):
     def _load(self) -> None:
         self.recognizer = self.family.recognizer(self.entry, self.bundle_dir(), self.threads, PROVIDER)
 
-    def _recognize(self, samples: np.ndarray, silence_s: float) -> Any:
-        """The recognizer's result for *samples* with *silence_s* of silence before them."""
-        silence = np.zeros(int(silence_s * SAMPLE_RATE), dtype=np.float32)
-        stream = self.recognizer.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, np.concatenate([silence, samples]))
-        self.recognizer.decode_stream(stream)
-        return stream.result
-
     def _decode(self, piece: Piece) -> Decoded:
         if not piece.samples.any():
             return Decoded("", [])  # Parakeet hears "Uh" in some digital silence
-        silence_s = LEAD_SILENCE_S
-        result = self._recognize(piece.samples, silence_s)
-        if not result.text.strip():
-            silence_s = RETRY_SILENCE_S
-            result = self._recognize(piece.samples, silence_s)
-        offset = piece.offset - silence_s  # times count from the start of the silence
+        silence = np.zeros(int(LEAD_SILENCE_S * SAMPLE_RATE), dtype=np.float32)
+        stream = self.recognizer.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, np.concatenate((silence, piece.samples)))
+        self.recognizer.decode_stream(stream)
+        result = stream.result
+        offset = piece.offset - LEAD_SILENCE_S  # times count from the start of the silence
         found = self.family.words(list(result.tokens), list(result.timestamps), list(result.durations), offset)
         return Decoded(result.text.strip(), _not_before(found, piece.offset))
 

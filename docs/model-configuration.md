@@ -1025,7 +1025,7 @@ Parakeet, offline:
 
 - It finds the language itself and takes none: a request's `language` is accepted and ignored.
 - Audio longer than 30 s is cut at its pauses into pieces of at most 30 s, found with [Silero VAD](https://github.com/snakers4/silero-vad), which the model downloads beside its bundle. With `stream`, each piece is a `transcript.text.delta`.
-- Every piece is transcribed with half a second of silence before it, or Parakeet adds words to the end of some short recordings. A piece that gives no text is transcribed once more with a second of silence. Word and segment times leave the silence out. Digital silence comes back empty; noise without speech may be heard as a short word such as "Uh".
+- Every piece is transcribed with half a second of silence before it, or Parakeet adds words to the end of some short recordings. Word and segment times leave the silence out. Digital silence comes back empty; noise without speech may be heard as a short word such as "Uh".
 
 Nemotron, streaming:
 

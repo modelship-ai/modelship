@@ -235,30 +235,14 @@ class TestTranscription:
         assert len(heard) == silence + stt_infer.SAMPLE_RATE
         assert not heard[:silence].any() and (heard[silence:] == 0.5).all()
 
-    def test_audio_that_gives_no_text_is_decoded_again_with_more_silence(self, monkeypatch):
-        infer = _infer(monkeypatch, _result(), _result((" one", 1.2, 0.1)))
-        request = _request(response_format="verbose_json", timestamp_granularities=["word"])
-        result = asyncio.run(infer.create_transcription(_wav(), request, None))
-        assert isinstance(result, TranscriptionResponseVerbose)
-        assert [(w.word, w.start, w.end) for w in result.words] == [("one", 0.2, 0.3)]
-        first, again = infer.recognizer.heard
-        more = int((stt_infer.RETRY_SILENCE_S - stt_infer.LEAD_SILENCE_S) * stt_infer.SAMPLE_RATE)
-        assert not again[:more].any() and np.array_equal(again[more:], first)
-
     def test_digital_silence_is_not_decoded(self, monkeypatch):
         infer = _infer(monkeypatch)
         result = asyncio.run(infer.create_transcription(_wav(level=0), _request(), None))
         assert isinstance(result, TranscriptionResponse) and result.text == ""
         assert not infer.recognizer.heard
 
-    def test_audio_is_decoded_again_only_once(self, monkeypatch):
-        infer = _infer(monkeypatch, _result(), _result())
-        result = asyncio.run(infer.create_transcription(_wav(), _request(), None))
-        assert isinstance(result, TranscriptionResponse) and result.text == ""
-        assert len(infer.recognizer.heard) == 2
-
     def test_a_word_heard_in_the_added_silence_is_not_timed_before_its_piece(self, monkeypatch):
-        infer = _infer(monkeypatch, _result((" a", 0, 0.6)), _result(), _result((" two", 0.1, 0.1)), parts=2)
+        infer = _infer(monkeypatch, _result((" a", 0, 0.6)), _result((" two", 0.1, 0.1)), parts=2)
         request = _request(response_format="verbose_json", timestamp_granularities=["word"])
         result = asyncio.run(infer.create_transcription(_wav(), request, None))
         assert isinstance(result, TranscriptionResponseVerbose)
