@@ -148,9 +148,9 @@ class TestRelaying:
 
     @pytest.mark.asyncio
     async def test_the_sessions_frames_reach_the_client(self):
-        session = _Session('{"type": "session.created"}', '{"type": "conversation.created"}')
+        session = _Session('{"type": "session.created"}', '{"type": "session.updated"}')
         task, websocket = await _relay(session)
-        assert websocket.sent == ['{"type": "session.created"}', '{"type": "conversation.created"}']
+        assert websocket.sent == ['{"type": "session.created"}', '{"type": "session.updated"}']
         await websocket.inbound.put(None)
         await task
 

@@ -630,6 +630,21 @@ def test_embeddings_llama_server(client, model_deployer):
 
 @pytest.mark.integration
 @pytest.mark.llama_server
+def test_a_model_on_the_wrong_endpoint_gets_openais_refusal(client, model_deployer):
+    model_deployer.deploy("chat-llama-server-plain", "embed-model-llama-server")
+    with pytest.raises(openai.PermissionDeniedError, match="not allowed to sample from this model"):
+        client.chat.completions.create(
+            model="embed-model-llama-server", messages=[{"role": "user", "content": "hi"}], max_tokens=8
+        )
+    with pytest.raises(openai.NotFoundError) as refused:
+        client.responses.create(model="embed-model-llama-server", input="hi", max_output_tokens=16)
+    assert refused.value.code == "model_not_found"
+    with pytest.raises(openai.PermissionDeniedError, match="not allowed to generate embeddings from this model"):
+        client.embeddings.create(model="chat-llama-server-plain", input="hi")
+
+
+@pytest.mark.integration
+@pytest.mark.llama_server
 def test_deploy_with_inferred_model_name(client, model_deployer):
     """`--model` with no `--name`: the name inferred from the ref is what the
     gateway serves under."""

@@ -68,6 +68,32 @@ def create_error_response(
     return resp
 
 
+def model_not_found(model: str) -> ErrorResponse:
+    """OpenAI's refusal of a model it doesn't have, and of a Responses request to a model that generates no text."""
+    return create_error_response(
+        f"The model `{model}` does not exist or you do not have access to it.",
+        status_code=HTTPStatus.NOT_FOUND,
+        code="model_not_found",
+    )
+
+
+def chat_not_allowed() -> ErrorResponse:
+    """OpenAI's refusal of a chat request to a model that generates no text."""
+    return create_error_response("You are not allowed to sample from this model", status_code=HTTPStatus.FORBIDDEN)
+
+
+def embeddings_not_allowed() -> ErrorResponse:
+    """OpenAI's refusal of an embeddings request to a model that makes none."""
+    return create_error_response(
+        "You are not allowed to generate embeddings from this model", status_code=HTTPStatus.FORBIDDEN
+    )
+
+
+def action_not_supported() -> ErrorResponse:
+    """Our refusal of a call a model can't serve, where OpenAI's own answer isn't known."""
+    return create_error_response("model does not support this action", status_code=HTTPStatus.NOT_FOUND)
+
+
 def validation_error_from_cause(cause: BaseException) -> ErrorResponse:
     # A pydantic ValidationError's .args is only () locally; once it crosses the
     # Ray pickle boundary it becomes (model_title, [line_errors], ...) — args[0]

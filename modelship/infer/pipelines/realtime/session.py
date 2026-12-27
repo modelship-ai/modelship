@@ -278,9 +278,6 @@ class Session(TurnEvents):
         logger.info("Realtime session %s opened on pipeline %s", self.state.id, self.config.name)
         await self._detect_turns()
         await self.send(session_event("session.created", self.state))
-        if self.state.type == "realtime":
-            conversation = {"id": self.conversation.id, "object": "realtime.conversation"}
-            await self.send(server_event("conversation.created", conversation=conversation))
         self.listings.open(self._configured)
         expiry = asyncio.ensure_future(self._expire())
         try:

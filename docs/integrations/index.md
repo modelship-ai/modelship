@@ -14,7 +14,7 @@ OpenAI-compatible clients require *some* value in that field.
 - [OpenAI SDK](openai-sdk.md) — Python and JS/TS, the direct integration path
 - [Realtime clients](realtime-clients.md) — voice over `/v1/realtime`: the
   OpenAI SDK and Agents SDK, Pipecat, LiveKit Agents
-- [Open WebUI](open-webui.md) — a self-hosted chat UI
+- [Open WebUI](open-webui.md) — a self-hosted chat UI, with live voice calls
 - [Dify](dify.md) — a low-code agent/app builder
 - [n8n](n8n.md) — workflow automation
 - [LiteLLM](litellm.md) — an API-key, budget and rate-limit layer in front of

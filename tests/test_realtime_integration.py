@@ -212,7 +212,7 @@ class TestTextConversation:
     @pytest.fixture
     def ws(self):
         with connect(f"{REALTIME}?model=chat", open_timeout=30) as ws:
-            _until(ws, "conversation.created")
+            _until(ws, "session.created")
             yield ws
 
     def test_the_answer_streams_as_text_and_the_next_turn_sees_it(self, ws):
@@ -299,7 +299,7 @@ class TestAnAnswerStops:
     @pytest.fixture
     def ws(self):
         with connect(f"{REALTIME}?model=long", open_timeout=30) as ws:
-            _until(ws, "conversation.created")
+            _until(ws, "session.created")
             _say(ws, PROMPT)
             _send(ws, {"type": "response.create", "response": {"max_output_tokens": MAX_TOKENS[LLAMA["name"]]}})
             assert _poll(lambda: _llama_processing() >= 1, 60), "the answer never reached the engine"

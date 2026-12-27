@@ -5,10 +5,15 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from modelship.deploy.request_router import AffinityRouter, Routing
-from modelship.infer.base_infer import _NOT_SUPPORTED
 from modelship.infer.base_pipeline import refused_realtime
 from modelship.infer.pipelines.relay import RealtimeFrame, RealtimeOpening
-from modelship.openai.protocol import SttCapabilities
+from modelship.openai.protocol import (
+    SttCapabilities,
+    action_not_supported,
+    chat_not_allowed,
+    embeddings_not_allowed,
+    model_not_found,
+)
 
 
 class DeploymentBase:
@@ -21,46 +26,46 @@ class DeploymentBase:
         return Routing(AffinityRouter)
 
     async def generate(self, request, call):
-        yield _NOT_SUPPORTED
+        yield chat_not_allowed()
 
     async def respond(self, request, call, response_id=None):
-        yield _NOT_SUPPORTED
+        yield model_not_found(self.config.name)
 
     async def embed(self, request, call):
-        yield _NOT_SUPPORTED
+        yield embeddings_not_allowed()
 
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
         return None
 
     async def transcribe(self, audio_data, request, call):
-        yield _NOT_SUPPORTED
+        yield action_not_supported()
 
     async def transcribe_push(self, key, pcm, rate, options, request_id=None, identity=None):
         """Appends *pcm* to streamed transcription *key*, opening it when there is none; its text so far."""
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def transcribe_finish(self, key, pcm, rate, options, request_id=None, identity=None):
         """As `transcribe_push`, then ends stream *key*; its final text."""
-        return _NOT_SUPPORTED
+        return action_not_supported()
 
     async def transcribe_close(self, key: str) -> None:
         """Drops streamed transcription *key*."""
 
     async def translate(self, audio_data, request, call):
-        yield _NOT_SUPPORTED
+        yield action_not_supported()
 
     async def speak(self, request, call):
-        yield _NOT_SUPPORTED
+        yield action_not_supported()
 
     async def imagine(self, request, call):
-        yield _NOT_SUPPORTED
+        yield action_not_supported()
 
     async def edit_image(self, image_data, mask_data, request, call):
-        yield _NOT_SUPPORTED
+        yield action_not_supported()
 
     async def vary_image(self, image_data, request, call):
-        yield _NOT_SUPPORTED
+        yield action_not_supported()
 
     async def realtime(self, opening: RealtimeOpening) -> AsyncIterator[RealtimeFrame]:
         """A `/v1/realtime` session's frames, while it lasts."""

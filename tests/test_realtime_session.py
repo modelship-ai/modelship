@@ -374,11 +374,8 @@ def _refused(client: TestClient, query: str) -> dict:
 
 
 def _open(ws) -> dict:
-    """The session, once its opening events are read."""
-    session = ws.receive_json()["session"]
-    if session["type"] == "realtime":
-        assert ws.receive_json()["type"] == "conversation.created"
-    return session
+    """The session, from its opening event."""
+    return ws.receive_json()["session"]
 
 
 def _until(ws, kind: str) -> list[dict]:
@@ -412,7 +409,6 @@ class TestOpening:
     def test_a_known_pipeline_opens_with_its_defaults(self):
         with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
             event = ws.receive_json()
-            conversation = ws.receive_json()
         assert event["type"] == "session.created"
         assert event["event_id"].startswith("event_")
         session = event["session"]
@@ -422,8 +418,13 @@ class TestOpening:
         assert session["instructions"] == "Be brief."
         assert session["output_modalities"] == ["text"]
         assert session["id"].startswith("sess_")
-        assert conversation["type"] == "conversation.created"
-        assert conversation["conversation"]["id"].startswith("conv_")
+
+    def test_the_first_event_after_the_opening_one_answers_the_client(self):
+        """OpenAI sends nothing between them, and Open WebUI ends a call when something else comes."""
+        with _client(_route(REALTIME)).websocket_connect("/v1/realtime?model=assistant") as ws:
+            assert ws.receive_json()["type"] == "session.created"
+            ws.send_json({"type": "session.update", "session": {"type": "realtime"}})
+            assert ws.receive_json()["type"] == "session.updated"
 
     def test_a_pipeline_without_an_llm_opens_a_transcription_session(self):
         with _client(_route(SCRIBE)).websocket_connect("/v1/realtime?model=scribe") as ws:
