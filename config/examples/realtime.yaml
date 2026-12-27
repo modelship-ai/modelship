@@ -5,6 +5,9 @@ models:
     usecase: "generate"
     loader: "llama_server"
     num_cpus: 4
+    llama_server_config:
+      # leaves the other cores to the speech models, which run while it answers
+      threads: 4
 
   - name: "parakeet"
     model: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"

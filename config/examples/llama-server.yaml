@@ -11,8 +11,10 @@ models:
     model: "/data/cache/huggingface/qwen3-8b-instruct.Q4_K_M.gguf"
     usecase: "generate"
     loader: "llama_server"
+    # num_cpus only reserves CPUs for scheduling; threads is what llama-server uses (default: one per core).
     num_cpus: 4
     llama_server_config:
+      threads: 4
       parallel: 2
 
   - name: "qwen-vl"

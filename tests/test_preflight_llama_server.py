@@ -18,7 +18,7 @@ from modelship.infer.infer_config import (
     ModelshipModelConfig,
     ModelUsecase,
 )
-from modelship.preflight import ModelNotSizedError, merge_with_user_overrides, run_preflight
+from modelship.preflight import ModelNotSizedError, run_preflight
 from modelship.preflight.llama_cpp import LlamaServerPreflight, _FitError, _invoke
 
 
@@ -588,40 +588,13 @@ class TestLlamaServerPreflightCpuBudget:
 
 
 class TestLlamaServerPreflightThreads:
-    def test_threads_recommended_even_when_fit_declines(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", str(tmp_path / "nonexistent"))
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=8)
-        rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        assert rec == {"threads": 8}
-
-    def test_default_fractional_num_cpus_has_no_threads_recommendation(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("MSHIP_LLAMA_SERVER_BIN", raising=False)
-        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)))  # num_cpus defaults to 0.1
-        rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        assert "threads" not in rec
-
-    def test_user_set_threads_wins_at_merge_level(self):
-        merged = merge_with_user_overrides({"threads": 4}, {"threads": 16}, model_name="m")
-        assert merged["threads"] == 16
-
-    def test_threads_declined_when_it_would_undercut_parallel_slots(self, tmp_path, monkeypatch):
-        # num_cpus=2 with parallel=4: capping to 2 threads would starve the 4 concurrent
-        # slots of compute — decline and let llama-server keep all cores.
-        monkeypatch.delenv("MSHIP_LLAMA_SERVER_BIN", raising=False)
-        cfg = _make_config(
-            resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=2, llama_server_kwargs={"parallel": 4}
-        )
-        rec = _recommend(LlamaServerPreflight(), cfg, HardwareProfile())
-        assert "threads" not in rec
-
-    def test_threads_recommended_when_it_covers_parallel_slots(self, tmp_path, monkeypatch):
+    def test_reserved_cpus_set_no_thread_count(self, tmp_path, monkeypatch):
+        """`num_cpus` is for Ray's scheduling; llama-server picks its own thread count unless `threads` is set."""
         monkeypatch.setenv("MSHIP_LLAMA_SERVER_BIN", _write_fake_binary(tmp_path))
-        cfg = _make_config(
-            resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=4, llama_server_kwargs={"parallel": 4}
-        )
+        cfg = _make_config(resolved_path=str(_write_dummy_gguf(tmp_path)), num_cpus=8)
         with patch("subprocess.run", side_effect=[_ESTIMATE, _fit_result("-c 4096 -ngl -1\n")]):
             rec = _recommend(LlamaServerPreflight(), cfg, _CPU_HW)
-        assert rec["threads"] == 4
+        assert rec == {"n_ctx": 4096}
 
 
 class TestRunPreflightDispatch:

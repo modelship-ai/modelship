@@ -4,6 +4,8 @@ models:
     usecase: "generate"
     loader: "llama_server"
     num_cpus: 2
+    llama_server_config:
+      threads: 2
 
   - name: "kokoro"
     model: "kokoro-en-v0_19"

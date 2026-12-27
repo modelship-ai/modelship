@@ -180,7 +180,7 @@ class LlamaServerConfig(_StrictModel):
     # Preflight recommends a concrete count, so this default rarely launches; any
     # negative value means llama-server's own auto-fit to free device memory.
     n_gpu_layers: int = -1
-    # Preflight recommends num_cpus here when the deploy reserves whole CPUs.
+    # Unset, llama-server uses one thread per physical core. `num_cpus` only reserves CPUs for scheduling.
     threads: int | None = None
     parallel: int = Field(default=1, ge=1)
     # Whether the slots share one context of `n_ctx`, instead of each having its own.
