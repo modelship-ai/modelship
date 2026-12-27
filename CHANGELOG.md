@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.17.0] - 2026-12-27
+
+### Breaking
+- a llama_server model answers four requests at once by default
+- num_cpus no longer sets llama-server's threads
+- mship always runs its own llama-server and sd-server
+
+### Added
+- kv_unified on llama_server, one context shared by every slot
+
+### Fixed
+- refuse a model on the wrong endpoint as OpenAI does
+- a realtime session no longer sends conversation.created
+
+### Changed
+- make the unsupported action refusal a function like the others
+- write the three refusals of a model the same way
+- live voice calls in Open WebUI
+- a full shared context pauses the newest request
+- bump llama.cpp to b13710
+- run llama-server instead of llama serve and restart a model whose GPU was lost
+
 ## [0.16.0] - 2026-12-26
 
 ### Added
