@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi.routing import APIRoute, APIWebSocketRoute
+from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from ray.exceptions import ActorUnavailableError, RayTaskError
 
@@ -343,11 +343,11 @@ def _ws_frames(client):
 
 def test_every_route_is_in_the_contract():
     routes = set()
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            routes |= {(method, route.path) for method in route.methods}
-        elif isinstance(route, APIWebSocketRoute):
-            routes.add(("WS", route.path))
+    for context in iter_route_contexts(app.routes):
+        if isinstance(context.original_route, APIRoute):
+            routes |= {(method, context.path) for method in context.methods}
+        elif isinstance(context.original_route, APIWebSocketRoute):
+            routes.add(("WS", context.path))
 
     # /v1/realtime calls no model yet: its errors are the session's own
     assert routes == set(MODEL_ROUTES) | OTHER_ROUTES | {("WS", "/v1/responses"), ("WS", "/v1/realtime")}
