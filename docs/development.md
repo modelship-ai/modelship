@@ -21,10 +21,10 @@ The recommended way to develop Modelship is with VS Code Dev Containers. The con
 3. Once inside the container, sync dependencies:
 
    ```bash
-   uv sync --extra dev
+   make sync VARIANT=cuda   # or cpu
    ```
 
-   `vllm` and `diffusers` models start through a launcher per loader. The dev image writes them; outside it, run `make launchers` after syncing.
+   It creates one venv per environment of a real install: `.venv` (`/.venv` in the dev image) for the gateway and the light loaders, and `.venv-vllm` and `.venv-diffusers` beside it, which `vllm` and `diffusers` models start in. `make lint` and `make unit-test` run in each of them. In your editor, select `.venv-vllm` to resolve the imports of vLLM code.
 
 4. Start the server. It starts its own Ray head, auto-detecting CPUs/GPUs unless `MSHIP_NODE_NUM_CPUS` / `MSHIP_NODE_NUM_GPUS` are set:
 
@@ -34,7 +34,7 @@ The recommended way to develop Modelship is with VS Code Dev Containers. The con
 
 > **Why not `mship start`?** That console script ships only in the separate `bootstrap/` package (the `mship` installer), never synced into this repo's venv; `python -m modelship.launcher <command>` is its equivalent here. `mship` also passes the engine its `MSHIP_VARIANT`, which `start`/`join` refuse to run without; the `dev` image sets it from its `MSHIP_VARIANT` build arg.
 >
-> **Why the extra steps?** The `dev` target is built for source work: it syncs dependencies from `uv.lock` into `/.venv` and never installs the project, so you sync and start it yourself. The published images instead run `mship bootstrap` at build time and start at `mship start` — see [Docker install](install-docker.md).
+> **Why the extra steps?** The `dev` target is built for source work: it syncs dependencies from `uv.lock` into `/.venv` and a `/.venv-<loader>` per loader, and never installs the project, so you sync and start it yourself. The published images instead run `mship bootstrap` at build time and start at `mship start` — see [Docker install](install-docker.md).
 
 The Dev Container automatically:
 - Builds the dev image from `Dockerfile` (target: `dev`), with `redis-server`

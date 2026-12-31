@@ -8,7 +8,7 @@ import pytest
 
 from mship_bootstrap import engine, paths
 from mship_bootstrap.component import Component, State, Status
-from mship_bootstrap.variants import VARIANTS, Env, Variant
+from mship_bootstrap.variants import VARIANTS, Env, Variant, engine_requirement
 
 
 def _envs() -> list[tuple[Variant, Env]]:
@@ -79,30 +79,37 @@ class TestPins:
         assert shipped == {f"{variant.name}/{env.name}" for variant, env in _envs()}
 
     def test_pins_do_not_contain_the_engine_itself(self):
-        """`uv export --no-emit-project` omits it; the base environment's sync appends it."""
+        """`uv export --no-emit-project` omits it; the sync appends it."""
         assert "mship-engine==" not in engine.read_pins(VARIANTS["thin"], VARIANTS["thin"].envs()[0])
 
-    @pytest.mark.parametrize(("variant", "env"), [(v, e) for v, e in _envs() if e.name != "base"])
-    def test_a_loader_env_pins_every_base_package_at_the_base_version(self, variant, env):
-        """Ray, modelship and pydantic must be the same in every env of a node, or the calls between them break."""
-        base = _pinned(variant, variant.envs()[0])
-        loader = _pinned(variant, env)
-        assert {pkg: loader.get(pkg) for pkg in base} == base
+    @pytest.mark.parametrize("package", ["ray", "pydantic"])
+    def test_what_replicas_exchange_is_the_same_in_every_env(self, package):
+        """Ray refuses a cluster of mixed versions, and replicas pickle pydantic models to each other."""
+        versions = _pins_by_package()[package]
+        assert set(versions) == {f"{variant.name}/{env.name}" for variant, env in _envs()}
+        assert len(set(versions.values())) == 1, versions
 
-    def test_cluster_critical_packages_match_across_variants(self):
-        """Ray refuses to form a cluster across mismatched versions."""
-        pinned = _pins_by_package()
-        for pkg in ("ray", "pydantic", "protobuf", "numpy", "fastapi"):
-            versions = pinned[pkg]
-            assert len(set(versions.values())) == 1, f"{pkg} differs across variants: {versions}"
+    def test_vllm_and_diffusers_share_torch_and_its_cuda_libraries(self):
+        """uv stores a file of two environments once only while both have the same version."""
+        cuda = VARIANTS["cuda"]
+        vllm, diffusers = (_pinned(cuda, cuda.loader_env(loader)) for loader in ("vllm", "diffusers"))
+        shared = {
+            pkg
+            for pkg in diffusers
+            if pkg in ("torch", "torchvision", "triton") or pkg.startswith(("nvidia-", "cuda-"))
+        }
+        assert {"torch", "torchvision", "nvidia-cublas"} <= shared
+        assert {pkg: vllm.get(pkg) for pkg in shared} == {pkg: diffusers[pkg] for pkg in shared}
 
-    def test_only_accelerator_packages_differ_across_variants(self):
-        """uv resolves conflicting extras independently, so variants may diverge."""
-        # torch/torchvision/torchaudio/torchcodec/vllm differ by local version (+cpu vs +cu132); triton is a URL pin
-        # on cpu only. setuptools is build-time only.
-        expected = {"torch", "torchvision", "torchaudio", "torchcodec", "triton", "vllm", "setuptools"}
-        differing = {pkg for pkg, versions in _pins_by_package().items() if len(set(versions.values())) > 1}
-        assert differing == expected
+    def test_only_vllms_env_has_versions_of_its_own(self):
+        """uv resolves conflicting extras independently, so any two variants may diverge."""
+        # setuptools is build-time only.
+        differing = {
+            pkg
+            for pkg, versions in _pins_by_package().items()
+            if len({version for env, version in versions.items() if not env.endswith("/vllm")}) > 1
+        }
+        assert differing <= {"setuptools"}, differing
 
 
 class TestProvision:
@@ -189,7 +196,7 @@ class TestProvision:
             paths.venv_dir("cuda", "vllm"),
             paths.venv_dir("cuda", "diffusers"),
         ]
-        assert open(paths.pins_copy("cuda", "vllm")).read().splitlines()[-1] == "mship-engine[cuda,vllm]==0.8.0"
+        assert open(paths.pins_copy("cuda", "vllm")).read().splitlines()[-1] == "mship-engine[vllm]==0.8.0"
         assert "vllm==" not in open(paths.pins_copy("cuda")).read()
 
     def test_a_bare_bootstrap_builds_the_base_env_only(self, home):
@@ -210,28 +217,21 @@ class TestProvision:
             paths.venv_dir("cuda", "diffusers"),
         ]
 
-    def test_a_loader_env_installs_only_what_base_lacks(self, home):
+    @pytest.mark.parametrize("name", sorted(VARIANTS))
+    def test_every_env_installs_its_whole_pins_and_the_engine(self, home, name):
         installed = {}
 
         def sync(cmd, _what):
             if cmd[1:3] == ["pip", "sync"]:
                 installed[cmd[cmd.index("--python") + 1]] = open(cmd[-1]).read()
 
+        variant = VARIANTS[name]
         with patch.object(engine, "_run", side_effect=sync):
-            engine.provision(VARIANTS["cuda"], "/usr/bin/uv", "0.8.0", ("vllm",))
-        base, vllm = installed[paths.venv_dir("cuda")], installed[paths.venv_dir("cuda", "vllm")]
-        assert "\nray==" in base
-        assert "\nray==" not in vllm
-        assert "\nvllm==" in vllm
-        # The engine comes from the base environment, through the .pth.
-        assert "mship-engine[" not in vllm
-        assert base.splitlines()[-1] == "mship-engine[cuda]==0.8.0"
-
-    def test_a_loader_env_reads_the_base_env_through_a_pth(self, home):
-        with patch.object(engine, "_run"):
-            engine.provision(VARIANTS["cpu"], "/usr/bin/uv", "0.8.0", ("vllm",))
-        pth = os.path.join(paths.site_packages("cpu", "vllm"), "_mship_base.pth")
-        assert open(pth).read() == f"import site; site.addsitedir({paths.site_packages('cpu')!r})\n"
+            engine.provision(variant, "/usr/bin/uv", "0.8.0", _all(name))
+        assert installed == {
+            paths.venv_dir(name, env.name): f"{engine.read_pins(variant, env)}{engine_requirement(env, '0.8.0')}\n"
+            for env in variant.envs()
+        }
 
     def test_a_loader_env_goes_under_the_extra_loaders_dir(self, home, tmp_path, monkeypatch):
         monkeypatch.setenv("MSHIP_EXTRA_LOADERS_DIR", str(tmp_path / "data" / "envs"))
@@ -285,15 +285,6 @@ class TestProvision:
         for env in envs:
             body = open(os.path.join(paths.launcher_dir(name, env), f"mship-python-{env}")).read()
             assert f'exec {paths.venv_python(name, env)} "$@"' in body
-
-    @pytest.mark.parametrize(
-        ("name", "env", "expected"), [("cuda", "vllm", True), ("cuda", "base", False), ("cpu", "vllm", False)]
-    )
-    def test_only_a_cuda_loader_launcher_puts_the_base_cuda_libraries_first(self, home, name, env, expected):
-        with patch.object(engine, "_run"):
-            engine.provision(VARIANTS[name], "/usr/bin/uv", "0.8.0", _all(name))
-        body = open(os.path.join(paths.launcher_dir(name, env), f"mship-python-{env}")).read()
-        assert (f"export LD_LIBRARY_PATH={paths.cuda_libs(name)}" in body) is expected
 
     def test_a_failed_sync_leaves_no_success_stamp(self, home):
         with patch.object(engine, "_run", side_effect=[None, engine.EngineError("boom")]):

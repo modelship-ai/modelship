@@ -20,30 +20,18 @@ class TestWrite:
         assert out == f"vllm|{python.parent}:/usr/bin|worker.py --flag"
         assert os.path.basename(path) == "mship-python-vllm"
 
-    def test_the_script_leaves_launchers_for_installed_loaders_only(self, tmp_path):
-        (tmp_path / "vllm").mkdir()
-        (tmp_path / "vllm" / "__init__.py").write_text("")
-        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
-        python = tmp_path / "venv" / "bin" / "python"
+    def test_the_script_starts_each_loader_in_the_venv_beside_the_base(self, tmp_path):
+        for venv in (".venv", ".venv-vllm"):
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / venv)], check=True)
+        bin_dir = tmp_path / ".venv" / "bin"
         # left by an earlier sync that had diffusers
-        launchers.write(str(python.parent), "diffusers", str(python))
+        launchers.write(str(bin_dir), "diffusers", str(tmp_path / ".venv-diffusers" / "bin" / "python"))
 
-        subprocess.run([str(python), launchers.__file__], env={"PYTHONPATH": str(tmp_path)}, check=True)
+        subprocess.run([str(bin_dir / "python"), launchers.__file__], check=True)
 
-        written = sorted(name for name in os.listdir(tmp_path / "venv" / "bin") if name.startswith("mship-"))
+        written = sorted(name for name in os.listdir(bin_dir) if name.startswith("mship-"))
         assert written == ["mship-python-base", "mship-python-vllm"]
-
-    def test_puts_the_library_dirs_before_the_callers(self, tmp_path):
-        python = tmp_path / "python"
-        python.write_text('#!/bin/sh\necho "$LD_LIBRARY_PATH"\n')
-        python.chmod(0o755)
-        path = launchers.write(str(tmp_path / "bin"), "vllm", str(python), ("/base/nvidia/cu13/lib",))
-
-        def run(env):
-            return subprocess.run([path], env=env, capture_output=True, text=True, check=True).stdout.strip()
-
-        assert run({"PATH": "/usr/bin"}) == "/base/nvidia/cu13/lib"
-        assert run({"PATH": "/usr/bin", "LD_LIBRARY_PATH": "/opt/x"}) == "/base/nvidia/cu13/lib:/opt/x"
+        assert f'exec {tmp_path / ".venv-vllm" / "bin" / "python"} "$@"' in (bin_dir / "mship-python-vllm").read_text()
 
     def test_leaves_an_identical_script_alone(self, tmp_path):
         path = launchers.write_script(str(tmp_path / "bin" / "s"), "#!/bin/sh\n")

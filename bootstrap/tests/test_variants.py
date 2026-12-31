@@ -149,14 +149,14 @@ class TestVariantDefinitions:
     def test_vllm_has_an_env_of_its_own_on_cpu(self):
         assert [(env.name, env.extras) for env in VARIANTS["cpu"].envs()] == [
             ("base", ("cpu",)),
-            ("vllm", ("cpu", "vllm-cpu")),
+            ("vllm", ("vllm-cpu",)),
         ]
 
     def test_vllm_and_diffusers_have_an_env_each_on_cuda(self):
         assert [(env.name, env.extras) for env in VARIANTS["cuda"].envs()] == [
             ("base", ("cuda",)),
-            ("vllm", ("cuda", "vllm")),
-            ("diffusers", ("cuda", "diffusers")),
+            ("vllm", ("vllm",)),
+            ("diffusers", ("diffusers",)),
         ]
 
     @pytest.mark.parametrize("name", ["metal", "thin"])
@@ -190,7 +190,7 @@ class TestVariantDefinitions:
     def test_engine_requirement_string(self):
         base, vllm = VARIANTS["cpu"].envs()
         assert engine_requirement(base, "0.8.0") == "mship-engine[cpu]==0.8.0"
-        assert engine_requirement(vllm, "0.8.0") == "mship-engine[cpu,vllm-cpu]==0.8.0"
+        assert engine_requirement(vllm, "0.8.0") == "mship-engine[vllm-cpu]==0.8.0"
 
 
 class TestEnvs:
@@ -201,8 +201,8 @@ class TestEnvs:
     def test_no_loaders_is_the_base_env_alone(self):
         assert [env.name for env in VARIANTS["cuda"].envs(())] == ["base"]
 
-    def test_a_loader_env_adds_its_extra_to_the_base_extras(self):
-        assert VARIANTS["cpu"].loader_env("vllm").extras == ("cpu", "vllm-cpu")
+    def test_a_loader_env_has_its_own_extra_alone(self):
+        assert VARIANTS["cpu"].loader_env("vllm").extras == ("vllm-cpu",)
 
 
 class TestRecordedFileIsLeftAlone:

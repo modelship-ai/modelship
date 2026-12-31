@@ -20,7 +20,7 @@ The recommended way to develop is via the VS Code Dev Container. See [docs/devel
 4. Inside the container:
 
 ```bash
-uv sync --extra dev
+make sync VARIANT=cuda   # or cpu, vulkan, metal
 uv run python -m modelship.launcher start   # starts its own Ray head, auto-detecting CPUs/GPUs
 ```
 
@@ -33,7 +33,7 @@ make lint        # ruff check + ruff format --check + pyright — all three must
 make lint-fix    # auto-fix ruff issues
 ```
 
-`make lint` passes on the cuda sync and on the CPU-only one (`uv sync --extra dev --extra cpu --extra vllm-cpu`): `dev` carries the cuda-only packages pyright needs to resolve. Line length is 120, not 88; config lives in `pyproject.toml`.
+`make lint` and `make unit-test` run in every venv `make sync` made: `.venv` for the base, `.venv-vllm` and `.venv-diffusers` for those loaders. Line length is 120, not 88; config lives in `pyproject.toml`.
 
 ## Submitting Changes
 

@@ -1,0 +1,5 @@
+{
+  "extends": "./pyproject.toml",
+  "include": ["modelship/infer/vllm", "modelship/preflight/vllm.py"],
+  "exclude": []
+}

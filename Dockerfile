@@ -149,9 +149,13 @@ RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
     --mount=from=wheels,target=/wheels \
     UV_FIND_LINKS=/wheels mship bootstrap --${MSHIP_VARIANT}
 
+# For the loaders a container installs at start: each loader's environment has the engine too.
+RUN --mount=from=wheels,target=/wheels \
+    mkdir -p /opt/mship/wheels && cp /wheels/mship_engine-*.whl /opt/mship/wheels/
+
 # =============================================================================
-# dev — deps from the lockfile into /.venv, project never installed. Branches
-# off base, so it needs neither the release wheels nor a version.
+# dev — deps from the lockfile into /.venv and a /.venv-<loader> per loader,
+# project never installed. Branches off base, so it needs neither the release wheels nor a version.
 # =============================================================================
 FROM base AS dev
 
@@ -173,7 +177,7 @@ ENV VIRTUAL_ENV=/.venv
 ENV PATH="/.venv/bin:$PATH"
 ENV MSHIP_VARIANT=${MSHIP_VARIANT}
 
-RUN mkdir -p /.venv && chown -R $UID:$GID /.venv
+RUN mkdir -p /.venv /.venv-vllm /.venv-diffusers && chown $UID:$GID /.venv /.venv-vllm /.venv-diffusers
 
 USER modelship
 
@@ -187,15 +191,11 @@ ADD --chown=$UID:$GID ./README.md README.md
 ADD --chown=$UID:$GID ./uv.lock uv.lock
 ADD --chown=$UID:$GID ./Makefile Makefile
 
-RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
-    case "$MSHIP_VARIANT" in \
-        cpu|vulkan) uv sync --locked --no-install-project --extra dev --extra cpu --extra vllm-cpu ;; \
-        cuda) uv sync --locked --no-install-project --extra dev --extra cuda --extra vllm --extra diffusers ;; \
-        *) uv sync --locked --no-install-project --extra dev --extra $MSHIP_VARIANT ;; \
-    esac
+ADD --chown=$UID:$GID ./bootstrap/mship_bootstrap bootstrap/mship_bootstrap
+ADD --chown=$UID:$GID ./scripts/sync_venvs.py scripts/sync_venvs.py
 
-ADD --chown=$UID:$GID ./bootstrap/mship_bootstrap/launchers.py /tmp/launchers.py
-RUN /.venv/bin/python /tmp/launchers.py
+RUN --mount=type=cache,target=/opt/uv/cache,uid=$UID,gid=$GID \
+    uv run --no-project --python ${PYTHON_VERSION} python scripts/sync_venvs.py $MSHIP_VARIANT --locked --no-install-project
 
 USER root
 
@@ -226,6 +226,7 @@ ENV PATH="/modelship/scripts/bin:$PATH"
 # The loaders MSHIP_EXTRA_LOADERS names are installed when a node starts, onto the node-cache volume so a
 # recreated container keeps them, with uv's cache on the same filesystem so uv hardlinks what they share.
 ENV MSHIP_EXTRA_LOADERS_DIR=/data/node-cache/envs
+ENV UV_FIND_LINKS=/opt/mship/wheels
 ENV UV_CACHE_DIR=/data/node-cache/uv-cache
 ENV UV_LINK_MODE=hardlink
 

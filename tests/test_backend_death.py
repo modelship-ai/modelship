@@ -120,6 +120,7 @@ class TestVllmEngineDeath:
 
     @staticmethod
     def _fire(future: asyncio.Future) -> list[str]:
+        pytest.importorskip("vllm")
         from modelship.infer.vllm.vllm_infer import VllmInfer
 
         infer = object.__new__(VllmInfer)

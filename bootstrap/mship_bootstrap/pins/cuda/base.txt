@@ -459,12 +459,7 @@ nvidia-cublas==13.4.0.1 \
     --hash=sha256:53bf22e2ccbf644db74b6cc21cea7f5efb1a52aa64515438b430abbd05af4106 \
     --hash=sha256:705d7d214fbb20f134415ecadc488abf74f444c155a6555dec5687404afb18a9
     # via mship-engine
-nvidia-cuda-nvrtc==13.0.88 ; sys_platform == 'darwin' or sys_platform == 'emscripten' or sys_platform == 'win32' \
-    --hash=sha256:6bcd4e7f8e205cbe644f5a98f2f799bef9556fefc89dd786e79a16312ce49872 \
-    --hash=sha256:ad9b6d2ead2435f11cbb6868809d2adeeee302e9bb94bcf0539c7a40d80e8575 \
-    --hash=sha256:d27f20a0ca67a4bb34268a5e951033496c5b74870b868bacd046b1b8e0c3267b
-    # via nvidia-cublas
-nvidia-cuda-nvrtc==13.2.78 ; sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' \
+nvidia-cuda-nvrtc==13.2.78 \
     --hash=sha256:46aff2df5615c408f23fb968a75e5641060f89fa611a85af51a387dff9bf375b \
     --hash=sha256:a50367a7e2a0bd00fb27e5648179149cc7a60e7c7811740a5ff559f06234526d \
     --hash=sha256:a9049031da08cbedd0c20e3470e5a978dc330af0e0326b3b05774718c665dc3e

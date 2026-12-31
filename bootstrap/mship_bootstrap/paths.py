@@ -77,14 +77,14 @@ def pins_staging(variant: str, env: str = BASE_ENV) -> str:
     return os.path.join(_env_root(variant, env), "pins.txt.partial")
 
 
-def site_packages(variant: str, env: str = BASE_ENV) -> str:
+def site_packages(variant: str) -> str:
     """Static: the engine environments are pinned to one CPython minor."""
-    return os.path.join(venv_dir(variant, env), "lib", "python3.12", "site-packages")
+    return os.path.join(venv_dir(variant), "lib", "python3.12", "site-packages")
 
 
 def cuda_libs(variant: str) -> str:
-    """libcudart, libcublas and libnvrtc from the base environment's nvidia wheels, which the llama.cpp and
-    stable-diffusion.cpp CUDA builds load, and torch in a loader environment, whose RPATH looks for them in its own."""
+    """libcudart and libcublas from the base environment's nvidia wheels, which the llama.cpp and stable-diffusion.cpp
+    CUDA builds load."""
     return os.path.join(site_packages(variant), "nvidia", "cu13", "lib")
 
 

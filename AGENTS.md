@@ -7,15 +7,14 @@ Operational notes for agents working in this repo. Read before making changes.
 - Python is pinned exactly to `3.12.15` (`requires-python = "==3.12.15"`). Not `>=3.12`. That applies to the engine; `bootstrap/` (published as `mship`) is `>=3.10` because it runs before the pinned environment exists.
 - Dependency manager is **uv**, pinned exactly by `required-version` in `pyproject.toml`: CI installs that version, the `Dockerfile` copies the same tag (`tests/test_uv_pin.py` guards it), and any other uv refuses to run in the repo. Bump both together and re-run `make pins`.
 - Never run `pip install`; always use `uv sync` / `uv run` / `uv lock`.
-- `cuda` and `cpu` extras are mutually exclusive (declared in `[tool.uv] conflicts`). `torch` / `torchvision` come from different indexes per extra (`pytorch-cu132` vs `pytorch-cpu`). A third extra, `thin`, is empty (base deps only) — no torch/vllm, used by the thin control/coordinator image.
+- Each environment a node has is one extra: `cuda`, `cpu`, `metal` or the empty `thin` for the base, `vllm`, `vllm-cpu` or `diffusers` for a loader's. All come from one `uv.lock`; the ones declared in `[tool.uv] conflicts` are resolved apart, so they are never synced together. vLLM's extras conflict with the base's, so its environment may hold other versions of any package but Ray and `pydantic`, which `dependencies` pins exactly.
 
 ## Commands you'd otherwise guess wrong
 
 ```bash
-# Install deps for development (choose cuda OR cpu, plus dev)
-uv sync --extra dev --extra cuda --extra vllm --extra diffusers   # what CI uses
-uv sync --extra dev --extra cpu --extra vllm-cpu   # CPU-only dev (vllm-cpu pulls `openai`, which conftest needs)
-make launchers                     # to run vllm/diffusers models from source
+# Install deps for development
+make sync VARIANT=cuda   # one venv per environment: .venv (base), .venv-vllm, .venv-diffusers; what CI uses, needs no GPU
+make sync VARIANT=cpu    # .venv and .venv-vllm
 
 # The canonical dev loop (mirrored in CI and Makefile)
 make lint        # ruff check + ruff format --check + pyright  (all three MUST pass)
@@ -27,11 +26,12 @@ make integration VARIANT=cuda MARK=vllm ARGS=tests/test_vllm_integration.py   # 
 
 # Run a single test
 uv run pytest tests/test_config.py::TestLlamaServerConfig::test_defaults -v
+.venv-vllm/bin/python -m pytest tests/test_vllm_parsing.py -v   # a vLLM test; never `uv run`, which installs the base's versions
 ```
 
-CI (`.github/workflows/ci.yml`) runs `uv sync --extra dev --extra cuda --extra vllm --extra diffusers` on Linux, then `ruff check`, `ruff format --check`, `pyright`, and `pytest tests/ -v -m "not integration"` — same filter as the "skip integration" guidance below. Separate CI jobs cover the `bootstrap/` package (multi-Python-version matrix), lockfile/pins parity, and the Helm chart. Match the lint+test job locally before pushing.
+CI (`.github/workflows/ci.yml`) runs `make sync VARIANT=cuda ENV=<env>`, `make lint-<env>` and `make unit-test-<env>` in a job per environment (`base`, `vllm`, `diffusers`) on Linux — same filter as the "skip integration" guidance below. Separate CI jobs cover the `bootstrap/` package (multi-Python-version matrix), lockfile/pins parity, and the Helm chart. Match the lint+test job locally before pushing.
 
-`make lint` and the tests pass on the cuda sync and on the CPU-only dev sync (`--extra dev --extra cpu --extra vllm-cpu`). Pyright resolves imports against the active venv, so `dev` also carries the cuda envs' `nvidia-ml-py` and `diffusers`, the cuda-only packages modelship imports; without them the CPU-only sync fails with `reportMissingImports`. A bare `--extra cpu` has no vllm or torch, so lint and tests fail there.
+`make lint` and `make unit-test` run in every venv `make sync` made. Each test and type check runs in the environment its code runs in: `tests/environments.py` lists the test files vLLM's and diffusers' venvs run, the shared code vLLM's runs at its own versions too among them, and `pyright-vllm.json` and `pyright-diffusers.json` name the code the base's pyright leaves out. After a CPU sync nothing checks the diffusers code; CI does. Run a loader venv's Python directly, never through `uv run`, which installs the base's versions into it.
 
 Agents: when running tests on your own initiative (sanity-checking a change, verifying a bump), skip the slow `integration`-marked suite by default — `make unit-test`. Only run `make integration` when explicitly requested; a plain `pytest -m integration` refuses to run.
 
@@ -83,7 +83,7 @@ Every change, not only a refactor, keeps the code readable:
 2. `deploy` adds models **additively** by default (each app is named `<gateway>.<model>-<config fingerprint>`, e.g. `modelship.qwen-3f9a0c12de`); `deploy --reconcile` instead makes the cluster match the config exactly (add/remove/replace) — it never tears the cluster down. `start` has no such flag: it always sends its models as a reconcile, so the gateway serves exactly them and any others its state store holds are removed.
 3. The gateway is a FastAPI Ray Serve app named `modelship` (override with `--gateway-name`), listening on port `8000`, mounted at `/<slugified-gateway-name>` (e.g. `/modelship/v1/...`) since every gateway on a cluster shares one HTTP proxy/port. `deploy` creates one only for an explicit `--gateway-name` that doesn't exist yet.
 
-The published images are built by running the native install: `uv tool install mship==<version>` then `mship bootstrap --<variant>`, both with `UV_FIND_LINKS` pointed at the release wheels built earlier in `release.yml` (so the images are proven against the exact artifacts PyPI later receives — `pypi` is gated on `docker`). Their ENTRYPOINT runs under `tini` (PID 1, reaps orphans) and prepends `mship`, so `docker run <img> start --config …` and `docker run <img> info` hit the same CLI as a native node. The engine lives at `/opt/mship/envs/<variant>/.venv`; there is no `/.venv` and no source tree. `mship bootstrap` never looks for the accelerator — the variant flag alone decides what to provision, so the cuda images build on GPU-less runners with no opt-out flag; it gates only on the variant's build prerequisites (`--cuda` needs `nvcc`, checkable anywhere), and `start`/`join` gate on the real accelerator (`--cuda`: the driver supports CUDA 13.0; a node with no GPU is the engine's refusal). The `dev` target is the exception — it branches off `base`, syncs from `uv.lock` into `/.venv` with `--no-install-project`, and bakes no `llama-server`, so inside a Dev Container use `uv run python -m modelship.launcher start` (see `docs/development.md`).
+The published images are built by running the native install: `uv tool install mship==<version>` then `mship bootstrap --<variant>`, both with `UV_FIND_LINKS` pointed at the release wheels built earlier in `release.yml` (so the images are proven against the exact artifacts PyPI later receives — `pypi` is gated on `docker`). Their ENTRYPOINT runs under `tini` (PID 1, reaps orphans) and prepends `mship`, so `docker run <img> start --config …` and `docker run <img> info` hit the same CLI as a native node. The engine lives at `/opt/mship/envs/<variant>/.venv`; there is no `/.venv` and no source tree. `mship bootstrap` never looks for the accelerator — the variant flag alone decides what to provision, so the cuda images build on GPU-less runners with no opt-out flag; it gates only on the variant's build prerequisites (`--cuda` needs `nvcc`, checkable anywhere), and `start`/`join` gate on the real accelerator (`--cuda`: the driver supports CUDA 13.0; a node with no GPU is the engine's refusal). The `dev` target is the exception — it branches off `base`, syncs from `uv.lock` into `/.venv` and a `/.venv-<loader>` per loader with `--no-install-project`, and bakes no `llama-server`, so inside a Dev Container use `uv run python -m modelship.launcher start` (see `docs/development.md`).
 
 Right after connecting to Ray, the driver logs the cluster's observed totals (`Connected to Ray: N node(s), X GPU / Y CPU total (Xa GPU / Ya CPU schedulable now)`) — useful for telling a legitimately-waiting head (0 schedulable resources, no workers joined yet) apart from a misconfigured one.
 

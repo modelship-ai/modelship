@@ -1,5 +1,6 @@
-"""Provisioning the engine environments: a variant's base environment and one per optional loader, no version in
-the path. uv hardlinks a package shared by two of them from its cache, when the cache is on the same filesystem.
+"""Provisioning the engine environments: a variant's base environment and one per optional loader, each complete with
+the engine, no version in the path. uv hardlinks a package that two of them have at the same version from its cache,
+when the cache is on the same filesystem.
 
 `uv pip sync` is declarative, so upgrades converge in place and a partial
 environment repairs itself. An environment on another Python is recreated first.
@@ -7,7 +8,6 @@ environment repairs itself. An environment on another Python is recreated first.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 import subprocess
@@ -18,7 +18,6 @@ from importlib import resources
 from . import gates, launchers, paths
 from .component import Component, State
 from .errors import BootstrapError
-from .requirements import BASE_PTH, base_pth, loader_requirements
 from .variants import VARIANTS, Env, Variant, engine_requirement, read_recorded
 
 PYTHON_VERSION = "3.12.15"
@@ -54,12 +53,11 @@ def installed_loaders(variant: Variant) -> tuple[str, ...]:
 def _provision_env(variant: Variant, env: Env, uv: str, version: str) -> None:
     venv = paths.venv_dir(variant.name, env.name)
     python = paths.venv_python(variant.name, env.name)
-    pins = _requirements(variant, env)
-    # The stamp is_current reads: the pins plus the engine requirement, carrying the extras and the version.
-    stamp = f"{pins}{engine_requirement(env, version)}\n"
-    pth = None if env.name == launchers.BASE_ENV else base_pth(paths.site_packages(variant.name))
+    # What the environment installs, and the stamp is_current reads: the engine requirement carries the extras and
+    # the version.
+    requirements = f"{read_pins(variant, env)}{engine_requirement(env, version)}\n"
 
-    if not _built(variant, env, stamp, pth):
+    if not _built(variant, env, requirements):
         os.makedirs(os.path.dirname(venv), exist_ok=True)
         if not os.path.isfile(python) or _venv_python_version(venv) != PYTHON_VERSION:
             # --clear: an environment on another Python can't take the engine, whose wheel requires this one.
@@ -67,66 +65,29 @@ def _provision_env(variant: Variant, env: Env, uv: str, version: str) -> None:
                 [uv, "venv", "--clear", "--python", PYTHON_VERSION, venv],
                 f"create the {_label(variant, env)} environment",
             )
-        # The engine lives in the base environment only; a loader environment imports it from there.
-        requirements = _stage(paths.pins_staging(variant.name, env.name), stamp if pth is None else pins)
+        staged = paths.pins_staging(variant.name, env.name)
+        with open(staged, "w") as f:
+            f.write(requirements)
         _run(
-            [uv, "pip", "sync", "--python", venv, *variant.index_args, requirements],
+            [uv, "pip", "sync", "--python", venv, *variant.index_args, staged],
             f"install the {_label(variant, env)} environment",
         )
-        if pth is not None:
-            target = _pth_path(variant, env)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            os.replace(_stage(f"{target}.partial", pth), target)
         # Only now — a failed sync must not leave the stamp is_current reads.
-        os.replace(
-            _stage(f"{paths.pins_copy(variant.name, env.name)}.new", stamp), paths.pins_copy(variant.name, env.name)
-        )
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(requirements)
+        os.replace(staged, paths.pins_copy(variant.name, env.name))
 
-    launchers.write(paths.launcher_dir(variant.name, env.name), env.name, python, _library_dirs(variant, env))
+    launchers.write(paths.launcher_dir(variant.name, env.name), env.name, python)
 
 
-def _requirements(variant: Variant, env: Env) -> str:
-    """What *env* installs besides the engine: the shipped pins, less the base environment's for a loader's."""
-    pins = read_pins(variant, env)
-    if env.name != launchers.BASE_ENV:
-        pins = loader_requirements(read_pins(variant, variant.base_env()), pins)
-    return pins if pins.endswith("\n") or not pins else f"{pins}\n"
-
-
-def _built(variant: Variant, env: Env, stamp: str, pth: str | None) -> bool:
-    """Whether *env* was built from exactly *stamp*, on this Python, and reads the base environment through *pth*."""
+def _built(variant: Variant, env: Env, requirements: str) -> bool:
+    """Whether *env* was built from exactly *requirements*, on this Python."""
     venv = paths.venv_dir(variant.name, env.name)
     if not os.path.isfile(paths.venv_python(variant.name, env.name)) or _venv_python_version(venv) != PYTHON_VERSION:
         return False
-    return _read(paths.pins_copy(variant.name, env.name)) == stamp and (
-        pth is None or _read(_pth_path(variant, env)) == pth
-    )
-
-
-def _pth_path(variant: Variant, env: Env) -> str:
-    return os.path.join(paths.site_packages(variant.name, env.name), BASE_PTH)
-
-
-def _library_dirs(variant: Variant, env: Env) -> tuple[str, ...]:
-    """On cuda, torch in a loader environment finds libcudart, libcublas and libnvrtc by an RPATH into its own
-    site-packages, but they sit in the base environment's; without this it would load whatever CUDA the host has."""
-    return (paths.cuda_libs(variant.name),) if variant.cuda_runtime and env.name != launchers.BASE_ENV else ()
-
-
-def _stage(path: str, content: str) -> str:
-    with open(path, "w") as f:
-        f.write(content)
-    return path
-
-
-def _read(path: str) -> str | None:
     try:
-        with open(path) as f:
-            return f.read()
+        with open(paths.pins_copy(variant.name, env.name)) as f:
+            return f.read() == requirements
     except OSError:
-        return None
+        return False
 
 
 def _label(variant: Variant, env: Env) -> str:
