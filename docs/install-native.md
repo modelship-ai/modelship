@@ -91,10 +91,11 @@ mship bootstrap --cuda --extra-loaders vllm,diffusers   # or: --extra-loaders al
   `--cpu` and `--vulkan` offer `vllm` (its CPU backend), `--metal` and `--thin` none.
   A loader the variant doesn't offer is an error naming the ones it does.
   `MSHIP_EXTRA_LOADERS` is the environment-variable equivalent.
-- Each goes into `~/.modelship/envs/<variant>/<loader>/` and holds only the packages
-  the base environment lacks (vLLM on `--cuda`: about 8 GB); it reads the rest, the
-  engine included, from the base environment. `MSHIP_EXTRA_LOADERS_DIR` puts them
-  elsewhere, as long as it stays node-local and `mship start` sees the same value.
+- Each goes into `~/.modelship/envs/<variant>/<loader>/`, a complete environment (vLLM
+  on `--cuda`: about 8 GB). uv stores a package two of them have at the same version
+  once, as long as they and its cache are on one filesystem. `MSHIP_EXTRA_LOADERS_DIR`
+  puts them elsewhere, as long as it stays node-local and `mship start` sees the same
+  value.
 - A loader stays installed once it is: a later `mship bootstrap` keeps it up to date
   whether or not it names it. Delete its folder to remove it.
 - Without one, `mship start` refuses a model that uses it, naming the command to run,

@@ -994,6 +994,10 @@ class TestMaxModelLenValidation:
 class TestResolveMaxModelLen:
     """The engine-side half of the split: unset becomes vLLM's auto-fit sentinel."""
 
+    @pytest.fixture(autouse=True)
+    def _in_the_vllm_environment(self):
+        pytest.importorskip("vllm")
+
     def test_a_set_length_passes_through(self):
         from modelship.infer.vllm.vllm_infer import resolve_max_model_len
         from modelship.utils.config_schema import VllmEngineConfig

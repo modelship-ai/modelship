@@ -168,6 +168,7 @@ directory, Ray version, and the `llama-server` binary in use.
 /opt/mship/envs/<variant>/.venv                              the engine environment (CPython 3.12.15)
 /opt/mship/builds/<variant>/llama.cpp/<release>/             llama-server
 /opt/mship/builds/<variant>/stable-diffusion.cpp/<release>/  sd-server
+/opt/mship/wheels/                                           the engine's wheel, for the loaders' environments
 /opt/mship/env                                               the variant the image was built for
 /modelship/config/examples/                                  reference models.yaml files
 /data/cache/                                                 model weights (MSHIP_CACHE_DIR)

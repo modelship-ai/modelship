@@ -805,7 +805,7 @@ class TestResolveMambaStateExecutorBackend:
     EngineArgs construction is only covered here."""
 
     def _captured_kwargs(self, num_gpus: int) -> dict:
-        import vllm.engine.arg_utils
+        arg_utils = pytest.importorskip("vllm.engine.arg_utils")
 
         from modelship.preflight.vllm import _resolve_mamba_state
 
@@ -815,7 +815,7 @@ class TestResolveMambaStateExecutorBackend:
             captured.update(kwargs)
             raise RuntimeError("stop before config build")
 
-        with patch.object(vllm.engine.arg_utils, "EngineArgs", fake_engine_args):
+        with patch.object(arg_utils, "EngineArgs", fake_engine_args):
             assert _resolve_mamba_state(_make_config(num_gpus=num_gpus), "/nonexistent") is None
         return captured
 

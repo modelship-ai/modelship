@@ -1,13 +1,11 @@
 """The `mship-python-<env>` launchers: each starts a process in one environment, and the engine finds them on PATH.
 
-Standard library only: `make launchers` and the dev image run this file as a script, to write the launchers of the
-environment the running interpreter belongs to.
+Standard library only: `make launchers` runs this file as a script, to write a source checkout's launchers.
 """
 
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import os
 import shlex
 import sys
@@ -21,18 +19,14 @@ def launcher_name(env: str) -> str:
     return f"mship-python-{env}"
 
 
-def write(bin_dir: str, env: str, python: str, library_dirs: tuple[str, ...] = ()) -> str:
-    """Writes *env*'s launcher into *bin_dir*, starting *python* with its own directory first on PATH and
-    *library_dirs* first on LD_LIBRARY_PATH, ahead of the caller's. Leaves an identical launcher alone, so a run that
-    changes nothing writes nothing."""
+def write(bin_dir: str, env: str, python: str) -> str:
+    """Writes *env*'s launcher into *bin_dir*, starting *python* with its own directory first on PATH. Leaves an
+    identical launcher alone, so a run that changes nothing writes nothing."""
     path = os.path.join(bin_dir, launcher_name(env))
     content = (
         f'#!/bin/sh\nexport MSHIP_ENV={shlex.quote(env)}\nexport PATH={shlex.quote(os.path.dirname(python))}:"$PATH"\n'
+        f'exec {shlex.quote(python)} "$@"\n'
     )
-    if library_dirs:
-        dirs = shlex.quote(":".join(library_dirs))
-        content += f'export LD_LIBRARY_PATH={dirs}"${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"\n'
-    content += f'exec {shlex.quote(python)} "$@"\n'
     return write_script(path, content)
 
 
@@ -63,14 +57,21 @@ def remove(bin_dir: str, env: str) -> None:
         os.remove(os.path.join(bin_dir, launcher_name(env)))
 
 
+def loader_venv(base_venv: str, loader: str) -> str:
+    """A source checkout's venv for *loader*, beside its base venv: `.venv-vllm` for `.venv`."""
+    return f"{base_venv}-{loader}"
+
+
 def main() -> None:
+    """Writes the launchers of the venv running this, and of the loader venvs beside it, into its bin/."""
     bin_dir = os.path.dirname(sys.executable)
     print(write(bin_dir, BASE_ENV, sys.executable))
     for loader in OPTIONAL_LOADERS:
-        if importlib.util.find_spec(loader):
-            print(write(bin_dir, loader, sys.executable))
+        python = os.path.join(loader_venv(os.path.dirname(bin_dir), loader), "bin", "python")
+        if os.path.isfile(python):
+            print(write(bin_dir, loader, python))
         else:
-            # A resync without the loader leaves its launcher behind, and the node would still be labelled with it.
+            # The launcher of a venv that is gone would still label the node with the loader.
             remove(bin_dir, loader)
 
 

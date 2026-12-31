@@ -10,10 +10,26 @@ EXTRA_LOADERS ?= all
 # A variant runs the integration tests with no variant mark, plus those marked with it.
 VARIANT_TESTS = $(if $(filter-out cpu,$(VARIANT)),$(VARIANT) or )not (cuda or vulkan or metal)
 
-.PHONY: unit-test integration wheel bootstrap launchers lint lint-fix pins release-patch release-minor release-major _release llama-cpp-bump sd-cpp-bump espeak-ng-bump
+.PHONY: sync unit-test unit-test-base lint-base integration wheel bootstrap launchers lint lint-fix pins release-patch release-minor release-major _release llama-cpp-bump sd-cpp-bump espeak-ng-bump
 
-unit-test:
+# The checkout's venvs, and the loaders `make sync` made one for.
+VENV = $(or $(UV_PROJECT_ENVIRONMENT),.venv)
+LOADER_VENVS = $(patsubst $(VENV)-%/bin/python,%,$(wildcard $(VENV)-*/bin/python))
+
+# One venv per environment `mship bootstrap` installs for VARIANT; ENV= syncs one of them alone.
+sync:
+	@case "$(VARIANT)" in cuda|cpu|vulkan|metal|thin) ;; *) echo "Error: usage: make sync VARIANT=cuda|cpu|vulkan|metal [ENV=base|vllm|diffusers]" >&2; exit 1;; esac
+	uv run --no-project python scripts/sync_venvs.py $(VARIANT) $(if $(ENV),--only $(ENV))
+
+# tests/environments.py says which tests each environment runs.
+unit-test: unit-test-base $(LOADER_VENVS:%=unit-test-%)
+
+unit-test-base:
 	uv run pytest tests/ -v -m "not integration"
+
+# Not `uv run`, which would install the base's versions into a loader's venv.
+unit-test-%:
+	$(VENV)-$*/bin/python -m pytest tests/ -v -m "not integration"
 
 integration:
 	@case "$(VARIANT)" in ""|cuda|cpu|vulkan|metal) ;; *) echo "Error: usage: make integration [VARIANT=cuda|cpu|vulkan|metal]" >&2; exit 1;; esac
@@ -29,7 +45,8 @@ wheel:
 	uv build -o dist .
 	uv build -o dist bootstrap
 
-# The loader launchers for a run from source; the engine finds them on PATH, which `uv run` sets.
+# The loader launchers for a run from source, which `make sync` writes too; the engine finds them on PATH, which
+# `uv run` sets.
 launchers:
 	uv run --no-sync python bootstrap/mship_bootstrap/launchers.py
 
@@ -40,11 +57,9 @@ bootstrap:
 	uv pip install --python $(BOOTSTRAP_DIR)/venv/bin/python --reinstall --no-cache dist/mship-*.whl
 	cd $(BOOTSTRAP_DIR) && MSHIP_HOME=$(BOOTSTRAP_DIR)/home UV_FIND_LINKS=$(CURDIR)/dist \
 		venv/bin/mship bootstrap --$(VARIANT) --extra-loaders "$(EXTRA_LOADERS)"
-	uv pip install --python $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv/bin/python --no-deps --reinstall --no-cache \
-		dist/mship_engine-*.whl
-	@# A loader environment imports the engine from the base environment's site-packages, through its .pth.
 	@for venv in $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/.venv $(BOOTSTRAP_DIR)/home/envs/$(VARIANT)/*/.venv; do \
 		[ -x "$$venv/bin/python" ] || continue; \
+		uv pip install --python "$$venv/bin/python" --no-deps --reinstall --no-cache dist/mship_engine-*.whl || exit 1; \
 		site=$$("$$venv/bin/python" -I -c \
 			"import modelship, os; print(os.path.dirname(os.path.dirname(modelship.__file__)))") || exit 1; \
 		git ls-files modelship | while read -r f; do \
@@ -52,10 +67,15 @@ bootstrap:
 		done || exit 1; \
 	done
 
-lint:
+lint: lint-base $(LOADER_VENVS:%=lint-%)
+
+lint-base:
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run pyright
+
+lint-%:
+	$(VENV)-$*/bin/python -m pyright --pythonpath $(VENV)-$*/bin/python -p pyright-$*.json
 
 lint-fix:
 	uv run ruff check --fix .
@@ -153,7 +173,7 @@ _release:
 	@echo "Done. GitHub Actions will build and publish the release."
 
 # Hash-pinned dependency lists, one per environment of each variant (pins/<variant>/<env>.txt), shipped in the
-# bootstrapper wheel. A loader's list is the whole environment: the base extras plus the loader's.
+# bootstrapper wheel, each the whole environment.
 # --locked, not --frozen: a stale lock silently exports the wrong package set.
 PINS_DIR := bootstrap/mship_bootstrap/pins
 EXPORT := uv export --quiet --locked --no-emit-project --format requirements-txt
@@ -162,10 +182,10 @@ pins:
 	@mkdir -p $(PINS_DIR)/thin $(PINS_DIR)/cpu $(PINS_DIR)/vulkan $(PINS_DIR)/cuda $(PINS_DIR)/metal
 	@$(EXPORT) --extra thin -o $(PINS_DIR)/thin/base.txt
 	@$(EXPORT) --extra cpu -o $(PINS_DIR)/cpu/base.txt
-	@$(EXPORT) --extra cpu --extra vllm-cpu -o $(PINS_DIR)/cpu/vllm.txt
+	@$(EXPORT) --extra vllm-cpu -o $(PINS_DIR)/cpu/vllm.txt
 	@$(EXPORT) --extra cpu -o $(PINS_DIR)/vulkan/base.txt
-	@$(EXPORT) --extra cpu --extra vllm-cpu -o $(PINS_DIR)/vulkan/vllm.txt
+	@$(EXPORT) --extra vllm-cpu -o $(PINS_DIR)/vulkan/vllm.txt
 	@$(EXPORT) --extra cuda -o $(PINS_DIR)/cuda/base.txt
-	@$(EXPORT) --extra cuda --extra vllm -o $(PINS_DIR)/cuda/vllm.txt
-	@$(EXPORT) --extra cuda --extra diffusers -o $(PINS_DIR)/cuda/diffusers.txt
+	@$(EXPORT) --extra vllm -o $(PINS_DIR)/cuda/vllm.txt
+	@$(EXPORT) --extra diffusers -o $(PINS_DIR)/cuda/diffusers.txt
 	@$(EXPORT) --extra metal -o $(PINS_DIR)/metal/base.txt

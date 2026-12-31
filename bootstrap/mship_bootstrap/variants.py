@@ -45,11 +45,11 @@ class Variant(NamedTuple):
     requires_accelerator: str | None
     serves_models: bool
     summary: str
-    # Loaders that run in an environment of their own, each reached through a launcher, mapped to the extra that
-    # environment adds to the base extras.
+    # Loaders that run in an environment of their own, each reached through a launcher, mapped to that environment's
+    # extra.
     optional_loaders: Mapping[str, str] = MappingProxyType({})
-    # The base environment carries CUDA's runtime libraries (paths.cuda_libs): the native builds and the loader
-    # environments load them from there, never from the host's CUDA.
+    # The base environment carries CUDA's runtime libraries (paths.cuda_libs): the native builds load them from there,
+    # never from the host's CUDA.
     cuda_runtime: bool = False
 
     def envs(self, loaders: Iterable[str] | None = None) -> tuple[Env, ...]:
@@ -62,7 +62,7 @@ class Variant(NamedTuple):
         return Env(BASE_ENV, self.extras)
 
     def loader_env(self, loader: str) -> Env:
-        return Env(loader, (*self.extras, self.optional_loaders[loader]))
+        return Env(loader, (self.optional_loaders[loader],))
 
     def parse_extra_loaders(self, value: str, source: str) -> tuple[str, ...]:
         """The loaders a comma-separated *value* names, `all` naming every one this variant offers. *source* is how
