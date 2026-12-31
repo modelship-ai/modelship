@@ -33,9 +33,13 @@ def sync(env: Env, uv_args: list[str]) -> None:
 
 
 def remove_other_loaders(offered: tuple[Env, ...]) -> None:
-    """Deletes the venvs an earlier sync made for loaders this variant doesn't offer."""
-    for loader in set(launchers.OPTIONAL_LOADERS) - {env.name for env in offered}:
-        shutil.rmtree(venv_path(loader), ignore_errors=True)
+    """Deletes the venvs an earlier sync made for loaders this variant doesn't offer. A folder of that name that isn't
+    a venv is left alone."""
+    for loader in sorted(set(launchers.OPTIONAL_LOADERS) - {env.name for env in offered}):
+        venv = venv_path(loader)
+        if os.path.isfile(os.path.join(venv, "pyvenv.cfg")):
+            print(f"==> removing {venv}: this variant has no {loader}", flush=True)
+            shutil.rmtree(venv)
 
 
 def write_launchers() -> None:

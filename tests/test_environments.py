@@ -42,12 +42,22 @@ class TestSync:
         synced = _synced(sync_venvs, "vulkan", "--only", "vllm", "--locked")
         assert synced == {".venv-vllm": ["--extra", "dev", "--extra", "vllm-cpu", "--locked"]}
 
-    def test_removes_the_venv_of_a_loader_the_variant_lacks(self, sync_venvs, tmp_path):
+    def test_removes_the_venv_of_a_loader_the_variant_lacks(self, sync_venvs, tmp_path, capsys):
         for loader in ("vllm", "diffusers"):
-            (tmp_path / f".venv-{loader}").mkdir()
+            venv = tmp_path / f".venv-{loader}"
+            venv.mkdir()
+            (venv / "pyvenv.cfg").touch()
         _synced(sync_venvs, "cpu")
         assert (tmp_path / ".venv-vllm").exists()
         assert not (tmp_path / ".venv-diffusers").exists()
+        assert f"removing {tmp_path / '.venv-diffusers'}" in capsys.readouterr().out
+
+    def test_leaves_a_folder_that_is_not_a_venv(self, sync_venvs, tmp_path):
+        notes = tmp_path / ".venv-diffusers" / "notes.txt"
+        notes.parent.mkdir()
+        notes.touch()
+        _synced(sync_venvs, "cpu")
+        assert notes.exists()
 
 
 class TestTestLists:
