@@ -113,11 +113,14 @@ def test_http_5xx_alert_excludes_the_probe_routes_as_ray_labels_them(path):
 
 
 def test_http_5xx_alert_keeps_every_other_gateway_route():
+    from fastapi.routing import iter_route_contexts
+
+    from modelship.openai import api  # noqa: F401 - adds the gateway's routes to the app
     from modelship.openai.app import app
 
     regex = excluded_routes_regex()
     wrong = []
-    for route in app.routes:
+    for route in iter_route_contexts(app.routes):
         if route.path in {"/health", "/readyz"}:
             continue
         for method in getattr(route, "methods", None) or []:

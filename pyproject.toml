@@ -21,7 +21,7 @@ dependencies = [
     "argparse>=1.4.0",
     "asyncio>=4.0.0",
     "cryptography>=43.0.0",
-    "fastapi>=0.116.1,<0.136.0",
+    "fastapi>=0.116.1",
     "httpx>=0.28.1",
     "httpx2>=2.9.1",
     "huggingface-hub>=1.18.0",
@@ -109,7 +109,8 @@ vllm = [
 diffusers = [
     "nvidia-ml-py",
     "pillow>=13.0.0",
-    "torch>=2.10.0",
+    # The torch vLLM 0.35 pins, so the two environments share one copy on disk.
+    "torch==2.14.0",
     "torchvision>=0.25.0",
     "transformers>=5.5.3",
     "diffusers>=0.42.1",
@@ -208,6 +209,10 @@ triton = [
 
 [tool.uv]
 required-version = "==0.14.0"
+# Without this uv takes a pre-release when a package's stable versions don't fit the others it picked. These
+# OpenTelemetry packages have never had a stable release.
+prerelease = "disallow"
+prerelease-package = { opentelemetry-exporter-http-transport = "if-necessary", opentelemetry-exporter-otlp-common = "if-necessary", opentelemetry-exporter-prometheus = "if-necessary", opentelemetry-instrumentation = "if-necessary", opentelemetry-instrumentation-logging = "if-necessary", opentelemetry-semantic-conventions = "if-necessary" }
 override-dependencies = ["protobuf>=7.35.1,<8.0.0"]
 conflicts = [
   [

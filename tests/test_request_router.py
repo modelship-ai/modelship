@@ -164,7 +164,8 @@ class TestRoutedCounter:
 
         assert recorder.tags == [{"model": "m", "choice": choice} for choice in ("first", "spilled", "no_key")]
 
-    def test_the_router_serve_unpickles_counts_on_this_processes_metric(self, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_the_router_serve_unpickles_counts_on_this_processes_metric(self, monkeypatch):
         recorder = _Recorder()
         monkeypatch.setattr(metrics, "AFFINITY_ROUTED_TOTAL", recorder)
         config = ModelshipModelConfig(name="m", model="some-model", usecase="generate", loader="vllm")

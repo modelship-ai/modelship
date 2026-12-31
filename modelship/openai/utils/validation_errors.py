@@ -70,7 +70,7 @@ def _param_path(error: ErrorDetails, sent: Any, parent: str) -> str:
         has_field = isinstance(value, Mapping) and part in value
         if has_field or (error["type"] == "missing" and position == len(loc) - 1):
             path += f".{part}" if path else part
-            value = value[part] if has_field else None
+            value = value.get(part) if isinstance(value, Mapping) else None
     return path
 
 

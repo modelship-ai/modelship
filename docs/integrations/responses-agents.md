@@ -64,11 +64,13 @@ keep the rest of the conversation server-side):
 resp = client.responses.create(
     model="reasoning-qwen",
     input="What's the weather in Lisbon?",
-    tools=[{
-        "type": "function",
-        "name": "get_weather",
-        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
-    }],
+    tools=[
+        {
+            "type": "function",
+            "name": "get_weather",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+        }
+    ],
 )
 
 call = next(item for item in resp.output if item.type == "function_call")
@@ -77,11 +79,13 @@ result = get_weather(**json.loads(call.arguments))
 final = client.responses.create(
     model="reasoning-qwen",
     previous_response_id=resp.id,
-    input=[{
-        "type": "function_call_output",
-        "call_id": call.call_id,
-        "output": json.dumps(result),
-    }],
+    input=[
+        {
+            "type": "function_call_output",
+            "call_id": call.call_id,
+            "output": json.dumps(result),
+        }
+    ],
 )
 ```
 

@@ -44,7 +44,7 @@ def _render(tokenizer: Any, assistant: dict[str, Any]) -> str:
 
 
 def _assistant_text(plain: str, turn: str, stops: list[str]) -> str:
-    start = len(os.path.commonprefix([plain, turn]))
+    start = len(os.path.commonprefix([plain, turn]))  # noqa: RUF071 - compares characters, as meant here
     # A cut inside a tag moves back to the tag's opening bracket.
     opened = turn.rfind("<", 0, start)
     if opened > turn.rfind(">", 0, start):

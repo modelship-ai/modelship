@@ -119,6 +119,7 @@ State lives in the gateway, not the loaders — `GET`/`DELETE` carry no model an
 
 ```python
 from openai import OpenAI
+
 client = OpenAI(base_url="http://localhost:8000/modelship/v1", api_key="…")
 
 resp = client.responses.create(model="reasoning-qwen", input="Which is larger, 9.11 or 9.9?")
