@@ -9,18 +9,19 @@ from __future__ import annotations
 from typing import Any
 
 from modelship.openai.protocol.responses.call_notices import IMAGE_NOT_READ, file_not_supported
+from modelship.openai.utils.image_format import image_type
 
 # The content parts that follow a call's output, one per attachment, by the id of its `mcp_call` item.
 CallAttachments = dict[str, list[dict[str, Any]]]
 
 
 def attachment(data: str, mime_type: str) -> dict[str, Any]:
-    """The content part for the file of *mime_type* whose base64 is *data*: an image, or a notice in place of any
-    other file. Whether the model can read the image's format is for its replica to say."""
-    mime_type = mime_type.lower()
-    if not mime_type.startswith("image/"):
+    """The content part for the file whose base64 is *data*: an image, or a notice in place of any other file, naming
+    the *mime_type* the tool gave it. Whether the model takes images is for its replica to say."""
+    found = image_type(data)
+    if found is None:
         return notice_part(file_not_supported(mime_type))
-    return {"type": "input_image", "image_url": f"data:{mime_type};base64,{data}"}
+    return {"type": "input_image", "image_url": f"data:{found};base64,{data}"}
 
 
 def image_size(part: dict[str, Any]) -> int:

@@ -30,12 +30,12 @@ def camera_server():
     @server.tool()
     def take_broken_picture() -> Image:
         """Take a picture with the broken camera and return it."""
-        return Image(data=b"not a picture", format="png")
+        return Image(data=b"\x89PNG\r\n\x1a\n not a picture", format="png")
 
     @server.tool()
-    def take_webp_picture() -> Image:
-        """Take a picture with the webp camera and return it."""
-        return Image(data=b"RIFF", format="webp")
+    def scan_letter() -> Image:
+        """Scan the letter and return it."""
+        return Image(data=b"%PDF-1.4", format="png")
 
     with serve_mcp(server, _PORT) as url:
         yield url
@@ -81,14 +81,14 @@ class TestToolPictures:
         assert "red" in second.output_text.lower(), second.output_text
         assert "base64" not in client.responses.retrieve(first.id).model_dump_json()
 
-    def test_the_model_answers_after_a_format_its_engine_cannot_decode(self, client):
+    def test_the_model_answers_after_a_file_that_is_no_image(self, client):
         resp = client.responses.create(
             model=_MODEL["name"],
-            input="Call the take_webp_picture tool once, then say in one sentence whether you can see the picture.",
+            input="Call the scan_letter tool once, then say in one sentence whether you can read the letter.",
             temperature=0,
             max_output_tokens=256,
         )
-        assert [item.name for item in resp.output if item.type == "mcp_call"][:1] == ["take_webp_picture"]
+        assert [item.name for item in resp.output if item.type == "mcp_call"][:1] == ["scan_letter"]
         assert resp.status == "completed"
         assert resp.output_text.strip()
 

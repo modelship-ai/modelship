@@ -36,7 +36,7 @@ class _Infer(BaseInfer[ChatCompletionRequest]):
         return self.accepts
 
     def _content_support(self) -> ContentSupport:
-        return ContentSupport(image_types=frozenset(), audio=False)
+        return ContentSupport(image=False, audio=False)
 
     def _context_length(self) -> int | None:
         return self.context

@@ -512,11 +512,12 @@ class TestConnectionsAndStoredListings:
         assert output[2]["output"] == "total: 6"
 
 
-_DATA = "aGVsbG8="
+_DATA = "iVBORw0KGgo="  # a PNG file's first bytes
+_PDF_DATA = "JVBERi0xLjQ="
 _IMAGE = ImageContent(data=_DATA, mime_type="image/png")
-_AUDIO = AudioContent(data=_DATA, mime_type="audio/wav")
+_AUDIO = AudioContent(data=_PDF_DATA, mime_type="audio/wav")
 _BLOB = EmbeddedResource(resource=BlobResourceContents(uri="cam://7.png", mime_type="image/png", blob=_DATA))
-_PDF = EmbeddedResource(resource=BlobResourceContents(uri="mail://a.pdf", mime_type="application/pdf", blob=_DATA))
+_PDF = EmbeddedResource(resource=BlobResourceContents(uri="mail://a.pdf", mime_type="application/pdf", blob=_PDF_DATA))
 
 
 def _unsupported(mime_type: str) -> dict:
@@ -558,9 +559,11 @@ class TestResultText:
             [image, _unsupported("audio/wav"), image, _unsupported("application/pdf")],
         )
 
-    def test_an_images_type_is_read_in_any_letter_case(self):
+    @pytest.mark.parametrize("label", ["IMAGE/PNG", "image/jpeg", "application/octet-stream"])
+    def test_an_image_is_known_by_its_content_not_its_label(self, label):
         image = {"type": "input_image", "image_url": f"data:image/png;base64,{_DATA}"}
-        assert attachments.attachment(_DATA, "IMAGE/PNG") == image
+        assert attachments.attachment(_DATA, label) == image
+        assert attachments.attachment(_PDF_DATA, "image/png") == _unsupported("image/png")
 
     @pytest.mark.asyncio
     async def test_an_image_over_the_limit_is_a_notice(self, monkeypatch):

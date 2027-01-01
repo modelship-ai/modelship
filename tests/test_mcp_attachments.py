@@ -3,7 +3,7 @@ conversation, a continued request and the chat message, and never into what the 
 
 import pytest
 
-from modelship.infer.base_infer import COMMON_IMAGE_TYPES, ContentSupport
+from modelship.infer.base_infer import ContentSupport
 from modelship.infer.infer_config import RawRequestProxy
 from modelship.openai.mcp import result_budget
 from modelship.openai.mcp.attachments import items_with_attachments, notice_part
@@ -25,7 +25,7 @@ def store(request):
     return request.param()
 
 
-URL = "data:image/png;base64,AAAA"
+URL = "data:image/png;base64,iVBORw0KGgo="
 IMAGE = {"type": "input_image", "image_url": URL}
 CALL = {"type": "mcp_call", "id": "mcp_1", "name": "look", "server_label": "cam", "arguments": "{}", "error": None}
 READ = [{"type": "input_text", "text": "camera 7"}, IMAGE]
@@ -55,7 +55,7 @@ class TestLoop:
 
     @pytest.mark.asyncio
     async def test_the_calls_of_every_model_turn_share_one_limit(self, monkeypatch):
-        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 5)
+        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 10)
         executor = FakeExecutor()
         executor.calls.return_value = CallOutcome(attachments=[IMAGE])
         turns = [_calls_turn("mcp_dice__roll"), _calls_turn("mcp_dice__roll", turn=1), _answer_turn("Two.")]
@@ -65,7 +65,7 @@ class TestLoop:
 
         request = handle.remote_calls[2][0][0]
         read = [item["output"] for item in request.input if item.get("type") == "mcp_call"]
-        assert read == [[IMAGE], [notice_part(tool_results_too_large(5))]]
+        assert read == [[IMAGE], [notice_part(tool_results_too_large(10))]]
 
 
 class TestStoredConversation:
@@ -140,7 +140,7 @@ class TestStoredConversation:
 
 class _Vision(_Infer):
     def _content_support(self):
-        return ContentSupport(image_types=COMMON_IMAGE_TYPES, audio=False)
+        return ContentSupport(image=True, audio=False)
 
 
 def _tool_content(chat: object):
@@ -170,14 +170,14 @@ class TestToolMessage:
         assert _tool_content(text_only) == f"camera 7\n{file_not_supported('image/png')}"
 
     @pytest.mark.asyncio
-    async def test_a_vision_model_gets_a_notice_for_a_format_its_engine_cannot_decode(self):
-        webp = {"type": "input_image", "image_url": "data:image/webp;base64,AAAA"}
-        items = items_with_attachments([{**CALL, "output": "camera 7"}], {"mcp_1": [webp, IMAGE]})
+    async def test_a_vision_model_gets_a_notice_for_a_file_that_is_no_image(self):
+        pdf = {"type": "input_image", "image_url": "data:image/png;base64,JVBERi0xLjQ="}
+        items = items_with_attachments([{**CALL, "output": "camera 7"}], {"mcp_1": [pdf, IMAGE]})
         request = ResponsesRequest(model="m", input=items)
 
         chat = await _Vision()._prepare_responses(request, RawRequestProxy({}))
 
-        notice = {"type": "text", "text": file_not_supported("image/webp")}
+        notice = {"type": "text", "text": file_not_supported("image/png")}
         assert _tool_content(chat) == [SHOWN[0], notice, SHOWN[1]]
 
     def test_a_file_is_a_notice(self):

@@ -5,7 +5,7 @@ import base64
 import pytest
 
 from modelship.openai.mcp import result_budget
-from modelship.openai.mcp.attachments import attachment, notice_part
+from modelship.openai.mcp.attachments import notice_part
 from modelship.openai.mcp.outcomes import CallOutcome, McpFailure
 from modelship.openai.mcp.result_budget import ResultBudget
 from modelship.openai.protocol.responses.call_notices import file_not_supported, tool_results_too_large
@@ -19,7 +19,7 @@ def _ten_bytes(monkeypatch):
 
 
 def _image(size: int) -> dict:
-    return attachment(base64.b64encode(b"x" * size).decode(), "image/png")
+    return {"type": "input_image", "image_url": "data:image/png;base64," + base64.b64encode(b"x" * size).decode()}
 
 
 @pytest.mark.parametrize("size", [8, 9, 10])
