@@ -16,7 +16,17 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx2
-from mcp_types import CallToolRequest, CallToolRequestParams, CallToolResult
+from mcp_types import (
+    AudioContent,
+    BlobResourceContents,
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ImageContent,
+    TextContent,
+)
 
 from mcp.client.client import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -135,7 +145,7 @@ async def call_tool(
         _raise_if_cancelled()
         return _call_failed(label, name, exc, errors)
 
-    output = _flatten_content(result.content)
+    output = _output_of(result.content) or _no_result_warning(label, name)
     if result.is_error:
         error = f"tool {name!r} on server {label!r} returned an error: {output}"
         return _failed(error, _execution(output), handshake=handshake)
@@ -200,14 +210,26 @@ def _listed(tool: Any) -> McpListToolsTool:
     )
 
 
-def _flatten_content(content: list) -> str:
-    parts: list[str] = []
-    for part in content:
-        if getattr(part, "type", None) == "text":
-            parts.append(part.text)
-        else:
-            parts.append(part.model_dump_json(exclude_none=True))
-    return "".join(parts)
+def _output_of(content: list[ContentBlock]) -> str:
+    """A tool result's *content* as the one string a call's output is, its binary blocks left out."""
+    return "".join(_as_text(block) for block in content if not _is_binary(block))
+
+
+def _is_binary(block: ContentBlock) -> bool:
+    """Whether *block* is an image, audio or a binary resource: base64 data, which no model can read as text."""
+    if isinstance(block, EmbeddedResource):
+        return isinstance(block.resource, BlobResourceContents)
+    return isinstance(block, ImageContent | AudioContent)
+
+
+def _as_text(block: ContentBlock) -> str:
+    """A text block's text, or the JSON of a text resource or a resource link."""
+    return block.text if isinstance(block, TextContent) else block.model_dump_json(exclude_none=True)
+
+
+def _no_result_warning(label: str, name: str) -> str:
+    """The output of a call whose result has no text, in OpenAI's words."""
+    return f"Warning: MCP server 'mcp_{label}' action '{name}' returned no result."
 
 
 __all__ = [
