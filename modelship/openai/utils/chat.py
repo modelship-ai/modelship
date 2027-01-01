@@ -18,6 +18,7 @@ from modelship.openai.protocol import (
     ToolCall,
     UsageInfo,
 )
+from modelship.openai.protocol.responses.call_notices import file_not_supported
 from modelship.openai.utils.openai_errors import (
     InvalidRequestError,
     required,
@@ -63,7 +64,7 @@ def _tool_name_by_call_id(messages: list[dict]) -> dict[str, str]:
 def normalize_chat_messages(
     messages: list[dict],
     *,
-    supports_image: bool = False,
+    image_types: frozenset[str] = frozenset(),
     supports_audio: bool = False,
 ) -> list[dict]:
     """Validate and normalize OpenAI chat-completion messages.
@@ -78,9 +79,12 @@ def normalize_chat_messages(
         - Plain strings inside the list are accepted as text.
         - Text-like parts (``text`` / ``input_text`` / ``output_text`` /
           ``refusal`` / ``thinking``) are normalized to ``{"type": "text", "text": ...}``.
-        - Image parts (``image_url`` / ``input_image``) require ``supports_image``;
-          otherwise :class:`InvalidRequestError` is raised. Both are normalized
-          to ``{"type": "image_url", "image_url": {"url": ...}}``.
+        - Image parts (``image_url`` / ``input_image``) require a model that takes
+          images (*image_types*, the formats it reads, isn't empty); otherwise
+          :class:`InvalidRequestError` is raised. In a ``role: tool`` message the model reads
+          ``file_not_supported`` in place of an image it can't read, in a format outside
+          *image_types* included: no one chose to send it that image. Both are
+          normalized to ``{"type": "image_url", "image_url": {"url": ...}}``.
         - Audio parts (``input_audio`` / ``audio_url``) require ``supports_audio``;
           otherwise :class:`InvalidRequestError` is raised.
         - Parts with empty / missing content are dropped with a warning
@@ -109,9 +113,11 @@ def normalize_chat_messages(
 
         validated: list[dict] = []
         all_text = True
+        if out.get("role") == "tool":
+            content = [_unreadable_image_as_notice(part, image_types) for part in content]
         for part_idx, part in enumerate(content):
             where = f"messages[{idx}].content[{part_idx}]"
-            v = _validate_part(part, where, supports_image=supports_image, supports_audio=supports_audio)
+            v = _validate_part(part, where, supports_image=bool(image_types), supports_audio=supports_audio)
             if v is None:
                 continue
             validated.append(v)
@@ -124,6 +130,26 @@ def normalize_chat_messages(
             out["content"] = validated
         normalized.append(out)
     return normalized
+
+
+def _unreadable_image_as_notice(part: Any, image_types: frozenset[str]) -> Any:
+    """*part*, or the notice for an image in none of *image_types*. One given by a link, whose format isn't known, is
+    left to the engine when the model takes images."""
+    if not isinstance(part, dict) or part.get("type") not in _IMAGE_TYPES:
+        return part
+    image = part.get("image_url")
+    url = image.get("url") if isinstance(image, dict) else image
+    mime_type = _data_uri_type(url) if isinstance(url, str) else None
+    if mime_type in image_types or (mime_type is None and image_types):
+        return part
+    return {"type": "text", "text": file_not_supported(mime_type or "image")}
+
+
+def _data_uri_type(url: str) -> str | None:
+    """The MIME type of the data URI *url*; None for any other URL."""
+    if not url.startswith("data:"):
+        return None
+    return url[len("data:") :].partition(",")[0].partition(";")[0].strip().lower()
 
 
 def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audio: bool) -> dict | None:

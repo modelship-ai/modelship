@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from modelship.openai.mcp.attachments import CallAttachments, items_with_attachments
 from modelship.openai.protocol.responses.adapter import build_response_object, parse_output_item
 from modelship.openai.protocol.responses.schemas import (
     ResponseInputTokensDetails,
@@ -68,8 +69,8 @@ def _sum_usage(a: ResponseUsage | None, b: ResponseUsage | None) -> ResponseUsag
 
 class ResponseOutput:
     """The outer response's output items in ``output_index`` order, its summed
-    usage, and the response objects built from them. An item takes its slot
-    when its ``output_item.added`` goes out and is filled in when it's done."""
+    usage, the response objects built from them, and the ``attachments`` its MCP calls returned, which those objects
+    leave out. An item takes its slot when its ``output_item.added`` goes out and is filled in when it's done."""
 
     def __init__(self, request: ResponsesRequest, response_id: str) -> None:
         self._request = request
@@ -77,6 +78,7 @@ class ResponseOutput:
         self._created_at = int(time.time())
         self._items: list[dict[str, Any] | None] = []
         self._refused: dict[int, list[dict[str, Any]]] = {}  # by the output_index the next item takes
+        self.attachments: CallAttachments = {}
         self.usage: ResponseUsage | None = None
 
     def claim(self) -> int:
@@ -101,13 +103,14 @@ class ResponseOutput:
         self._refused.setdefault(len(self._items), []).extend([call, answer])
 
     def as_input(self) -> list[dict[str, Any]]:
-        """What the model's next turn reads of this response: the finished items and the refused calls, in order."""
+        """What the model's next turn reads of this response: the finished items, with their attachments, and the
+        refused calls, in order."""
         found: list[dict[str, Any]] = []
         for index, item in enumerate([*self._items, None]):
             found.extend(self._refused.get(index, []))
             if item is not None:
                 found.append(item)
-        return found
+        return items_with_attachments(found, self.attachments)
 
     def items(self) -> list[dict[str, Any]]:
         """The finished items, in order."""

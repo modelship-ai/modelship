@@ -155,6 +155,7 @@ class McpResponse:
             servers=self._context.servers,
             configured=self._context.configured,
             instructions=self._context.instructions,
+            attachments=self._output.attachments,
         )
         yield final
 

@@ -77,13 +77,16 @@ T = TypeVar("T")
 
 TokenCounter = Callable[[list[dict]], Awaitable[int]]
 
+# The image formats every engine decodes. `image/jpg` is no registered type, but servers send it.
+COMMON_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/gif", "image/bmp"})
+
 
 @dataclass(frozen=True)
 class ContentSupport:
     """The chat content parts a loaded model takes besides text; `normalize_chat_messages`
-    refuses the others."""
+    refuses the others. `image_types` are the MIME types its engine decodes, empty for a model that takes no images."""
 
-    image: bool
+    image_types: frozenset[str]
     audio: bool
 
 
@@ -376,7 +379,9 @@ class BaseInfer[Prepared](ABC):
         )
         support = self._content_support()
         try:
-            return normalize_chat_messages(request.messages, supports_image=support.image, supports_audio=support.audio)
+            return normalize_chat_messages(
+                request.messages, image_types=support.image_types, supports_audio=support.audio
+            )
         except InvalidRequestError as e:
             logger.warning("request %s rejected: %s", request_id, e)
             return create_error_response(e)

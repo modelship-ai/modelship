@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from modelship.openai.mcp.attachments import output_with_attachments
 from modelship.openai.protocol.realtime import (
     AssistantMessage,
     Item,
@@ -30,12 +31,13 @@ def _input_part(part: dict[str, Any]) -> dict[str, Any] | None:
 def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
     """An `mcp_call` as the function call the model made and the output it got: the tool's result, the error's own
     message when the call failed, `call_rejected` with the client's reason when the client rejected it, or
-    `CALL_IN_PROGRESS` while it waits or runs. The item id is the call's id."""
+    `CALL_IN_PROGRESS` while it waits or runs. The result's attachments follow its text. The item id is the
+    call's id."""
     name = mcp_function_name(call.server_label, call.name)
     if call.rejection is not None:
         output = call_rejected(call.rejection)
     elif call.output is not None:
-        output = call.output
+        output = output_with_attachments(call.output, call.attachments)
     elif call.error is not None:
         output = str(call.error.get("message", ""))
     else:

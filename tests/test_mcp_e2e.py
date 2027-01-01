@@ -28,6 +28,7 @@ from mcp_types import (
     Tool,
 )
 
+from modelship.openai.mcp import attachments
 from modelship.openai.mcp import client as mcp_client
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.servers import ClientTarget
@@ -515,6 +516,13 @@ _DATA = "aGVsbG8="
 _IMAGE = ImageContent(data=_DATA, mime_type="image/png")
 _AUDIO = AudioContent(data=_DATA, mime_type="audio/wav")
 _BLOB = EmbeddedResource(resource=BlobResourceContents(uri="cam://7.png", mime_type="image/png", blob=_DATA))
+_PDF = EmbeddedResource(resource=BlobResourceContents(uri="mail://a.pdf", mime_type="application/pdf", blob=_DATA))
+
+
+def _unsupported(mime_type: str) -> dict:
+    return {"type": "input_text", "text": f'{{"error": "file_not_supported", "type": "{mime_type}"}}'}
+
+
 _CAPTION = TextContent(text="camera 7")
 _NO_RESULT = "Warning: MCP server 'mcp_cam' action 'look' returned no result."
 
@@ -527,9 +535,9 @@ class TestResultText:
             pytest.param([_CAPTION, _IMAGE], "camera 7", id="text then image"),
             pytest.param([_IMAGE, _CAPTION], "camera 7", id="image then text"),
             pytest.param([_CAPTION, _AUDIO, _BLOB, TextContent(text=", north")], "camera 7, north", id="all the text"),
-            pytest.param([_IMAGE], _NO_RESULT, id="image alone"),
-            pytest.param([_AUDIO], _NO_RESULT, id="audio alone"),
-            pytest.param([_BLOB], _NO_RESULT, id="binary resource alone"),
+            pytest.param([_IMAGE], "", id="image alone"),
+            pytest.param([_AUDIO], "", id="audio alone"),
+            pytest.param([_PDF], "", id="other binary resource alone"),
             pytest.param([], _NO_RESULT, id="nothing"),
         ],
     )
@@ -538,6 +546,25 @@ class TestResultText:
             outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
 
         assert (outcome.output, outcome.error) == (output, None)
+
+    @pytest.mark.asyncio
+    async def test_its_files_come_beside_the_text(self):
+        with serve_result(8941, [_CAPTION, _IMAGE, _AUDIO, _BLOB, _PDF]) as url:
+            outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
+
+        image = {"type": "input_image", "image_url": f"data:image/png;base64,{_DATA}"}
+        assert (outcome.output, outcome.attachments) == (
+            "camera 7",
+            [image, _unsupported("audio/wav"), image, _unsupported("application/pdf")],
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_image_over_the_limit_is_a_notice(self, monkeypatch):
+        monkeypatch.setattr(attachments, "MAX_IMAGE_BYTES", 4)
+        with serve_result(8941, [_IMAGE]) as url:
+            outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
+
+        assert outcome.attachments == [{"type": "input_text", "text": '{"error": "image_too_large", "max_bytes": 4}'}]
 
     @pytest.mark.asyncio
     async def test_a_text_resource_is_kept(self):

@@ -130,6 +130,8 @@ class CallQueue(CallHandler):
         else:
             item = item.model_copy(update={"arguments": arguments, "error": result.error, "status": "failed"})
             ended = "response.mcp_call.failed"
+        if result.attachments:
+            self.output.attachments[item.id] = result.attachments
         self.limits.call_ran()
         done = item.model_dump(mode="json")
         self.output.put(oi, done)

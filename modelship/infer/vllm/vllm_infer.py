@@ -61,7 +61,7 @@ from vllm.v1.engine.async_llm import AsyncLLM as VllmAsyncLLM
 from modelship.hardware import discover_hardware
 from modelship.hardware.budget import log_budget, memory_budget
 from modelship.hardware.limits import resolve_gpu_memory_utilization
-from modelship.infer.base_infer import MINIMAL_WAV, BaseInfer, ContentSupport, TokenCounter
+from modelship.infer.base_infer import COMMON_IMAGE_TYPES, MINIMAL_WAV, BaseInfer, ContentSupport, TokenCounter
 from modelship.infer.infer_config import (
     ModelshipModelConfig,
     ModelUsecase,
@@ -109,6 +109,9 @@ from modelship.utils import base_request_id
 from modelship.utils.socket_dir import session_socket_dir
 
 logger = get_logger("infer.vllm")
+
+# What vLLM's image loader, Pillow, decodes of the formats tools return.
+_IMAGE_TYPES = COMMON_IMAGE_TYPES | {"image/webp", "image/tiff"}
 
 # vLLM's sentinel for "fit the context to what memory profiling leaves".
 _AUTO_FIT_MAX_MODEL_LEN = -1
@@ -701,7 +704,8 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
         return hasattr(self, "openai_serving_render")
 
     def _content_support(self) -> ContentSupport:
-        return ContentSupport(image=self._caps.supports_image, audio=self._caps.supports_audio)
+        image_types = _IMAGE_TYPES if self._caps.supports_image else frozenset()
+        return ContentSupport(image_types=image_types, audio=self._caps.supports_audio)
 
     def _context_length(self) -> int | None:
         return self.vllm_config.model_config.max_model_len

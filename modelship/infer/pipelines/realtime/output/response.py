@@ -228,7 +228,8 @@ PartHandler = Callable[[AssistantMessage, Where, dict[str, Any]], Awaitable[None
 class ActiveResponse:
     """A response in progress: the answer *start* gets from *model*, or the error it can't, sent through *send*. Its
     output joins *conversation*, unless that is None. With *voice*, each message is spoken as it is written. The
-    model's calls to the MCP tools of *mcp* are handed to *run_calls* once the response is done."""
+    model's calls to the MCP tools of *mcp* are handed to *run_calls* once the response is done. *on_end* is told the
+    status it ends with."""
 
     def __init__(
         self,
@@ -240,10 +241,12 @@ class ActiveResponse:
         voice: TtsVoice | None = None,
         mcp: McpTurn | None = None,
         run_calls: RunCalls | None = None,
+        on_end: Callable[[ResponseStatus], None] | None = None,
     ):
         self.response = response
         self._mcp = mcp
         self._run_calls = run_calls
+        self._on_end = on_end
         self._model = model
         self._start = start
         self._conversation = conversation
@@ -493,6 +496,8 @@ class ActiveResponse:
                 await self._item_done(item)
         self.response.status = status
         self.response.status_details = details
+        if self._on_end is not None:
+            self._on_end(status)
         await self._send(response_event("response.done", self.response))
         if self._run_calls is not None:
             self._run_calls(calls)

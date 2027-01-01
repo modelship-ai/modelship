@@ -12,7 +12,7 @@ from modelship.hardware import discover_hardware
 from modelship.hardware.budget import log_budget, memory_budget
 from modelship.hardware.devices import device_args
 from modelship.hardware.limits import llama_fit_margin_mib
-from modelship.infer.base_infer import BaseInfer, ContentSupport, TokenCounter
+from modelship.infer.base_infer import COMMON_IMAGE_TYPES, BaseInfer, ContentSupport, TokenCounter
 from modelship.infer.engine_stats import EngineRequestStats
 from modelship.infer.infer_config import (
     LlamaServerConfig,
@@ -354,7 +354,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         return self._client is not None
 
     def _content_support(self) -> ContentSupport:
-        return ContentSupport(image=bool(self.config.mmproj), audio=False)
+        return ContentSupport(image_types=COMMON_IMAGE_TYPES if self.config.mmproj else frozenset(), audio=False)
 
     def _context_length(self) -> int | None:
         return self._slot_ctx

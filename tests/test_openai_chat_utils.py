@@ -3,6 +3,8 @@ import pytest
 from modelship.openai.utils.chat import normalize_chat_messages
 from modelship.openai.utils.openai_errors import InvalidRequestError
 
+PNG = frozenset({"image/png"})
+
 
 def test_string_content_passthrough():
     messages = [{"role": "user", "content": "hello"}]
@@ -26,7 +28,28 @@ def test_text_only_list_collapses_to_string():
     ]
     expected = [{"role": "user", "content": "hello\nworld"}]
     assert normalize_chat_messages(messages) == expected
-    assert normalize_chat_messages(messages, supports_image=True) == expected
+    assert normalize_chat_messages(messages, image_types=PNG) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "image_types", "shown"),
+    [
+        ("data:image/png;base64,AA", PNG, True),
+        ("data:IMAGE/PNG;base64,AA", PNG, True),
+        ("data:image/webp;base64,AA", PNG, False),
+        ("data:image/png;base64,AA", frozenset(), False),
+        ("https://example.com/x", PNG, True),
+        ("https://example.com/x", frozenset(), False),
+    ],
+)
+def test_a_tools_image_is_shown_only_in_a_format_the_model_reads(url, image_types, shown):
+    image = {"type": "image_url", "image_url": {"url": url}}
+    messages = [{"role": "tool", "tool_call_id": "c", "content": [image]}]
+    (message,) = normalize_chat_messages(messages, image_types=image_types)
+    if shown:
+        assert message["content"] == [image]
+    else:
+        assert "file_not_supported" in message["content"]
 
 
 def test_text_aliases_collapse_to_text():
@@ -60,7 +83,7 @@ def test_image_rejected_when_not_supported():
         }
     ]
     with pytest.raises(InvalidRequestError, match="image"):
-        normalize_chat_messages(messages, supports_image=False)
+        normalize_chat_messages(messages, image_types=frozenset())
 
 
 def test_image_url_object_passes_through_when_supported():
@@ -73,7 +96,7 @@ def test_image_url_object_passes_through_when_supported():
             ],
         }
     ]
-    result = normalize_chat_messages(messages, supports_image=True)
+    result = normalize_chat_messages(messages, image_types=PNG)
     assert result[0]["content"][0] == messages[0]["content"][0]
     assert result[0]["content"][1] == {"type": "text", "text": "describe"}
 
@@ -88,7 +111,7 @@ def test_image_url_data_uri():
             ],
         }
     ]
-    result = normalize_chat_messages(messages, supports_image=True)
+    result = normalize_chat_messages(messages, image_types=PNG)
     assert result[0]["content"][0]["image_url"]["url"] == "data:image/png;base64,AAA"
 
 
@@ -102,7 +125,7 @@ def test_image_url_as_bare_string_is_nested():
             ],
         }
     ]
-    result = normalize_chat_messages(messages, supports_image=True)
+    result = normalize_chat_messages(messages, image_types=PNG)
     assert result[0]["content"][0] == {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}
 
 
@@ -116,7 +139,7 @@ def test_input_image_normalized_to_image_url():
             ],
         }
     ]
-    result = normalize_chat_messages(messages, supports_image=True)
+    result = normalize_chat_messages(messages, image_types=PNG)
     assert result[0]["content"][0] == {
         "type": "image_url",
         "image_url": {"url": "data:image/png;base64,AAA", "detail": "low"},
@@ -126,31 +149,31 @@ def test_input_image_normalized_to_image_url():
 def test_input_image_missing_url_rejected():
     messages = [{"role": "user", "content": [{"type": "input_image", "image_url": {}}]}]
     with pytest.raises(InvalidRequestError, match="url"):
-        normalize_chat_messages(messages, supports_image=True)
+        normalize_chat_messages(messages, image_types=PNG)
 
 
 def test_image_url_detail_preserved():
     part = {"type": "image_url", "image_url": {"url": "https://example.com/x.png", "detail": "high"}}
-    result = normalize_chat_messages([{"role": "user", "content": [part]}], supports_image=True)
+    result = normalize_chat_messages([{"role": "user", "content": [part]}], image_types=PNG)
     assert result[0]["content"][0] == part
 
 
 def test_image_url_missing_url_field_rejected():
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {}}]}]
     with pytest.raises(InvalidRequestError, match="url"):
-        normalize_chat_messages(messages, supports_image=True)
+        normalize_chat_messages(messages, image_types=PNG)
 
 
 def test_image_url_empty_string_rejected():
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": ""}}]}]
     with pytest.raises(InvalidRequestError, match="url"):
-        normalize_chat_messages(messages, supports_image=True)
+        normalize_chat_messages(messages, image_types=PNG)
 
 
 def test_image_url_wrong_type_rejected():
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": 42}]}]
     with pytest.raises(InvalidRequestError):
-        normalize_chat_messages(messages, supports_image=True)
+        normalize_chat_messages(messages, image_types=PNG)
 
 
 def test_input_audio_rejected_when_not_supported():
@@ -225,7 +248,7 @@ def test_empty_image_part_skipped_when_supported():
             ],
         }
     ]
-    assert normalize_chat_messages(messages, supports_image=True) == [{"role": "user", "content": "hi"}]
+    assert normalize_chat_messages(messages, image_types=PNG) == [{"role": "user", "content": "hi"}]
 
 
 def test_preserves_other_message_fields():
@@ -279,7 +302,7 @@ def test_multiple_messages():
 def test_a_malformed_part_is_named_by_its_place(part, param, code):
     messages = [{"role": "user", "content": "hi"}, {"role": "user", "content": ["look", part]}]
     with pytest.raises(InvalidRequestError) as refused:
-        normalize_chat_messages(messages, supports_image=True, supports_audio=True)
+        normalize_chat_messages(messages, image_types=PNG, supports_audio=True)
     assert (refused.value.param, refused.value.code) == (f"messages[1].content[1]{param}", code)
 
 

@@ -133,3 +133,14 @@ async def test_text_only_request_reaches_streaming_path_on_vlm(monkeypatch: pyte
     await infer.create_chat_completion(request, raw_request=MagicMock(identity=None))
 
     infer._create_chat_completion_stream.assert_called_once()
+
+
+@pytest.mark.parametrize("mime_type", ["image/png", "image/webp", "image/tiff"])
+def test_a_tools_picture_reaches_vllm_in_the_formats_it_decodes(mime_type: str, monkeypatch: pytest.MonkeyPatch):
+    infer = _make_infer(supports_image=True, monkeypatch=monkeypatch)
+    image = {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,AAAA"}}
+    request = ChatCompletionRequest(
+        model="qwen-vl", messages=[{"role": "tool", "tool_call_id": "c", "name": "look", "content": [image]}]
+    )
+
+    assert infer._normalize(request, "r")[0]["content"] == [image]

@@ -116,7 +116,7 @@ class McpCallRunner:
         await self._send(server_event("response.mcp_call.in_progress", **where))
         outcome = await self._outcome(call)
         if outcome.error is None:
-            call.item.output = outcome.output
+            call.item.output, call.item.attachments = outcome.output, outcome.attachments
             ended = "response.mcp_call.completed"
         else:
             failure = outcome.failure or McpFailure("tool_execution_error", outcome.error)
