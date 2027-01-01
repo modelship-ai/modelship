@@ -7,6 +7,7 @@ suite.
 """
 
 import asyncio
+import base64
 import contextlib
 import json
 import threading
@@ -557,6 +558,12 @@ class TestResultText:
             "camera 7",
             [image, _unsupported("audio/wav"), image, _unsupported("application/pdf")],
         )
+
+    @pytest.mark.parametrize("mime_type", ["image/png", "IMAGE/PNG"])
+    def test_an_image_of_exactly_the_limit_is_shown(self, mime_type, monkeypatch):
+        monkeypatch.setattr(attachments, "MAX_IMAGE_BYTES", len(base64.b64decode(_DATA)))
+        image = {"type": "input_image", "image_url": f"data:image/png;base64,{_DATA}"}
+        assert attachments.attachment(_DATA, mime_type) == image
 
     @pytest.mark.asyncio
     async def test_an_image_over_the_limit_is_a_notice(self, monkeypatch):

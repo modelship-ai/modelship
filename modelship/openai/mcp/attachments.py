@@ -10,7 +10,8 @@ from typing import Any
 
 from modelship.openai.protocol.responses.call_notices import IMAGE_NOT_READ, file_not_supported, image_too_large
 
-# One image. Its base64 form, a third larger, goes to the model with every later turn of the conversation.
+# One image an MCP server returned; a client's own have no limit, as in its messages. Its base64 form, a third larger, goes
+# to the model with every later turn of the conversation.
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 # The content parts that follow a call's output, one per attachment, by the id of its `mcp_call` item.
@@ -20,9 +21,10 @@ CallAttachments = dict[str, list[dict[str, Any]]]
 def attachment(data: str, mime_type: str) -> dict[str, Any]:
     """The content part for the file of *mime_type* whose base64 is *data*: an image, or a notice in place of one over
     the limit or of any other file. Whether the model can read the image's format is for its replica to say."""
+    mime_type = mime_type.lower()
     if not mime_type.startswith("image/"):
         return _notice_part(file_not_supported(mime_type))
-    if len(data) * 3 // 4 > MAX_IMAGE_BYTES:
+    if len(data) * 3 // 4 - data[-2:].count("=") > MAX_IMAGE_BYTES:
         return _notice_part(image_too_large(MAX_IMAGE_BYTES))
     return {"type": "input_image", "image_url": f"data:{mime_type};base64,{data}"}
 
