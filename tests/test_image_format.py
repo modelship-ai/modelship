@@ -27,8 +27,9 @@ def test_an_image_is_known_by_its_first_bytes(head, found):
     assert image_type(base64.b64encode(head).decode()) == found
 
 
-def test_what_is_not_base64_is_no_image():
-    assert image_type("not base64!") is None
+@pytest.mark.parametrize("data", ["not base64!", "iVBORw0KGgoé"])
+def test_what_is_not_base64_is_no_image(data):
+    assert image_type(data) is None
 
 
 PNG = "data:image/png;base64,iVBORw0KGgo="

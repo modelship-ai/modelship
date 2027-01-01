@@ -4,7 +4,6 @@ tool can label a file wrongly. ``mcp/attachments.py`` asks for an MCP tool's fil
 """
 
 import base64
-import binascii
 import re
 
 # https://developers.openai.com/api/docs/guides/images-vision: PNG, JPEG, WebP and GIF.
@@ -23,7 +22,7 @@ def image_type(data: str) -> str | None:
     """The MIME type of the image whose base64 is *data*; None when it is no image in OpenAI's list."""
     try:
         head = base64.b64decode(data[:_HEAD_CHARS])
-    except binascii.Error:
+    except ValueError:
         return None
     return next((mime_type for mime_type, signature in _SIGNATURES.items() if signature.match(head)), None)
 
