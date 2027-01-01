@@ -2,7 +2,7 @@
 
 Each response has a record (``responses/<identity>/<response_id>``): the response as
 ``GET`` returns it, minus its ``output``. A turn's items, its new input and its output,
-are stored once, with the attachments its MCP calls returned, as the entry at the turn's depth in an append-only log
+are stored once, as the entry at the turn's depth in an append-only log
 (``responses-log/<identity>/<log>``) that the record names with ``log`` and ``depth``.
 A continued turn appends after its parent's entry; when another turn already holds that
 position, it starts a log of its own whose first entry names the parent as ``base``.
@@ -23,12 +23,12 @@ Responses.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import cast
 
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import McpState
-from modelship.openai.mcp.attachments import CallAttachments, items_with_attachments
+from modelship.openai.mcp.attachments import without_attachments
 from modelship.openai.protocol.base import random_uuid
 from modelship.state import LogEntry, StateStore
 
@@ -145,7 +145,10 @@ async def read_async(store: StateStore, identity: str, response_id: str, *, with
     )
     if not entries or not _is_entry(entries[0]):
         return None
-    return {**record, "response": {**record["response"], "output": cast(dict, entries[0])["output"]}}
+    return {
+        **record,
+        "response": {**record["response"], "output": without_attachments(cast(dict, entries[0])["output"])},
+    }
 
 
 async def _refresh(store: StateStore, identity: str, log: str) -> None:
@@ -175,13 +178,6 @@ async def _entries(store: StateStore, identity: str, log: str, depth: int) -> li
 
 def _items(entries: list[dict]) -> list[dict]:
     return [item for entry in entries for item in (*entry["input"], *entry["output"])]
-
-
-def _attachments(entries: list[dict]) -> CallAttachments:
-    found: CallAttachments = {}
-    for entry in entries:
-        found.update(entry.get("attachments") or {})
-    return found
 
 
 def mcp_listings_in(
@@ -236,19 +232,12 @@ class History:
     :func:`history_async` builds one per log entry, the gateway's /v1/responses
     paths read it through a ``HistorySource`` (``openai/responses/history.py``),
     and a WebSocket connection keeps its own for the store:false turns it ran,
-    with no *position* since the store doesn't hold them. *items* are as the client sees them; the *attachments* its MCP
-    calls returned are beside them."""
+    with no *position* since the store doesn't hold them."""
 
     items: list[dict]
     position: dict | None
     mcp_listings: dict[str, dict]
     mcp: McpState
-    attachments: CallAttachments = field(default_factory=dict)
-
-    @property
-    def model_items(self) -> list[dict]:
-        """The items as the model reads them, with their attachments."""
-        return items_with_attachments(self.items, self.attachments)
 
 
 async def history_async(store: StateStore, identity: str, record: dict) -> History | None:
@@ -261,7 +250,6 @@ async def history_async(store: StateStore, identity: str, record: dict) -> Histo
         position={"log": record["log"], "depth": record["depth"]},
         mcp_listings=await _mcp_listings(store, identity, record, entries),
         mcp=McpState.from_dict(record.get("mcp")),
-        attachments=_attachments(entries),
     )
 
 
@@ -269,12 +257,12 @@ async def input_items_async(store: StateStore, identity: str, record: dict) -> l
     """The items that went into *record*'s turn, or ``None`` if part of them is gone."""
     if "log" in record:
         entries = await _entries(store, identity, record["log"], record["depth"])
-        return None if entries is None else [*_items(entries[:-1]), *entries[-1]["input"]]
+        return None if entries is None else without_attachments([*_items(entries[:-1]), *entries[-1]["input"]])
     parent = record["parent"]
     if parent is None:
-        return record["input"]
+        return without_attachments(record["input"])
     entries = await _entries(store, identity, parent["log"], parent["depth"])
-    return None if entries is None else [*_items(entries), *record["input"]]
+    return None if entries is None else without_attachments([*_items(entries), *record["input"]])
 
 
 def _with_ids(items: list[dict]) -> list[dict]:
@@ -304,15 +292,12 @@ async def _store_turn(
     parent: dict | None,
     input_items: list[dict],
     mcp: dict,
-    attachments: CallAttachments,
     *,
     if_exists: bool = False,
 ) -> None:
     ttl = ttl_seconds()
     key = _key(identity, response_id)
     entry = {"response_id": response_id, "input": input_items, "output": response.get("output") or []}
-    if attachments:
-        entry["attachments"] = attachments
     record = {"response": {**response, "output": []}, "mcp": mcp}
     if parent is None:
         await store.append_and_set_async(
@@ -360,12 +345,10 @@ async def write_async(
     parent: dict | None,
     input_items: list[dict],
     mcp: McpState,
-    attachments: CallAttachments | None = None,
 ) -> None:
-    """Persist a finished turn: its items, with the *attachments* of its MCP calls, as the log entry after *parent*,
-    then its record with its approval state *mcp*."""
-    items = _with_ids(input_items)
-    await _store_turn(store, identity, response_id, response, parent, items, mcp.to_dict(), attachments or {})
+    """Persist a finished turn: its items as the log entry after *parent*, then
+    its record with its approval state *mcp*."""
+    await _store_turn(store, identity, response_id, response, parent, _with_ids(input_items), mcp.to_dict())
 
 
 async def delete_async(store: StateStore, identity: str, response_id: str) -> None:
@@ -394,25 +377,18 @@ async def write_background(
 
 
 async def write_terminal_if_not_terminal(
-    store: StateStore,
-    identity: str,
-    response_id: str,
-    *,
-    response: dict,
-    mcp: McpState | None = None,
-    attachments: CallAttachments | None = None,
+    store: StateStore, identity: str, response_id: str, *, response: dict, mcp: McpState | None = None
 ) -> None:
     """Write *response* as the record's new state, unless it's already gone or
     already terminal. Shared by every writer that could otherwise regress a
     terminal status (cancel, drain failure, staleness check). *mcp* is the run's
     approval state; the writers that finish a run without it store the one the
-    placeholder holds. *attachments* are those of a finished run's MCP calls."""
+    placeholder holds."""
     record = await _read_record(store, identity, response_id)
     if record is None or "log" in record or record["response"].get("status") in TERMINAL_STATUSES:
         return
     state = mcp.to_dict() if mcp is not None else McpState.from_dict(record.get("mcp")).to_dict()
-    parent, items = record["parent"], record["input"]
-    await _store_turn(store, identity, response_id, response, parent, items, state, attachments or {}, if_exists=True)
+    await _store_turn(store, identity, response_id, response, record["parent"], record["input"], state, if_exists=True)
 
 
 def stream_buffer_ttl_seconds() -> float:

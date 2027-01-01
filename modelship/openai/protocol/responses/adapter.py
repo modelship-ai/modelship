@@ -178,7 +178,12 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
                     **reasoning,
                 }
             )
-            content = _text_of(error) if error is not None else _tool_result_to_chat(item.get("output"))
+            if error is not None:
+                content = _text_of(error)
+            else:
+                content = _tool_result_to_chat(
+                    output_for_model(item.get("output") or "", item.get("attachments") or [])
+                )
             messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
         elif itype == "mcp_approval_request":
             # Prompt material only once answered: an approved call shows up as its own
@@ -202,9 +207,8 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             if call_id not in seen_call_ids:
                 message = f"No tool call found for function call output with call_id {call_id}."
                 raise InvalidRequestError(message, param="input", code="validation_error")
-            messages.append(
-                {"role": "tool", "tool_call_id": call_id, "content": _tool_result_to_chat(item.get("output"))}
-            )
+            content = _tool_result_to_chat(item.get("output"))
+            messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
         elif itype == "reasoning":
             text = _text_of(item.get("content")) or _text_of(item.get("summary"))
             if text:
@@ -297,40 +301,39 @@ def _content_to_chat(content: str | list[dict[str, Any]] | None) -> str | list[d
         if p["type"] in TEXT_PART_TYPES:
             parts.append({"type": "text", "text": p.get("text")})
         else:
-            parts.append(_image_to_chat(p))
-    return _joined_if_text(parts)
+            # Both part types carry the URL/data-URI under `image_url` (string or {"url": ...}).
+            url = p.get("image_url")
+            parts.append({"type": "image_url", "image_url": {"url": url} if isinstance(url, str) else url})
 
-
-def _tool_result_to_chat(output: str | list[dict[str, Any]] | None) -> str | list[dict[str, Any]] | None:
-    """A tool result's ``output`` as chat message content: its text, its images, and a notice for a file, which no
-    model reads. A part of any other kind is left out, since a client may send back whatever its function returned."""
-    if output is None or isinstance(output, str):
-        return output
-    parts: list[dict[str, Any]] = []
-    for p in output:
-        if not isinstance(p, dict):
-            continue
-        if isinstance(p.get("text"), str):
-            parts.append({"type": "text", "text": p["text"]})
-        elif p.get("type") in IMAGE_PART_TYPES:
-            parts.append(_image_to_chat(p))
-        elif p.get("type") == "input_file":
-            parts.append({"type": "text", "text": file_not_supported("input_file")})
-    return _joined_if_text(parts) if parts else None
-
-
-def _image_to_chat(part: dict[str, Any]) -> dict[str, Any]:
-    """An image *part* in chat's shape. Both part types carry the URL or data URI under ``image_url``, as a string or
-    as ``{"url": ...}``."""
-    url = part.get("image_url")
-    return {"type": "image_url", "image_url": {"url": url} if isinstance(url, str) else url}
-
-
-def _joined_if_text(parts: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
-    """Chat content *parts*, as one string when they are all text."""
     if all(part["type"] == "text" for part in parts):
         return "".join(part["text"] or "" for part in parts)
     return parts
+
+
+def output_for_model(output: str, attachments: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """What the model is given for an MCP call: the *output* the client gets, then the *attachments* it doesn't
+    (``mcp/attachments.py``)."""
+    if not attachments:
+        return output
+    return [{"type": "input_text", "text": output}, *attachments] if output else attachments
+
+
+def _tool_result_to_chat(output: str | list[dict[str, Any]] | None) -> str | list[dict[str, Any]] | None:
+    """A tool result's text and images as chat content, with a notice for a file. Anything else is left out, since a
+    client may send back whatever its function returned."""
+    if output is None or isinstance(output, str):
+        return output
+    parts: list[dict[str, Any]] = []
+    for part in output:
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("text"), str):
+            parts.append({"type": "input_text", "text": part["text"]})
+        elif part.get("type") in IMAGE_PART_TYPES:
+            parts.append(part)
+        elif part.get("type") == "input_file":
+            parts.append({"type": "input_text", "text": file_not_supported("input_file")})
+    return _content_to_chat(parts) if parts else None
 
 
 def _tools_to_chat(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:

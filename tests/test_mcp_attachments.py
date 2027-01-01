@@ -1,18 +1,22 @@
 """An image or other file an MCP tool returned, on its way to the model: into the next model turn, the stored
 conversation, a continued request and the chat message, and never into what the client gets."""
 
+import base64
+
 import pytest
 
 from modelship.infer.base_infer import ContentSupport
 from modelship.infer.infer_config import RawRequestProxy
 from modelship.openai.mcp import result_budget
-from modelship.openai.mcp.attachments import items_with_attachments, notice_part
+from modelship.openai.mcp.attachments import attachment, with_attachments
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.outcomes import CallOutcome
 from modelship.openai.protocol import ChatCompletionRequest, ResponsesRequest
 from modelship.openai.protocol.responses.adapter import responses_request_to_chat
 from modelship.openai.protocol.responses.call_notices import file_not_supported, tool_results_too_large
+from modelship.openai.responses.errors import ResponsesApiError
 from modelship.openai.responses.history import StoreHistory
+from modelship.openai.responses.persistence import CompleteRecord, persist_response
 from modelship.openai.responses.turn import ResponsesTurn
 from modelship.openai.state import responses as responses_state
 from tests.test_base_infer_prepare import _Infer
@@ -32,9 +36,38 @@ READ = [{"type": "input_text", "text": "camera 7"}, IMAGE]
 SHOWN = [{"type": "text", "text": "camera 7"}, {"type": "image_url", "image_url": {"url": URL}}]
 
 
+def _attachments(items) -> list:
+    return [item.get("attachments") for item in items if item.get("type") == "mcp_call"]
+
+
 async def _items(*items):
     for item in items:
         yield item
+
+
+class TestAttachment:
+    @pytest.mark.parametrize(
+        ("head", "mime_type"),
+        [
+            (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "image/png"),
+            (b"\xff\xd8\xff\xe0\0\x10JFIF", "image/jpeg"),
+            (b"GIF89a\0\1\0\1", "image/gif"),
+            (b"GIF87a\0\1\0\1", "image/gif"),
+            (b"RIFF\n\0\0\0WEBPVP8 ", "image/webp"),
+            (b"RIFF\xff\xff\xff\xffWEBPVP8 ", "image/webp"),
+        ],
+    )
+    @pytest.mark.parametrize("label", ["IMAGE/PNG", "application/octet-stream"])
+    def test_an_image_is_known_by_its_content(self, head, mime_type, label):
+        data = base64.b64encode(head).decode()
+        assert attachment(data, label) == {"type": "input_image", "image_url": f"data:{mime_type};base64,{data}"}
+
+    @pytest.mark.parametrize(
+        "head", [b"RIFF\n\0\0\0WAVEfmt ", b"BM\x46\0\0\0", b"%PDF-1.4\n%%EOF", b"<svg xmlns=", b""]
+    )
+    def test_any_other_file_is_a_notice(self, head):
+        notice = {"type": "input_text", "text": file_not_supported("image/png")}
+        assert attachment(base64.b64encode(head).decode(), "image/png") == notice
 
 
 class TestLoop:
@@ -48,14 +81,14 @@ class TestLoop:
 
         request = handle.remote_calls[1][0][0]
         (read,) = [item for item in request.input if item.get("type") == "mcp_call"]
-        assert read["output"] == READ
+        assert (read["output"], read["attachments"]) == ("camera 7", [IMAGE])
         assert [item["output"] for item in _output(events) if item["type"] == "mcp_call"] == ["camera 7"]
         assert URL not in str(events)
         assert context.attachments == {read["id"]: [IMAGE]}
 
     @pytest.mark.asyncio
     async def test_the_calls_of_every_model_turn_share_one_limit(self, monkeypatch):
-        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 10)
+        monkeypatch.setattr(result_budget, "MAX_TURN_BYTES", 30)
         executor = FakeExecutor()
         executor.calls.return_value = CallOutcome(attachments=[IMAGE])
         turns = [_calls_turn("mcp_dice__roll"), _calls_turn("mcp_dice__roll", turn=1), _answer_turn("Two.")]
@@ -64,8 +97,8 @@ class TestLoop:
         await _run(handle, _req(), executor=executor)
 
         request = handle.remote_calls[2][0][0]
-        read = [item["output"] for item in request.input if item.get("type") == "mcp_call"]
-        assert read == [[IMAGE], [notice_part(tool_results_too_large(10))]]
+        read = [item["attachments"] for item in request.input if item.get("type") == "mcp_call"]
+        assert read == [[IMAGE], [{"type": "input_text", "text": tool_results_too_large(30)}]]
 
 
 class TestStoredConversation:
@@ -89,7 +122,7 @@ class TestStoredConversation:
         request = ResponsesRequest(model="m", input="what colour?", previous_response_id="resp_2")
         await ResponsesTurn.prepare(request, StoreHistory(store, "u1"), set())
 
-        assert [item["output"] for item in request.input if item.get("type") == "mcp_call"] == [READ, READ]
+        assert _attachments(request.input) == [[IMAGE], [IMAGE]]
 
     @pytest.mark.asyncio
     async def test_the_client_reads_back_only_the_text(self, store):
@@ -111,13 +144,14 @@ class TestStoredConversation:
             store, "u1", "resp_1", response=queued, parent=None, input_items=[], mcp=mcp
         )
         done = {"id": "resp_1", "status": "completed", "output": [{**CALL, "output": "camera 7"}]}
+        ended = {"type": "response.completed", "sequence_number": 1, "response": done}
+        context = McpLoopContext(attachments={"mcp_1": [IMAGE]})
 
-        await responses_state.write_terminal_if_not_terminal(
-            store, "u1", "resp_1", response=done, attachments={"mcp_1": [IMAGE]}
-        )
+        events = persist_response(_items(ended), store, identity="u1", write=CompleteRecord(), context=context)
+        assert [event async for event in events] == [ended]
 
         history = await StoreHistory(store, "u1").parent("resp_1")
-        assert history.model_items[-1]["output"] == READ
+        assert _attachments(history.items) == [[IMAGE]]
 
     @pytest.mark.asyncio
     async def test_an_unstored_parents_images_are_stored_with_the_turn_that_continues_it(self, store):
@@ -133,9 +167,19 @@ class TestStoredConversation:
         ended = {"type": "response.completed", "sequence_number": 1, "response": {"id": "resp_2", "output": []}}
         assert [item async for item in next_turn.persisted(_items(ended), store, "u1")]
 
-        assert URL not in str(next_turn.stored_input)
         history = await StoreHistory(store, "u1").parent("resp_2")
-        assert [item["output"] for item in history.model_items if item.get("type") == "mcp_call"] == [READ]
+        assert _attachments(history.items) == [[IMAGE]]
+        record = await responses_state.read_async(store, "u1", "resp_2")
+        assert record is not None
+        assert URL not in str(await responses_state.input_items_async(store, "u1", record))
+
+    @pytest.mark.asyncio
+    async def test_a_client_cant_set_it(self, store):
+        request = ResponsesRequest(model="m", input=[{**CALL, "output": "camera 7", "attachments": [IMAGE]}])
+        with pytest.raises(ResponsesApiError) as refused:
+            await ResponsesTurn.prepare(request, StoreHistory(store, "u1"), set())
+        error = refused.value.err.error
+        assert (error.code, error.param) == ("unknown_parameter", "input[0].attachments")
 
 
 class _Vision(_Infer):
@@ -157,7 +201,7 @@ class TestToolMessage:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "items",
-        [items_with_attachments([{**CALL, "output": "camera 7"}], {"mcp_1": [IMAGE]}), list(FUNCTION)],
+        [with_attachments([{**CALL, "output": "camera 7"}], {"mcp_1": [IMAGE]}), list(FUNCTION)],
         ids=["mcp call", "client function"],
     )
     async def test_a_vision_model_gets_it_and_another_a_notice(self, items):
@@ -167,18 +211,7 @@ class TestToolMessage:
         text_only = await _Infer()._prepare_responses(request, RawRequestProxy({}))
 
         assert _tool_content(vision) == SHOWN
-        assert _tool_content(text_only) == f"camera 7\n{file_not_supported('image/png')}"
-
-    @pytest.mark.asyncio
-    async def test_a_vision_model_gets_a_notice_for_a_file_that_is_no_image(self):
-        pdf = {"type": "input_image", "image_url": "data:image/png;base64,JVBERi0xLjQ="}
-        items = items_with_attachments([{**CALL, "output": "camera 7"}], {"mcp_1": [pdf, IMAGE]})
-        request = ResponsesRequest(model="m", input=items)
-
-        chat = await _Vision()._prepare_responses(request, RawRequestProxy({}))
-
-        notice = {"type": "text", "text": file_not_supported("image/png")}
-        assert _tool_content(chat) == [SHOWN[0], notice, SHOWN[1]]
+        assert _tool_content(text_only) == f"camera 7\n{file_not_supported('image')}"
 
     def test_a_file_is_a_notice(self):
         output = [{"type": "input_text", "text": "a"}, {"type": "input_file", "file_id": "f"}]

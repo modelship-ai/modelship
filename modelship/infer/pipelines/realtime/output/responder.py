@@ -2,7 +2,7 @@
 builds the response, the LLM call that answers it, and, for a spoken response, the voice that says it."""
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
@@ -18,20 +18,17 @@ from modelship.infer.pipelines.realtime.output.speech import Spoken
 from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
 from modelship.infer.pipelines.realtime.session_config import no_tts
 from modelship.logging import get_logger
-from modelship.openai.mcp.attachments import without_images
 from modelship.openai.protocol.realtime import (
     FunctionTool,
     InputItem,
     Item,
     ItemReference,
-    McpCall,
     RealtimeError,
     RealtimeResponse,
     RealtimeSession,
     ResponseAudio,
     ResponseAudioOutput,
     ResponseParams,
-    ResponseStatus,
     ToolChoiceMcp,
 )
 from modelship.openai.protocol.responses.adapter import mcp_function_name
@@ -46,8 +43,7 @@ logger = get_logger("realtime")
 class _LlmCall:
     """The LLM call a response answers with: once *pending*, the transcription of the turns committed before the
     response, is done, it sends *model* the request *fields* with *items* as its input, so the turns' transcripts
-    are in it. An image the model can't read fails the response, and would fail each later one: `ended` takes the
-    images out of the calls whose first reader failed."""
+    are in it."""
 
     calls: PipelineCalls
     model: str
@@ -55,28 +51,15 @@ class _LlmCall:
     items: list[Item]
     fields: dict[str, Any]
     pending: asyncio.Task | None
-    # the calls whose attachments no response has read yet, as this one was sent
-    _unread: list[McpCall] = field(default_factory=list)
 
     async def start(self) -> Answer | RealtimeError:
         if self.pending is not None:
             await asyncio.wait([self.pending])
-        self._unread = [
-            item for item in self.items if isinstance(item, McpCall) and item.attachments and not item.attachments_read
-        ]
         request = ResponsesRequest(model=self.model, input=as_input(self.items), **self.fields)
         answer = self.calls.respond(self.model, request, self.session_id)
         if answer is None:
             return RealtimeError(message=f"Pipeline model {self.model!r} isn't ready.", type="server_error")
         return answer
-
-    def ended(self, status: ResponseStatus) -> None:
-        """The response ended with *status*. A cancelled one says nothing about the images, so the next reads them."""
-        for call in self._unread:
-            if status == "failed":
-                call.attachments = without_images(call.attachments)
-            elif status != "cancelled":
-                call.attachments_read = True
 
 
 class Responder:
@@ -137,9 +120,7 @@ class Responder:
         )
         voice = self._voice(params, response) if "audio" in modalities else None
         conversation = self._conversation if in_conversation else None
-        return ActiveResponse(
-            response, llm, call.start, conversation, self._send, voice, mcp, self._run_calls, call.ended
-        )
+        return ActiveResponse(response, llm, call.start, conversation, self._send, voice, mcp, self._run_calls)
 
     def _request_fields(
         self, params: ResponseParams, max_output_tokens: int | str, mcp: McpTurn | None

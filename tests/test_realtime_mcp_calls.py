@@ -8,7 +8,7 @@ from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef
 from modelship.openai.protocol import DeltaFunctionCall, DeltaMessage, DeltaToolCall, create_error_response
 from modelship.openai.protocol.responses.adapter import mcp_function_name
-from modelship.openai.protocol.responses.call_notices import IMAGE_NOT_READ, tool_results_too_large
+from modelship.openai.protocol.responses.call_notices import IMAGE_DROPPED, tool_results_too_large
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from tests.fake_mcp_app import FakeMcpApp
 from tests.test_realtime_mcp_listing import HOME, LIGHTS, _listing, _update
@@ -380,7 +380,7 @@ class TestToolChoice:
 
 IMAGE = {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
 SHOWN = [{"type": "input_text", "text": "camera 7"}, IMAGE]
-NOT_READ = [{"type": "input_text", "text": "camera 7"}, {"type": "input_text", "text": IMAGE_NOT_READ}]
+DROPPED = [{"type": "input_text", "text": "camera 7"}, {"type": "input_text", "text": IMAGE_DROPPED}]
 
 
 def _read(request: ResponsesRequest):
@@ -394,7 +394,7 @@ def _fails(_request: ResponsesRequest) -> list:
 
 
 class TestImages:
-    """A call whose tool returned an image: every later response reads it, unless the first to read it failed."""
+    """A call whose tool returned an image: every later response reads it, until one fails."""
 
     def _outputs(self, *scripts) -> tuple[list, list[dict]]:
         """What the model read as the call's output in each response after the call's own, and every event sent."""
@@ -415,7 +415,7 @@ class TestImages:
         assert "base64" not in str(events)
 
     def test_the_calls_of_one_response_share_one_limit_and_the_next_has_its_own(self, monkeypatch):
-        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 5)
+        monkeypatch.setattr(result_budget, "MAX_TURN_BYTES", 30)
         twice = _calls((TURN_ON, "{}"), (TURN_ON, "{}"))
         llm = _Llm(twice, _calls((TURN_ON, "{}")), _answer("Done."))
         mcp = FakeMcpApp({"home": LIGHTS}, results={"turn_on": CallOutcome(attachments=[dict(IMAGE)])})
@@ -428,16 +428,12 @@ class TestImages:
             _ran(ws)
             _respond(ws)
         read = [item["output"] for item in llm.requests[-1].input if item.get("type") == "function_call_output"]
-        too_large = {"type": "input_text", "text": tool_results_too_large(5)}
+        too_large = {"type": "input_text", "text": tool_results_too_large(30)}
         assert read == [[IMAGE], [too_large], [IMAGE]]
 
-    def test_it_is_dropped_when_the_first_response_to_read_it_fails(self):
-        llm_read, _ = self._outputs(_fails, _answer("I couldn't see it."))
-        assert llm_read == [SHOWN, NOT_READ]
-
-    def test_a_later_failure_keeps_an_image_that_was_read(self):
-        llm_read, _ = self._outputs(_answer("A garden."), _fails, _answer("Green."))
-        assert llm_read == [SHOWN, SHOWN, SHOWN]
+    def test_a_failed_response_drops_it(self):
+        llm_read, _ = self._outputs(_answer("A garden."), _fails, _answer("I can't see it any more."))
+        assert llm_read == [SHOWN, SHOWN, DROPPED]
 
     def test_an_interrupted_answer_keeps_it(self):
         llm = _Llm(_calls((TURN_ON, "{}")), _answer("A gar", finish=None), _answer("A garden."))

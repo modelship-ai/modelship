@@ -50,7 +50,7 @@ class QueueOutcome:
 @dataclass
 class CallQueue(CallHandler):
     """Handles calls in order, emitting each as it goes. ``outcome``,
-    ``limits`` and ``results`` add up over the response."""
+    ``limits`` and ``budget`` add up over the response."""
 
     offer: McpOffer
     executor: McpExecutor
@@ -58,7 +58,7 @@ class CallQueue(CallHandler):
     output: ResponseOutput
     limits: CallLimits
     outcome: QueueOutcome = field(default_factory=QueueOutcome)
-    results: ResultBudget = field(default_factory=ResultBudget)
+    budget: ResultBudget = field(default_factory=ResultBudget)
 
     @property
     def turn_over(self) -> bool:
@@ -125,7 +125,7 @@ class CallQueue(CallHandler):
         yield stamp("response.output_item.added", oi, item=item.model_dump(mode="json"))
         yield stamp("response.mcp_call.in_progress", oi, item_id=item.id)
         yield stamp("response.mcp_call_arguments.delta", oi, item_id=item.id, delta=arguments)
-        result = self.results.fit(await invoke())
+        result = self.budget.charge(await invoke())
         if result.error is None:
             item = item.model_copy(update={"arguments": arguments, "output": result.output, "status": "completed"})
             ended = "response.mcp_call.completed"

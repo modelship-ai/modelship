@@ -2,7 +2,6 @@
 
 from typing import Any
 
-from modelship.openai.mcp.attachments import output_with_attachments
 from modelship.openai.protocol.realtime import (
     AssistantMessage,
     Item,
@@ -13,8 +12,8 @@ from modelship.openai.protocol.realtime import (
     UserMessage,
     server_event,
 )
-from modelship.openai.protocol.responses.adapter import mcp_function_name
-from modelship.openai.protocol.responses.call_notices import CALL_IN_PROGRESS, call_rejected
+from modelship.openai.protocol.responses.adapter import mcp_function_name, output_for_model
+from modelship.openai.protocol.responses.call_notices import CALL_IN_PROGRESS, IMAGE_DROPPED, call_rejected
 from modelship.utils import random_uuid
 
 # each audio part as the text part of its transcript
@@ -31,13 +30,12 @@ def _input_part(part: dict[str, Any]) -> dict[str, Any] | None:
 def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
     """An `mcp_call` as the function call the model made and the output it got: the tool's result, the error's own
     message when the call failed, `call_rejected` with the client's reason when the client rejected it, or
-    `CALL_IN_PROGRESS` while it waits or runs. The result's attachments follow its text. The item id is the
-    call's id."""
+    `CALL_IN_PROGRESS` while it waits or runs. The item id is the call's id."""
     name = mcp_function_name(call.server_label, call.name)
     if call.rejection is not None:
         output = call_rejected(call.rejection)
     elif call.output is not None:
-        output = output_with_attachments(call.output, call.attachments)
+        output = output_for_model(call.output, call.attachments)
     elif call.error is not None:
         output = str(call.error.get("message", ""))
     else:
@@ -107,6 +105,14 @@ class Conversation:
             position = next(i for i, other in enumerate(self._items) if other.id == previous_item_id) + 1
         self._items.insert(position, item)
         return self._items[position - 1].id if position else None
+
+    def drop_images(self) -> None:
+        """Puts a notice in place of each image the tools returned: one the model can't read fails every response that is
+        given it."""
+        notice = {"type": "input_text", "text": IMAGE_DROPPED}
+        for item in self.items:
+            if isinstance(item, McpCall):
+                item.attachments = [notice if part["type"] == "input_image" else part for part in item.attachments]
 
     def replace(self, item: Item) -> None:
         """Puts *item* in place of the item with its id, which the conversation holds."""

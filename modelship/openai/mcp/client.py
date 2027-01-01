@@ -34,7 +34,6 @@ from mcp.shared.exceptions import MCPError
 from modelship.logging import get_logger
 from modelship.openai.mcp.attachments import attachment
 from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, McpFailure
-from modelship.openai.mcp.result_budget import ResultBudget
 from modelship.openai.mcp.servers import ClientTarget
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
 
@@ -147,11 +146,6 @@ async def call_tool(
         _raise_if_cancelled()
         return _call_failed(label, name, exc, errors)
 
-    return ResultBudget().fit(_outcome_of(result, label, name, handshake))
-
-
-def _outcome_of(result: CallToolResult, label: str, name: str, handshake: Handshake) -> CallOutcome:
-    """The outcome of a call the server answered with *result*."""
     output = _output_of(result.content)
     attachments = _attachments_of(result.content)
     if not output and (result.is_error or not attachments):

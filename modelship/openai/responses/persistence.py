@@ -5,14 +5,14 @@ started with."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
 
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import McpState
-from modelship.openai.mcp.attachments import CallAttachments
+from modelship.openai.mcp.attachments import with_attachments
+from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.protocol import ResponseObject, create_error_response
 from modelship.openai.protocol.responses.streaming import ending, store_failure_event
 from modelship.openai.state import responses as responses_state
@@ -28,16 +28,9 @@ class TerminalWrite(ABC):
 
     @abstractmethod
     async def write(
-        self,
-        store: StateStore,
-        identity: str,
-        response_id: str,
-        response: dict[str, Any],
-        mcp: McpState,
-        attachments: CallAttachments,
+        self, store: StateStore, identity: str, response_id: str, response: dict[str, Any], mcp: McpState
     ) -> None:
-        """Writes *response*, the turn's final response, with its approval state *mcp* and the *attachments* of its
-        MCP calls."""
+        """Writes *response*, the turn's final response, with its approval state *mcp*."""
 
 
 @dataclass
@@ -49,13 +42,7 @@ class CreateRecord(TerminalWrite):
     input_items: list[Any] = field(default_factory=list)
 
     async def write(
-        self,
-        store: StateStore,
-        identity: str,
-        response_id: str,
-        response: dict[str, Any],
-        mcp: McpState,
-        attachments: CallAttachments,
+        self, store: StateStore, identity: str, response_id: str, response: dict[str, Any], mcp: McpState
     ) -> None:
         await responses_state.write_async(
             store,
@@ -65,7 +52,6 @@ class CreateRecord(TerminalWrite):
             parent=self.parent,
             input_items=self.input_items,
             mcp=mcp,
-            attachments=attachments,
         )
 
 
@@ -74,31 +60,15 @@ class CompleteRecord(TerminalWrite):
     there first."""
 
     async def write(
-        self,
-        store: StateStore,
-        identity: str,
-        response_id: str,
-        response: dict[str, Any],
-        mcp: McpState,
-        attachments: CallAttachments,
+        self, store: StateStore, identity: str, response_id: str, response: dict[str, Any], mcp: McpState
     ) -> None:
-        await responses_state.write_terminal_if_not_terminal(
-            store, identity, response_id, response=response, mcp=mcp, attachments=attachments
-        )
+        await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=response, mcp=mcp)
 
 
-async def persist_response(
-    gen,
-    store: StateStore,
-    *,
-    identity: str,
-    write: TerminalWrite,
-    mcp_state: Callable[[], McpState],
-    attachments: Callable[[], CallAttachments],
-):
+async def persist_response(gen, store: StateStore, *, identity: str, write: TerminalWrite, context: McpLoopContext):
     """Tee `respond`'s output, writing the turn's record with *write* once its response ends: a response sent whole, or
-    the terminal event of a finished stream. *mcp_state* and *attachments*, read then, give the response's approval
-    state and its MCP calls' attachments to store. A store outage replaces the end with a refusal or a failed event."""
+    the terminal event of a finished stream. *context* then holds the response's approval state and what its MCP
+    calls returned besides text. A store outage replaces the end with a refusal or a failed event."""
     async for item in gen:
         if isinstance(item, ResponseObject):
             response_id, response = item.id, item.model_dump(mode="json")
@@ -114,7 +84,8 @@ async def persist_response(
             continue
 
         try:
-            await write.write(store, identity, response_id, response, mcp_state(), attachments())
+            stored = {**response, "output": with_attachments(response.get("output") or [], context.attachments)}
+            await write.write(store, identity, response_id, stored, context.next_state())
         except StateStoreUnavailableError:
             logger.exception("State store unavailable persisting response %s", response_id)
             if isinstance(item, ResponseObject):

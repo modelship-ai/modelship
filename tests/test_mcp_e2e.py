@@ -28,7 +28,6 @@ from mcp_types import (
     Tool,
 )
 
-from modelship.openai.mcp import attachments, result_budget
 from modelship.openai.mcp import client as mcp_client
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.servers import ClientTarget
@@ -558,20 +557,6 @@ class TestResultText:
             "camera 7",
             [image, _unsupported("audio/wav"), image, _unsupported("application/pdf")],
         )
-
-    @pytest.mark.parametrize("label", ["IMAGE/PNG", "image/jpeg", "application/octet-stream"])
-    def test_an_image_is_known_by_its_content_not_its_label(self, label):
-        image = {"type": "input_image", "image_url": f"data:image/png;base64,{_DATA}"}
-        assert attachments.attachment(_DATA, label) == image
-        assert attachments.attachment(_PDF_DATA, "image/png") == _unsupported("image/png")
-
-    @pytest.mark.asyncio
-    async def test_an_image_over_the_limit_is_a_notice(self, monkeypatch):
-        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 4)
-        with serve_result(8941, [_IMAGE]) as url:
-            outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
-
-        assert [part["text"] for part in outcome.attachments] == ['{"error": "tool_results_too_large", "max_bytes": 4}']
 
     @pytest.mark.asyncio
     async def test_a_text_resource_is_kept(self):

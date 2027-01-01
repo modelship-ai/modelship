@@ -153,11 +153,8 @@ class McpCall(BaseModel):
     status: ItemStatus = Field(default="in_progress", exclude=True)
     # the client's reason for rejecting the call ("" for none); None unless it was rejected
     rejection: str | None = Field(default=None, exclude=True)
-    # what the tool returned besides text, as the content parts the model reads after the output; the client never gets
-    # them
+    # what the tool returned besides text (`mcp/attachments.py`), which the client never sees
     attachments: list[dict[str, Any]] = Field(default_factory=list, exclude=True)
-    # whether a response read the attachments without failing
-    attachments_read: bool = Field(default=False, exclude=True)
 
 
 class McpApprovalRequest(BaseModel):

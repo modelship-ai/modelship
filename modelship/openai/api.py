@@ -364,7 +364,7 @@ class ModelshipAPI:
             items = client_input_items(request.input) if request.input is not None else []
             if request.previous_response_id is not None:
                 history = await resolve_previous(self._state_store, call.identity, request.previous_response_id)
-                items = [*history.model_items, *items]
+                items = [*history.items, *items]
             if not items:
                 raise GatewayError(
                     create_error_response("Compaction requires either `input` items or a `previous_response_id`."),

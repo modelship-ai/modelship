@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from modelship.openai.mcp.approvals import McpState
-from modelship.openai.mcp.attachments import CallAttachments
+from modelship.openai.mcp.attachments import with_attachments
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.protocol import ErrorResponse, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending
-from modelship.openai.responses.history import HistorySource, resume_from
+from modelship.openai.responses.history import HistorySource, as_input_items, resume_from
 from modelship.openai.responses.input_items import client_input_items
 from modelship.openai.responses.persistence import CreateRecord, TerminalWrite, persist_response
 from modelship.openai.state import responses as responses_state
@@ -44,7 +44,7 @@ class ResponsesTurn:
         parent = None
         if request.previous_response_id is not None:
             parent = await history.parent(request.previous_response_id)
-            request.input = [*parent.model_items, *input_items]
+            request.input = [*parent.items, *input_items]
         state = parent.mcp if parent is not None else McpState()
         context = McpLoopContext(
             mcp_listings=parent.mcp_listings if parent is not None else {},
@@ -57,15 +57,8 @@ class ResponsesTurn:
     def stored_input(self) -> list[Any]:
         """The input stored with the response: its own, or the whole conversation when its parent isn't stored."""
         if self.parent is not None and self.parent.position is None:
-            return [*self.parent.items, *self.input_items]
+            return as_input_items(self.request.input)
         return self.input_items
-
-    def _attachments(self, *, unstored_only: bool) -> CallAttachments:
-        """The attachments of the response's MCP calls, after those of its parent's conversation, which are left
-        out with *unstored_only* when the store holds them already."""
-        if self.parent is None or (unstored_only and self.parent.position is not None):
-            return self.context.attachments
-        return {**self.parent.attachments, **self.context.attachments}
 
     def persisted(
         self, events: AsyncIterator[Any], store: StateStore, identity: str, write: TerminalWrite | None = None
@@ -73,25 +66,18 @@ class ResponsesTurn:
         """*events*, storing the turn as its end passes with *write*, by default creating its whole record."""
         if write is None:
             write = CreateRecord(self.parent.position if self.parent is not None else None, self.stored_input)
-        return persist_response(
-            events,
-            store,
-            identity=identity,
-            write=write,
-            mcp_state=self.context.next_state,
-            attachments=lambda: self._attachments(unstored_only=True),
-        )
+        return persist_response(events, store, identity=identity, write=write, context=self.context)
 
     def as_parent(self, response: dict[str, Any]) -> responses_state.History:
         """The conversation up to *response*, which this turn ended with, for a transport that keeps it itself."""
         fresh = mcp_listings_in(response, self.context.servers, self.context.instructions)
         listings = {**self.context.mcp_listings, **fresh}
+        output = with_attachments(response.get("output") or [], self.context.attachments)
         return responses_state.History(
-            items=[*(self.parent.items if self.parent else []), *self.input_items, *(response.get("output") or [])],
+            items=[*as_input_items(self.request.input), *output],
             position=None,
             mcp_listings={label: listing for label, listing in listings.items() if listing is not None},
             mcp=self.context.next_state(),
-            attachments=self._attachments(unstored_only=False),
         )
 
 
