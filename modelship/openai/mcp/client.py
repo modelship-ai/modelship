@@ -16,7 +16,17 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx2
-from mcp_types import CallToolRequest, CallToolRequestParams, CallToolResult
+from mcp_types import (
+    AudioContent,
+    BlobResourceContents,
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ImageContent,
+    TextContent,
+)
 
 from mcp.client.client import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -135,7 +145,7 @@ async def call_tool(
         _raise_if_cancelled()
         return _call_failed(label, name, exc, errors)
 
-    output = _flatten_content(result.content)
+    output = _text_of(result.content) or _no_result(label, name)
     if result.is_error:
         error = f"tool {name!r} on server {label!r} returned an error: {output}"
         return _failed(error, _execution(output), handshake=handshake)
@@ -200,14 +210,25 @@ def _listed(tool: Any) -> McpListToolsTool:
     )
 
 
-def _flatten_content(content: list) -> str:
-    parts: list[str] = []
-    for part in content:
-        if getattr(part, "type", None) == "text":
-            parts.append(part.text)
-        else:
-            parts.append(part.model_dump_json(exclude_none=True))
-    return "".join(parts)
+def _text_of(content: list[ContentBlock]) -> str:
+    """What a tool's result says in text, the only part of it the model and the client get."""
+    return "".join(_block_text(block) for block in content)
+
+
+def _block_text(block: ContentBlock) -> str:
+    """*block* as text; empty for an image, audio or a binary resource, whose base64 data no model can read as text."""
+    if isinstance(block, TextContent):
+        return block.text
+    if isinstance(block, ImageContent | AudioContent):
+        return ""
+    if isinstance(block, EmbeddedResource) and isinstance(block.resource, BlobResourceContents):
+        return ""
+    return block.model_dump_json(exclude_none=True)
+
+
+def _no_result(label: str, name: str) -> str:
+    """The output of a call whose result has no text, in OpenAI's words."""
+    return f"Warning: MCP server 'mcp_{label}' action '{name}' returned no result."
 
 
 __all__ = [

@@ -15,7 +15,18 @@ import pytest
 import uvicorn
 from mcp.server.lowlevel import Server
 from mcp.server.mcpserver import MCPServer
-from mcp_types import CallToolResult, ListToolsResult, TextContent, Tool
+from mcp_types import (
+    AudioContent,
+    BlobResourceContents,
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ImageContent,
+    ListToolsResult,
+    TextContent,
+    TextResourceContents,
+    Tool,
+)
 
 from modelship.openai.mcp import client as mcp_client
 from modelship.openai.mcp.context import McpLoopContext
@@ -175,6 +186,15 @@ def serve_paged(port: int, seen: list[str]):
         return CallToolResult(content=[TextContent(text=text)])
 
     return _serve(Server("paged", on_list_tools=list_tools, on_call_tool=call_tool), port, seen)
+
+
+def serve_result(port: int, content: list[ContentBlock], *, is_error: bool = False):
+    """Every tool call answers with *content*."""
+
+    async def call_tool(_ctx, _params) -> CallToolResult:
+        return CallToolResult(content=content, is_error=is_error)
+
+    return _serve(Server("cam", on_call_tool=call_tool), port, [])
 
 
 @pytest.fixture(scope="module")
@@ -489,6 +509,53 @@ class TestConnectionsAndStoredListings:
         assert [o["status"] for o in output[1:3]] == ["failed", "completed"]
         assert "timed out" in output[1]["error"]
         assert output[2]["output"] == "total: 6"
+
+
+_DATA = "aGVsbG8="
+_IMAGE = ImageContent(data=_DATA, mime_type="image/png")
+_AUDIO = AudioContent(data=_DATA, mime_type="audio/wav")
+_BLOB = EmbeddedResource(resource=BlobResourceContents(uri="cam://7.png", mime_type="image/png", blob=_DATA))
+_CAPTION = TextContent(text="camera 7")
+_NO_RESULT = "Warning: MCP server 'mcp_cam' action 'look' returned no result."
+
+
+class TestResultText:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content", "output"),
+        [
+            pytest.param([_CAPTION, _IMAGE], "camera 7", id="text then image"),
+            pytest.param([_IMAGE, _CAPTION], "camera 7", id="image then text"),
+            pytest.param([_CAPTION, _AUDIO, _BLOB, TextContent(text=", north")], "camera 7, north", id="all the text"),
+            pytest.param([_IMAGE], _NO_RESULT, id="image alone"),
+            pytest.param([_AUDIO], _NO_RESULT, id="audio alone"),
+            pytest.param([_BLOB], _NO_RESULT, id="binary resource alone"),
+            pytest.param([], _NO_RESULT, id="nothing"),
+        ],
+    )
+    async def test_a_result_is_its_text_without_binary_data(self, content, output):
+        with serve_result(8941, content) as url:
+            outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
+
+        assert (outcome.output, outcome.error) == (output, None)
+
+    @pytest.mark.asyncio
+    async def test_a_text_resource_is_kept(self):
+        resource = EmbeddedResource(resource=TextResourceContents(uri="cam://log", text="motion at 7:02"))
+
+        with serve_result(8941, [resource]) as url:
+            outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
+
+        assert "motion at 7:02" in outcome.output
+
+    @pytest.mark.asyncio
+    async def test_an_error_carries_no_binary_data(self):
+        with serve_result(8941, [_IMAGE], is_error=True) as url:
+            outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
+
+        assert outcome.failure is not None
+        assert outcome.failure.message == _NO_RESULT
+        assert _DATA not in (outcome.error or "")
 
 
 class TestClient:
