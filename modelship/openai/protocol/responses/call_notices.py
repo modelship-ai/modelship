@@ -1,8 +1,8 @@
 """What the model reads as the result of an MCP call that has none of its own: one that was refused or rejected, or that
 hasn't ended; and in place of a file in a tool's result that it can't be given. Each notice is a JSON object, never a
 sentence, so it reads the same to a model in any language. The ``/v1/responses`` loop (``mcp/limits.py``),
-the Responses input adapter (``adapter.py``) and a realtime session's conversation use them; ``mcp/attachments.py``, the
-adapter and ``normalize_chat_messages`` (``utils/chat.py``) those for a file.
+the Responses input adapter (``adapter.py``) and a realtime session's conversation use them; ``mcp/attachments.py``,
+``mcp/result_budget.py``, the adapter and ``normalize_chat_messages`` (``utils/chat.py``) those for a file.
 """
 
 import json
@@ -32,9 +32,9 @@ def max_turns_reached(limit: int) -> str:
     return _notice(error="max_turns_reached", limit=limit)
 
 
-def image_too_large(max_bytes: int) -> str:
-    """The tool returned an image larger than *max_bytes*."""
-    return _notice(error="image_too_large", max_bytes=max_bytes)
+def tool_results_too_large(max_bytes: int) -> str:
+    """With this file the tool results of the turn would hold more than *max_bytes*."""
+    return _notice(error="tool_results_too_large", max_bytes=max_bytes)
 
 
 def file_not_supported(kind: str) -> str:
@@ -51,7 +51,7 @@ __all__ = [
     "IMAGE_NOT_READ",
     "call_rejected",
     "file_not_supported",
-    "image_too_large",
     "max_tool_calls_reached",
     "max_turns_reached",
+    "tool_results_too_large",
 ]

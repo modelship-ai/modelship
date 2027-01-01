@@ -8,30 +8,30 @@ from __future__ import annotations
 
 from typing import Any
 
-from modelship.openai.protocol.responses.call_notices import IMAGE_NOT_READ, file_not_supported, image_too_large
-
-# One image an MCP server returned; a client's own have no limit, as in its messages. Its base64 form, a third larger, goes
-# to the model with every later turn of the conversation.
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+from modelship.openai.protocol.responses.call_notices import IMAGE_NOT_READ, file_not_supported
 
 # The content parts that follow a call's output, one per attachment, by the id of its `mcp_call` item.
 CallAttachments = dict[str, list[dict[str, Any]]]
 
 
 def attachment(data: str, mime_type: str) -> dict[str, Any]:
-    """The content part for the file of *mime_type* whose base64 is *data*: an image, or a notice in place of one over
-    the limit or of any other file. Whether the model can read the image's format is for its replica to say."""
+    """The content part for the file of *mime_type* whose base64 is *data*: an image, or a notice in place of any
+    other file. Whether the model can read the image's format is for its replica to say."""
     mime_type = mime_type.lower()
     if not mime_type.startswith("image/"):
-        return _notice_part(file_not_supported(mime_type))
-    if len(data) * 3 // 4 - data[-2:].count("=") > MAX_IMAGE_BYTES:
-        return _notice_part(image_too_large(MAX_IMAGE_BYTES))
+        return notice_part(file_not_supported(mime_type))
     return {"type": "input_image", "image_url": f"data:{mime_type};base64,{data}"}
+
+
+def image_size(part: dict[str, Any]) -> int:
+    """The bytes of the image file in *part*, an `input_image` that `attachment` made."""
+    data = part["image_url"].partition(",")[2]
+    return len(data) * 3 // 4 - data[-2:].count("=")
 
 
 def without_images(attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A call's *attachments* once the response that was to read them failed: a notice in each image's place."""
-    return [_notice_part(IMAGE_NOT_READ) if part["type"] == "input_image" else part for part in attachments]
+    return [notice_part(IMAGE_NOT_READ) if part["type"] == "input_image" else part for part in attachments]
 
 
 def output_with_attachments(output: str, attachments: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
@@ -51,15 +51,17 @@ def items_with_attachments(items: list[dict[str, Any]], attachments: CallAttachm
     ]
 
 
-def _notice_part(notice: str) -> dict[str, Any]:
+def notice_part(notice: str) -> dict[str, Any]:
+    """The content part that is *notice* (``call_notices.py``), in place of a file."""
     return {"type": "input_text", "text": notice}
 
 
 __all__ = [
-    "MAX_IMAGE_BYTES",
     "CallAttachments",
     "attachment",
+    "image_size",
     "items_with_attachments",
+    "notice_part",
     "output_with_attachments",
     "without_images",
 ]

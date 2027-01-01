@@ -5,12 +5,13 @@ import pytest
 
 from modelship.infer.base_infer import COMMON_IMAGE_TYPES, ContentSupport
 from modelship.infer.infer_config import RawRequestProxy
-from modelship.openai.mcp.attachments import items_with_attachments
+from modelship.openai.mcp import result_budget
+from modelship.openai.mcp.attachments import items_with_attachments, notice_part
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.outcomes import CallOutcome
 from modelship.openai.protocol import ChatCompletionRequest, ResponsesRequest
 from modelship.openai.protocol.responses.adapter import responses_request_to_chat
-from modelship.openai.protocol.responses.call_notices import file_not_supported
+from modelship.openai.protocol.responses.call_notices import file_not_supported, tool_results_too_large
 from modelship.openai.responses.history import StoreHistory
 from modelship.openai.responses.turn import ResponsesTurn
 from modelship.openai.state import responses as responses_state
@@ -51,6 +52,20 @@ class TestLoop:
         assert [item["output"] for item in _output(events) if item["type"] == "mcp_call"] == ["camera 7"]
         assert URL not in str(events)
         assert context.attachments == {read["id"]: [IMAGE]}
+
+    @pytest.mark.asyncio
+    async def test_the_calls_of_every_model_turn_share_one_limit(self, monkeypatch):
+        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 5)
+        executor = FakeExecutor()
+        executor.calls.return_value = CallOutcome(attachments=[IMAGE])
+        turns = [_calls_turn("mcp_dice__roll"), _calls_turn("mcp_dice__roll", turn=1), _answer_turn("Two.")]
+        handle = FakeHandle(turns)
+
+        await _run(handle, _req(), executor=executor)
+
+        request = handle.remote_calls[2][0][0]
+        read = [item["output"] for item in request.input if item.get("type") == "mcp_call"]
+        assert read == [[IMAGE], [notice_part(tool_results_too_large(5))]]
 
 
 class TestStoredConversation:

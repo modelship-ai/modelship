@@ -12,6 +12,7 @@ from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
 from modelship.openai.mcp.outcomes import CallOutcome, Handshake, McpFailure
+from modelship.openai.mcp.result_budget import ResultBudget
 from modelship.openai.mcp.servers import ServerRef
 from modelship.openai.protocol.realtime import McpApprovalRequest, McpCall, server_event
 
@@ -83,8 +84,9 @@ class McpCallRunner:
             for call in calls
             if call.request and call.item.id in self._queued
         }
+        results = ResultBudget()
         for call in calls:
-            await self._one(call, waiting.get(call.item.id))
+            await self._one(call, waiting.get(call.item.id), results)
 
     async def _ask(self, request: McpApprovalRequest | None, call_id: str) -> asyncio.Future[Decision | None]:
         assert request is not None
@@ -95,13 +97,17 @@ class McpCallRunner:
         await self._send(server_event("conversation.item.done", previous_item_id=before, item=request))
         return waiting
 
-    async def _one(self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None) -> None:
+    async def _one(
+        self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None, results: ResultBudget
+    ) -> None:
         try:
-            await self._decide_and_run(call, waiting)
+            await self._decide_and_run(call, waiting, results)
         finally:
             self._queued.discard(call.item.id)
 
-    async def _decide_and_run(self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None) -> None:
+    async def _decide_and_run(
+        self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None, results: ResultBudget
+    ) -> None:
         if waiting is not None:
             decision = await waiting
             self._requests.pop(call.item.id, None)
@@ -114,7 +120,7 @@ class McpCallRunner:
             return
         where = {"response_id": call.response_id, "item_id": call.item.id, "output_index": call.output_index}
         await self._send(server_event("response.mcp_call.in_progress", **where))
-        outcome = await self._outcome(call)
+        outcome = results.fit(await self._outcome(call))
         if outcome.error is None:
             call.item.output, call.item.attachments = outcome.output, outcome.attachments
             ended = "response.mcp_call.completed"

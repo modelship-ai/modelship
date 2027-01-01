@@ -2,12 +2,13 @@
 response offers, a call's events and when it runs, what the model reads of it in the next response, and a forced
 `tool_choice`. The model and the Responses app are fakes."""
 
+from modelship.openai.mcp import result_budget
 from modelship.openai.mcp.outcomes import CallOutcome, McpFailure
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef
 from modelship.openai.protocol import DeltaFunctionCall, DeltaMessage, DeltaToolCall, create_error_response
 from modelship.openai.protocol.responses.adapter import mcp_function_name
-from modelship.openai.protocol.responses.call_notices import IMAGE_NOT_READ
+from modelship.openai.protocol.responses.call_notices import IMAGE_NOT_READ, tool_results_too_large
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from tests.fake_mcp_app import FakeMcpApp
 from tests.test_realtime_mcp_listing import HOME, LIGHTS, _listing, _update
@@ -412,6 +413,23 @@ class TestImages:
         llm_read, events = self._outputs(_answer("A garden."), _answer("Green."))
         assert llm_read == [SHOWN, SHOWN]
         assert "base64" not in str(events)
+
+    def test_the_calls_of_one_response_share_one_limit_and_the_next_has_its_own(self, monkeypatch):
+        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 5)
+        twice = _calls((TURN_ON, "{}"), (TURN_ON, "{}"))
+        llm = _Llm(twice, _calls((TURN_ON, "{}")), _answer("Done."))
+        mcp = FakeMcpApp({"home": LIGHTS}, results={"turn_on": CallOutcome(attachments=[dict(IMAGE)])})
+        with _session(llm, mcp) as ws:
+            _with_home(ws)
+            _respond(ws)
+            _ran(ws)
+            _ran(ws)
+            _respond(ws)
+            _ran(ws)
+            _respond(ws)
+        read = [item["output"] for item in llm.requests[-1].input if item.get("type") == "function_call_output"]
+        too_large = {"type": "input_text", "text": tool_results_too_large(5)}
+        assert read == [[IMAGE], [too_large], [IMAGE]]
 
     def test_it_is_dropped_when_the_first_response_to_read_it_fails(self):
         llm_read, _ = self._outputs(_fails, _answer("I couldn't see it."))

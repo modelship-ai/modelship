@@ -7,7 +7,6 @@ suite.
 """
 
 import asyncio
-import base64
 import contextlib
 import json
 import threading
@@ -29,7 +28,7 @@ from mcp_types import (
     Tool,
 )
 
-from modelship.openai.mcp import attachments
+from modelship.openai.mcp import attachments, result_budget
 from modelship.openai.mcp import client as mcp_client
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.servers import ClientTarget
@@ -559,19 +558,17 @@ class TestResultText:
             [image, _unsupported("audio/wav"), image, _unsupported("application/pdf")],
         )
 
-    @pytest.mark.parametrize("mime_type", ["image/png", "IMAGE/PNG"])
-    def test_an_image_of_exactly_the_limit_is_shown(self, mime_type, monkeypatch):
-        monkeypatch.setattr(attachments, "MAX_IMAGE_BYTES", len(base64.b64decode(_DATA)))
+    def test_an_images_type_is_read_in_any_letter_case(self):
         image = {"type": "input_image", "image_url": f"data:image/png;base64,{_DATA}"}
-        assert attachments.attachment(_DATA, mime_type) == image
+        assert attachments.attachment(_DATA, "IMAGE/PNG") == image
 
     @pytest.mark.asyncio
     async def test_an_image_over_the_limit_is_a_notice(self, monkeypatch):
-        monkeypatch.setattr(attachments, "MAX_IMAGE_BYTES", 4)
+        monkeypatch.setattr(result_budget, "MAX_RESULT_BYTES", 4)
         with serve_result(8941, [_IMAGE]) as url:
             outcome = await mcp_client.call_tool("cam", ClientTarget(url), "look", "{}")
 
-        assert outcome.attachments == [{"type": "input_text", "text": '{"error": "image_too_large", "max_bytes": 4}'}]
+        assert [part["text"] for part in outcome.attachments] == ['{"error": "tool_results_too_large", "max_bytes": 4}']
 
     @pytest.mark.asyncio
     async def test_a_text_resource_is_kept(self):
