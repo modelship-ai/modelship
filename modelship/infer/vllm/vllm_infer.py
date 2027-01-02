@@ -119,6 +119,10 @@ def resolve_max_model_len(engine_kwargs: VllmEngineConfig) -> int:
     return engine_kwargs.max_model_len or _AUTO_FIT_MAX_MODEL_LEN
 
 
+# what vLLM's refusal of a prompt longer than the context names: its tokens, or its characters when they alone tell
+_PROMPT_LENGTH_PARAMETERS = ("input_tokens", "input_text")
+
+
 def _to_error_response(
     err: VllmValidationError | VllmErrorResponse | Exception | str,
     *,
@@ -136,6 +140,7 @@ def _to_error_response(
             err_type="invalid_request_error",
             status_code=HTTPStatus.BAD_REQUEST,
             param=err.parameter,
+            prompt_too_long=err.parameter in _PROMPT_LENGTH_PARAMETERS,
         )
     if isinstance(err, VllmErrorResponse):
         info = err.error
@@ -703,7 +708,7 @@ class VllmInfer(BaseInfer[_VllmPrepared]):
     def _content_support(self) -> ContentSupport:
         return ContentSupport(image=self._caps.supports_image, audio=self._caps.supports_audio)
 
-    def _context_length(self) -> int | None:
+    def context_length(self) -> int | None:
         return self.vllm_config.model_config.max_model_len
 
     def _token_counter(self, request: ChatCompletionRequest) -> TokenCounter:

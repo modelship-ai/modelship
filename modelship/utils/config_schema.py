@@ -14,6 +14,7 @@ from modelship.logging import get_logger
 from modelship.openai.mcp.egress import is_metadata_host
 from modelship.openai.mcp.policy import AllowedTools, ApprovalFilter, RequireApproval, ToolPolicy
 from modelship.openai.protocol.realtime import ReasoningEffort
+from modelship.openai.protocol.realtime_truncation import Truncation
 
 if TYPE_CHECKING:
     # Annotation only; a real import pulls huggingface_hub.
@@ -684,6 +685,8 @@ class SessionDefaults(_StrictModel):
     output_modalities: Annotated[list[Literal["text", "audio"]], Field(min_length=1, max_length=1)] | None = None
     max_output_tokens: Annotated[int, Field(ge=1)] | Literal["inf"] | None = None
     reasoning: SessionReasoning | None = None
+    # unset: auto
+    truncation: Truncation | None = None
     audio: SessionAudio | None = None
 
 

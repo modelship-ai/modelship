@@ -56,7 +56,7 @@ def _responder(config: RealtimePipelineConfig = VOICE, calls: _Calls | None = No
     conversation = Conversation()
     listings = McpListings(FakeMcpApp(), conversation, _sent, BackgroundTasks())
     responder = Responder(
-        config, calls or _Calls(), state, conversation, Playback(), {}, _sent, listings, lambda calls: None
+        config, calls or _Calls(), None, state, conversation, Playback(), {}, _sent, listings, lambda calls: None
     )  # type: ignore[arg-type]
     return responder, state, conversation
 

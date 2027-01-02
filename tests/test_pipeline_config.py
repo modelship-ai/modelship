@@ -119,10 +119,22 @@ class TestAssistantSchema:
         assert defaults is not None and defaults.reasoning is not None
         assert defaults.reasoning.effort == effort
 
+    def test_truncation_defaults_take_a_mode_or_a_ratio(self):
+        ratio = {"type": "retention_ratio", "retention_ratio": 0.8, "token_limits": {"post_instructions": 8000}}
+        for given in ("auto", "disabled", ratio):
+            defaults = _realtime(
+                name="assistant", llm="qwen", session_defaults={"truncation": given}
+            ).realtime_config.session_defaults
+            assert defaults is not None
+            assert defaults.model_dump(exclude_none=True) == {"truncation": given}
+
     @pytest.mark.parametrize(
         "session_defaults",
         [
             {"max_output_tokens": 0},
+            {"truncation": "never"},
+            {"truncation": {"type": "retention_ratio"}},
+            {"truncation": {"type": "retention_ratio", "retention_ratio": 1.5}},
             {"output_modalities": ["video"]},
             {"output_modalities": []},
             {"output_modalities": ["text", "audio"]},
@@ -306,6 +318,26 @@ class TestPipelineFlags:
             "llm": "qwen",
             "session_defaults": {"instructions": "Be brief.", "max_output_tokens": 256},
         }
+
+    @pytest.mark.parametrize(
+        ("given", "truncation"),
+        [
+            ("disabled", "disabled"),
+            (
+                "{type: retention_ratio, retention_ratio: 0.8, token_limits: {post_instructions: 8000}}",
+                {"type": "retention_ratio", "retention_ratio": 0.8, "token_limits": {"post_instructions": 8000}},
+            ),
+        ],
+    )
+    def test_truncation_is_set_by_its_flag(self, given, truncation):
+        args = _args(
+            "deploy",
+            "--pipeline", "chat", "--pipeline.type", "realtime", "--pipeline.realtime-config.llm", "qwen",
+            "--pipeline.realtime-config.session-defaults.truncation", given,
+        )  # fmt: skip
+        defaults = parse_pipeline(args.pipelines[0]).realtime_config.session_defaults
+        assert defaults is not None
+        assert defaults.model_dump(exclude_none=True) == {"truncation": truncation}
 
     def test_wake_words_are_set_by_flags(self):
         args = _args(

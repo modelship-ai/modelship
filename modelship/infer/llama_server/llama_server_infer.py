@@ -356,7 +356,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
     def _content_support(self) -> ContentSupport:
         return ContentSupport(image=bool(self.config.mmproj), audio=False)
 
-    def _context_length(self) -> int | None:
+    def context_length(self) -> int | None:
         return self._slot_ctx
 
     def _token_counter(self, request: ChatCompletionRequest) -> TokenCounter:
@@ -461,7 +461,7 @@ class LlamaServerInfer(BaseInfer[dict[str, Any]]):
         try:
             return await _send_stream_request(self._client, payload, request_id)
         except _LlamaServerStreamError as e:
-            return create_error_response(str(e), status_code=e.status_code)
+            return create_error_response(str(e), status_code=e.status_code, prompt_too_long=e.prompt_too_long)
         except httpx.HTTPError as e:
             logger.warning("chat request %s failed: %s", request_id, e)
             return create_error_response(f"llama-server request failed: {e}", err_type="api_error", status_code=502)
@@ -585,6 +585,15 @@ def _parse_json_object(response: httpx.Response) -> dict | None:
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+# the `type` of llama-server's refusal of a prompt longer than the context
+_PROMPT_TOO_LONG = "exceed_context_size_error"
+
+
+def _error_type(response: httpx.Response) -> str | None:
+    error = (_parse_json_object(response) or {}).get("error")
+    return error.get("type") if isinstance(error, dict) else None
 
 
 def _extract_error_detail(response: httpx.Response) -> str:
@@ -769,9 +778,11 @@ class _LlamaServerStreamError(Exception):
     `response.failed` event).
     """
 
-    def __init__(self, message: str, status_code: int):
+    def __init__(self, message: str, status_code: int, *, prompt_too_long: bool = False):
         super().__init__(message)
         self.status_code = status_code
+        # the prompt is longer than the context
+        self.prompt_too_long = prompt_too_long
 
 
 def _llama_stream_error(exc: Exception) -> str | None:
@@ -791,7 +802,9 @@ async def _send_stream_request(client: httpx.AsyncClient, payload: dict[str, Any
             await response.aclose()
         detail = _extract_error_detail(response)
         logger.warning("chat request %s failed: %s", request_id, detail)
-        raise _LlamaServerStreamError(detail, response.status_code)
+        raise _LlamaServerStreamError(
+            detail, response.status_code, prompt_too_long=_error_type(response) == _PROMPT_TOO_LONG
+        )
     return response
 
 

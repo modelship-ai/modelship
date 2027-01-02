@@ -29,7 +29,7 @@ class _Model(BaseModel):
 
     label: str = Field(min_length=1)
     count: int | None = Field(default=None, ge=1)
-    ratio: float | None = Field(default=None, ge=0.5)
+    ratio: float | None = Field(default=None, ge=0.5, le=2.0)
     on: bool | None = None
     names: list[str] | None = None
     inner: _Inner | None = None
@@ -126,8 +126,17 @@ class TestToInvalidRequest:
             "Invalid 'p.count': integer below minimum value. Expected a value >= 1, but got 0 instead.",
         )
 
-    def test_a_number_below_its_minimum_is_not_called_an_integer(self):
-        assert _refusal(ratio=0)[0] == "invalid_value"
+    def test_a_number_out_of_its_range_is_called_a_decimal(self):
+        assert _refusal(ratio=0) == (
+            "decimal_below_min_value",
+            "p.ratio",
+            "Invalid 'p.ratio': decimal below minimum value. Expected a value >= 0.5, but got 0 instead.",
+        )
+        assert _refusal(ratio=2.5) == (
+            "decimal_above_max_value",
+            "p.ratio",
+            "Invalid 'p.ratio': decimal above maximum value. Expected a value <= 2.0, but got 2.5 instead.",
+        )
 
     def test_a_pattern_mismatch(self):
         code, param, message = _refusal(inner={"name": "A"})

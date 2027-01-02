@@ -34,6 +34,10 @@ class DeploymentBase:
     async def embed(self, request, call):
         yield embeddings_not_allowed()
 
+    async def context_length(self) -> int | None:
+        """Tokens one request's prompt and output share; None when unknown."""
+        return None
+
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
         return None

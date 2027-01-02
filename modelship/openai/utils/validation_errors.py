@@ -94,7 +94,7 @@ def _is_builtin_member(part: int | str) -> bool:
 def _invalid_field(error: ErrorDetails, param: str) -> InvalidRequestError:
     """The refusal for *error*, which is not about the type of the field at *param*."""
     kind, value, ctx = error["type"], error["input"], error.get("ctx", {})
-    minimum = ctx.get("ge")
+    minimum, maximum = ctx.get("ge"), ctx.get("le")
     if kind == "missing":
         return InvalidRequestError.missing(param)
     if kind == "extra_forbidden":
@@ -114,17 +114,29 @@ def _invalid_field(error: ErrorDetails, param: str) -> InvalidRequestError:
             f"{ctx.get('pattern')!r}."
         )
         return InvalidRequestError(message, param=param, code="invalid_value")
-    if kind == "greater_than_equal" and isinstance(minimum, int):
+    if kind == "greater_than_equal" and minimum is not None:
+        number = _number_kind(minimum)
         message = (
-            f"Invalid {param!r}: integer below minimum value. Expected a value >= {minimum}, but got {value} instead."
+            f"Invalid {param!r}: {number} below minimum value. Expected a value >= {minimum}, but got {value} instead."
         )
-        return InvalidRequestError(message, param=param, code="integer_below_min_value")
+        return InvalidRequestError(message, param=param, code=f"{number}_below_min_value")
+    if kind == "less_than_equal" and maximum is not None:
+        number = _number_kind(maximum)
+        message = (
+            f"Invalid {param!r}: {number} above maximum value. Expected a value <= {maximum}, but got {value} instead."
+        )
+        return InvalidRequestError(message, param=param, code=f"{number}_above_max_value")
     if kind == "literal_error":
         return InvalidRequestError.unsupported_value(param, value, _unquoted(ctx.get("expected"), r", | or "))
     if not param:
         # a check on the whole input, which names no field: its own words
         return InvalidRequestError(error["msg"].removeprefix("Value error, "))
     return InvalidRequestError(f"Invalid {param!r}: {error['msg']}", param=param, code="invalid_value")
+
+
+def _number_kind(bound: float) -> str:
+    """What OpenAI calls the number a field bounded by *bound* takes."""
+    return "integer" if isinstance(bound, int) else "decimal"
 
 
 def _invalid_tag(error: ErrorDetails, param: str) -> InvalidRequestError:

@@ -38,7 +38,7 @@ class _Infer(BaseInfer[ChatCompletionRequest]):
     def _content_support(self) -> ContentSupport:
         return ContentSupport(image=False, audio=False)
 
-    def _context_length(self) -> int | None:
+    def context_length(self) -> int | None:
         return self.context
 
     def _token_counter(self, request):

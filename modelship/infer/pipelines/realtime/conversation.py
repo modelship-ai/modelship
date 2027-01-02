@@ -1,5 +1,6 @@
-"""A realtime session's conversation: its items, in order."""
+"""A realtime session's conversation: its items, in order, and which of them the LLM no longer gets."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from modelship.openai.protocol.realtime import (
@@ -68,15 +69,26 @@ def as_input(items: list[Item]) -> list[dict[str, Any]]:
 
 
 class Conversation:
-    """The session's items, in order."""
+    """The session's items, in order. Those truncation dropped stay in it, for the client; the LLM gets the others."""
 
     def __init__(self) -> None:
         self.id = f"conv_{random_uuid()[:20]}"
         self._items: list[Item] = []
+        # ids of the items truncation dropped
+        self._dropped_ids: set[str] = set()
 
     @property
     def items(self) -> list[Item]:
         return list(self._items)
+
+    @property
+    def context_items(self) -> list[Item]:
+        """The items the LLM gets."""
+        return [item for item in self._items if item.id not in self._dropped_ids]
+
+    def drop_from_context(self, item_ids: Iterable[str]) -> None:
+        """Keeps the items *item_ids* name from the LLM for the rest of the session."""
+        self._dropped_ids.update(item_ids)
 
     def get(self, item_id: str) -> Item | None:
         return next((item for item in self._items if item.id == item_id), None)
@@ -121,5 +133,6 @@ class Conversation:
         for i, item in enumerate(self._items):
             if item.id == item_id:
                 del self._items[i]
+                self._dropped_ids.discard(item_id)
                 return True
         return False

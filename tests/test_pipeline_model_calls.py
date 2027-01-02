@@ -108,6 +108,14 @@ async def test_it_asks_a_model_what_it_can_do_as_speech_to_text():
 
 
 @pytest.mark.asyncio
+async def test_it_asks_a_model_how_long_its_context_is():
+    calls, handle = _calls()
+    handle.context_length.remote = AsyncMock(return_value=4096)
+    assert await calls.context_length("qwen") == 4096
+    assert await calls.context_length("nope") is None
+
+
+@pytest.mark.asyncio
 async def test_a_turn_is_transcribed_with_the_connections_plumbing():
     calls, handle = _calls()
     transcript = MagicMock()
