@@ -2,11 +2,13 @@
 response offers, a call's events and when it runs, what the model reads of it in the next response, and a forced
 `tool_choice`. The model and the Responses app are fakes."""
 
+from modelship.infer.pipelines.realtime.output.response import _Failure
 from modelship.openai.mcp import result_budget
 from modelship.openai.mcp.outcomes import CallOutcome, McpFailure
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef
 from modelship.openai.protocol import DeltaFunctionCall, DeltaMessage, DeltaToolCall, create_error_response
+from modelship.openai.protocol.realtime import RealtimeError
 from modelship.openai.protocol.responses.adapter import mcp_function_name
 from modelship.openai.protocol.responses.call_notices import IMAGE_DROPPED, tool_results_too_large
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
@@ -389,12 +391,16 @@ def _read(request: ResponsesRequest):
     return output
 
 
-def _fails(_request: ResponsesRequest) -> list:
+def _refuses(_request: ResponsesRequest) -> list:
     return [create_error_response("Failed to load image or audio file")]
 
 
+def _breaks(_request: ResponsesRequest) -> list:
+    return [create_error_response("llama-server request failed", status_code=502)]
+
+
 class TestImages:
-    """A call whose tool returned an image: every later response reads it, until one fails."""
+    """A call whose tool returned an image: every later response reads it, until the LLM refuses one."""
 
     def _outputs(self, *scripts) -> tuple[list, list[dict]]:
         """What the model read as the call's output in each response after the call's own, and every event sent."""
@@ -431,9 +437,18 @@ class TestImages:
         too_large = {"type": "input_text", "text": tool_results_too_large(30)}
         assert read == [[IMAGE], [too_large], [IMAGE]]
 
-    def test_a_failed_response_drops_it(self):
-        llm_read, _ = self._outputs(_answer("A garden."), _fails, _answer("I can't see it any more."))
+    def test_a_notice_replaces_it_once_the_llm_refuses_a_response(self):
+        llm_read, _ = self._outputs(_answer("A garden."), _refuses, _answer("I can't see it any more."))
         assert llm_read == [SHOWN, SHOWN, DROPPED]
+
+    def test_it_stays_when_the_llm_breaks(self):
+        llm_read, _ = self._outputs(_breaks, _answer("A garden."))
+        assert llm_read == [SHOWN, SHOWN]
+
+    def test_a_speech_model_that_refuses_its_text_refused_no_image(self):
+        refusal = RealtimeError(message="Input too long.")
+        assert _Failure(refusal, "inference_error").llm_refused_input
+        assert not _Failure(refusal, "tts_error").llm_refused_input
 
     def test_an_interrupted_answer_keeps_it(self):
         llm = _Llm(_calls((TURN_ON, "{}")), _answer("A gar", finish=None), _answer("A garden."))

@@ -32,7 +32,7 @@ from mcp.client.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from modelship.logging import get_logger
-from modelship.openai.mcp.attachments import attachment
+from modelship.openai.mcp.attachments import image_or_notice
 from modelship.openai.mcp.outcomes import CallOutcome, Handshake, ListOutcome, McpFailure
 from modelship.openai.mcp.servers import ClientTarget
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
@@ -146,17 +146,17 @@ async def call_tool(
         _raise_if_cancelled()
         return _call_failed(label, name, exc, errors)
 
-    output = _output_of(result.content)
-    attachments = _attachments_of(result.content)
-    if not output and (result.is_error or not attachments):
-        output = _no_result_warning(label, name)
+    outcome = _separate_text_from_files(result.content)
+    if not outcome.output and (result.is_error or not outcome.attachments):
+        outcome.output = _no_result_warning(label, name)
     if result.is_error:
-        error = f"tool {name!r} on server {label!r} returned an error: {output}"
-        return _failed(error, _execution(output), handshake=handshake)
-    if len(output.encode("utf-8")) > _MAX_OUTPUT_BYTES:
+        error = f"tool {name!r} on server {label!r} returned an error: {outcome.output}"
+        return _failed(error, _execution(outcome.output), handshake=handshake)
+    if len(outcome.output.encode("utf-8")) > _MAX_OUTPUT_BYTES:
         error = f"tool {name!r} on server {label!r} output exceeds {_MAX_OUTPUT_BYTES} bytes."
         return _failed(error, _execution(error), handshake=handshake)
-    return CallOutcome(output=output, attachments=attachments, handshake=handshake)
+    outcome.handshake = handshake
+    return outcome
 
 
 def _call_failed(label: str, name: str, exc: Exception, errors: _HttpErrors) -> CallOutcome:
@@ -214,32 +214,20 @@ def _listed(tool: Any) -> McpListToolsTool:
     )
 
 
-def _output_of(content: list[ContentBlock]) -> str:
-    """A tool result's *content* as the one string a call's output is, its binary blocks left out."""
-    return "".join(_as_text(block) for block in content if not _is_binary(block))
-
-
-def _attachments_of(content: list[ContentBlock]) -> list[dict[str, Any]]:
-    """The binary blocks of a tool result's *content*, as the model is given them."""
-    attachments: list[dict[str, Any]] = []
+def _separate_text_from_files(content: list[ContentBlock]) -> CallOutcome:
+    """A text resource or a resource link is text, as its JSON."""
+    outcome = CallOutcome()
     for block in content:
-        if isinstance(block, ImageContent | AudioContent):
-            attachments.append(attachment(block.data, block.mime_type))
-        elif isinstance(block, EmbeddedResource) and isinstance(block.resource, BlobResourceContents):
-            attachments.append(attachment(block.resource.blob, block.resource.mime_type or "application/octet-stream"))
-    return attachments
-
-
-def _is_binary(block: ContentBlock) -> bool:
-    """Whether *block* is an image, audio or a binary resource: base64 data, which no model can read as text."""
-    if isinstance(block, EmbeddedResource):
-        return isinstance(block.resource, BlobResourceContents)
-    return isinstance(block, ImageContent | AudioContent)
-
-
-def _as_text(block: ContentBlock) -> str:
-    """A text block's text, or the JSON of a text resource or a resource link."""
-    return block.text if isinstance(block, TextContent) else block.model_dump_json(exclude_none=True)
+        match block:
+            case TextContent():
+                outcome.output += block.text
+            case ImageContent() | AudioContent():
+                outcome.attachments.append(image_or_notice(block.data, block.mime_type))
+            case EmbeddedResource(resource=BlobResourceContents() as file):
+                outcome.attachments.append(image_or_notice(file.blob, file.mime_type or "application/octet-stream"))
+            case _:
+                outcome.output += block.model_dump_json(exclude_none=True)
+    return outcome
 
 
 def _no_result_warning(label: str, name: str) -> str:

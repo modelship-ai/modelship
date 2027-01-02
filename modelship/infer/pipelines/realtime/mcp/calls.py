@@ -79,7 +79,7 @@ class McpCallRunner:
     async def _run(self, calls: list[PendingCall]) -> None:
         # every request goes out at once, so the client can answer them all; the calls still run in order
         # a call the client already deleted asks nothing; one deleted while its request goes out is dropped by `forget`
-        waiting = {
+        decisions = {
             call.item.id: await self._ask(call.request, call.item.id)
             for call in calls
             if call.request and call.item.id in self._queued
@@ -87,7 +87,9 @@ class McpCallRunner:
         budget = ResultBudget()
         for call in calls:
             try:
-                if await self._may_run(call, waiting.get(call.item.id)):
+                decision = decisions.get(call.item.id)
+                approved = decision is None or await self._wait_for_approval(call, decision)
+                if approved and call.item.id in self._queued:
                     await self._run_call(call, budget)
             finally:
                 self._queued.discard(call.item.id)
@@ -101,22 +103,20 @@ class McpCallRunner:
         await self._send(server_event("conversation.item.done", previous_item_id=before, item=request))
         return waiting
 
-    async def _may_run(self, call: PendingCall, answer: asyncio.Future[Decision | None] | None) -> bool:
-        """Whether *call* runs, once the client gave its *answer* when the call needs its approval."""
-        if answer is not None:
-            decision = await answer
-            self._requests.pop(call.item.id, None)
-            if decision is None:
-                return False
-            if not decision.approved:
-                call.item.rejection = decision.reason or ""
-                return False
-        return call.item.id in self._queued
+    async def _wait_for_approval(self, call: PendingCall, decision: asyncio.Future[Decision | None]) -> bool:
+        """False when the client rejects the call, or deletes it instead of answering."""
+        decided = await decision
+        self._requests.pop(call.item.id, None)
+        if decided is None:
+            return False
+        if not decided.approved:
+            call.item.rejection = decided.reason or ""
+        return decided.approved
 
     async def _run_call(self, call: PendingCall, budget: ResultBudget) -> None:
         where = {"response_id": call.response_id, "item_id": call.item.id, "output_index": call.output_index}
         await self._send(server_event("response.mcp_call.in_progress", **where))
-        outcome = budget.charge(await self._outcome(call))
+        outcome = budget.cut_to_fit(await self._outcome(call))
         if outcome.error is None:
             call.item.output, call.item.attachments = outcome.output, outcome.attachments
             ended = "response.mcp_call.completed"

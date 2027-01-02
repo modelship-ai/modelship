@@ -12,7 +12,7 @@ from modelship.openai.protocol.realtime import (
     UserMessage,
     server_event,
 )
-from modelship.openai.protocol.responses.adapter import mcp_function_name, output_for_model
+from modelship.openai.protocol.responses.adapter import mcp_function_name, output_with_attachments
 from modelship.openai.protocol.responses.call_notices import CALL_IN_PROGRESS, IMAGE_DROPPED, call_rejected
 from modelship.utils import random_uuid
 
@@ -35,7 +35,7 @@ def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
     if call.rejection is not None:
         output = call_rejected(call.rejection)
     elif call.output is not None:
-        output = output_for_model(call.output, call.attachments)
+        output = output_with_attachments(call.output, call.attachments)
     elif call.error is not None:
         output = str(call.error.get("message", ""))
     else:
@@ -106,9 +106,7 @@ class Conversation:
         self._items.insert(position, item)
         return self._items[position - 1].id if position else None
 
-    def drop_images(self) -> None:
-        """Puts a notice in place of each image the tools returned: one the model can't read fails every response that is
-        given it."""
+    def replace_tool_images_with_notices(self) -> None:
         notice = {"type": "input_text", "text": IMAGE_DROPPED}
         for item in self.items:
             if isinstance(item, McpCall):

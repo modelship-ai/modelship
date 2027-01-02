@@ -16,21 +16,21 @@ class ResultBudget:
     def __init__(self) -> None:
         self._left = MAX_TURN_BYTES
 
-    def charge(self, outcome: CallOutcome) -> CallOutcome:
-        """*outcome*, failed when its text doesn't fit, and with a notice in place of each image that doesn't."""
+    def cut_to_fit(self, outcome: CallOutcome) -> CallOutcome:
+        """Text that doesn't fit fails the call; an image that doesn't is replaced by a notice."""
         text = outcome.output if outcome.error is None else outcome.error
-        if not self._fits(len(text.encode())):
+        if not self._reserve(len(text.encode())):
             error = f"The tool results of this turn exceed {MAX_TURN_BYTES} bytes."
             return CallOutcome(error=error, failure=McpFailure("tool_execution_error", error))
         notice = {"type": "input_text", "text": tool_results_too_large(MAX_TURN_BYTES)}
         kept = [
-            part if part["type"] != "input_image" or self._fits(len(part["image_url"]) * 3 // 4) else notice
+            part if part["type"] != "input_image" or self._reserve(len(part["image_url"]) * 3 // 4) else notice
             for part in outcome.attachments
         ]
         return replace(outcome, attachments=kept)
 
-    def _fits(self, size: int) -> bool:
-        """Whether *size* bytes are left, which are then used up."""
+    def _reserve(self, size: int) -> bool:
+        """False when fewer than *size* bytes are left."""
         if size > self._left:
             return False
         self._left -= size

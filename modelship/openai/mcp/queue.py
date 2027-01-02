@@ -125,7 +125,7 @@ class CallQueue(CallHandler):
         yield stamp("response.output_item.added", oi, item=item.model_dump(mode="json"))
         yield stamp("response.mcp_call.in_progress", oi, item_id=item.id)
         yield stamp("response.mcp_call_arguments.delta", oi, item_id=item.id, delta=arguments)
-        result = self.budget.charge(await invoke())
+        result = self.budget.cut_to_fit(await invoke())
         if result.error is None:
             item = item.model_copy(update={"arguments": arguments, "output": result.output, "status": "completed"})
             ended = "response.mcp_call.completed"

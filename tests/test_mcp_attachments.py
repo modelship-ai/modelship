@@ -8,7 +8,7 @@ import pytest
 from modelship.infer.base_infer import ContentSupport
 from modelship.infer.infer_config import RawRequestProxy
 from modelship.openai.mcp import result_budget
-from modelship.openai.mcp.attachments import attachment, with_attachments
+from modelship.openai.mcp.attachments import image_or_notice, with_attachments
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.mcp.outcomes import CallOutcome
 from modelship.openai.protocol import ChatCompletionRequest, ResponsesRequest
@@ -60,14 +60,14 @@ class TestAttachment:
     @pytest.mark.parametrize("label", ["IMAGE/PNG", "application/octet-stream"])
     def test_an_image_is_known_by_its_content(self, head, mime_type, label):
         data = base64.b64encode(head).decode()
-        assert attachment(data, label) == {"type": "input_image", "image_url": f"data:{mime_type};base64,{data}"}
+        assert image_or_notice(data, label) == {"type": "input_image", "image_url": f"data:{mime_type};base64,{data}"}
 
     @pytest.mark.parametrize(
         "head", [b"RIFF\n\0\0\0WAVEfmt ", b"BM\x46\0\0\0", b"%PDF-1.4\n%%EOF", b"<svg xmlns=", b""]
     )
     def test_any_other_file_is_a_notice(self, head):
         notice = {"type": "input_text", "text": file_not_supported("image/png")}
-        assert attachment(base64.b64encode(head).decode(), "image/png") == notice
+        assert image_or_notice(base64.b64encode(head).decode(), "image/png") == notice
 
 
 class TestLoop:

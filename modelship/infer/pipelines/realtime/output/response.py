@@ -77,6 +77,11 @@ class _Failure:
     error: RealtimeError
     kind: str
 
+    @property
+    def llm_refused_input(self) -> bool:
+        """False when the LLM or the speech model broke, where the same input can work the next time."""
+        return self.kind != "tts_error" and self.error.type == "invalid_request_error"
+
 
 class _SpeechError(Exception):
     def __init__(self, error: RealtimeError):
@@ -318,6 +323,9 @@ class ActiveResponse:
         failure = failure or self._terminal_failure()
         if failure is not None:
             tracker.finish("error", failure.kind)
+            if failure.llm_refused_input and self._conversation is not None:
+                # the error doesn't name what was refused, and an image the engine can't decode is refused every time
+                self._conversation.replace_tool_images_with_notices()
             await self._send(error_event(failure.error))
             error = {"type": failure.error.type, "code": failure.error.code}
             await self._end("failed", StatusDetails(type="failed", error=error))
@@ -493,8 +501,6 @@ class ActiveResponse:
                 await self._item_done(item)
         self.response.status = status
         self.response.status_details = details
-        if status == "failed" and self._conversation is not None:
-            self._conversation.drop_images()
         await self._send(response_event("response.done", self.response))
         if self._run_calls is not None:
             self._run_calls(calls)

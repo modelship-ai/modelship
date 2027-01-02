@@ -112,7 +112,7 @@ def normalize_chat_messages(
         validated: list[dict] = []
         all_text = True
         if out.get("role") == "tool" and not supports_image:
-            content = [_notice_if_image(part) for part in content]
+            content = _replace_images_with_notices(content)
         for part_idx, part in enumerate(content):
             where = f"messages[{idx}].content[{part_idx}]"
             v = _validate_part(part, where, supports_image=supports_image, supports_audio=supports_audio)
@@ -130,10 +130,9 @@ def normalize_chat_messages(
     return normalized
 
 
-def _notice_if_image(part: Any) -> Any:
-    if isinstance(part, dict) and part.get("type") in _IMAGE_TYPES:
-        return {"type": "text", "text": file_not_supported("image")}
-    return part
+def _replace_images_with_notices(content: list[Any]) -> list[Any]:
+    notice = {"type": "text", "text": file_not_supported("image")}
+    return [notice if isinstance(part, dict) and part.get("type") in _IMAGE_TYPES else part for part in content]
 
 
 def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audio: bool) -> dict | None:

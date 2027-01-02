@@ -23,8 +23,8 @@ _IMAGE_STARTS = {
 }
 
 
-def attachment(data: str, label: str) -> dict[str, Any]:
-    """The part for the file whose base64 is *data*: an image, or a notice naming *label*, the type the tool gave it."""
+def image_or_notice(data: str, label: str) -> dict[str, Any]:
+    """The content part for a file, given its base64 *data* and *label*, the type the tool gave it."""
     for mime_type, start in _IMAGE_STARTS.items():
         if start.match(data):
             return {"type": "input_image", "image_url": f"data:{mime_type};base64,{data}"}
@@ -43,4 +43,4 @@ def without_attachments(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{key: value for key, value in item.items() if key != "attachments"} for item in items]
 
 
-__all__ = ["CallAttachments", "attachment", "with_attachments", "without_attachments"]
+__all__ = ["CallAttachments", "image_or_notice", "with_attachments", "without_attachments"]

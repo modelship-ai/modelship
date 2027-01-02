@@ -182,7 +182,7 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
                 content = _text_of(error)
             else:
                 content = _tool_result_to_chat(
-                    output_for_model(item.get("output") or "", item.get("attachments") or [])
+                    output_with_attachments(item.get("output") or "", item.get("attachments") or [])
                 )
             messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
         elif itype == "mcp_approval_request":
@@ -310,9 +310,8 @@ def _content_to_chat(content: str | list[dict[str, Any]] | None) -> str | list[d
     return parts
 
 
-def output_for_model(output: str, attachments: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
-    """What the model is given for an MCP call: the *output* the client gets, then the *attachments* it doesn't
-    (``mcp/attachments.py``)."""
+def output_with_attachments(output: str, attachments: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """What the model is given for an MCP call."""
     if not attachments:
         return output
     return [{"type": "input_text", "text": output}, *attachments] if output else attachments
