@@ -9,13 +9,13 @@ permissions:
 
 jobs:
   probe:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        file: [crash_recovery_integration, responses_integration, vllm_integration, client_disconnect_integration]
-        n: [1, 2, 3]
+        file: [crash_recovery_integration, responses_integration, vllm_integration, client_disconnect_integration, audio_integration, realtime_integration]
+        n: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
