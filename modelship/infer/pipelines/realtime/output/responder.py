@@ -10,7 +10,7 @@ from modelship.infer.pipelines.realtime.calls import PipelineCalls
 from modelship.infer.pipelines.realtime.conversation import Conversation
 from modelship.infer.pipelines.realtime.items import audio_in_item, missing_item
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
-from modelship.infer.pipelines.realtime.mcp.turn import McpTurn, no_such_tool
+from modelship.infer.pipelines.realtime.mcp.response_tools import ResponseMcpTools, no_such_tool
 from modelship.infer.pipelines.realtime.output.llm_call import LlmCall
 from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.infer.pipelines.realtime.output.response import ActiveResponse, RunCalls, Send
@@ -86,7 +86,7 @@ class Responder:
         assert llm is not None
         max_output_tokens = params.max_output_tokens or state.max_output_tokens or "inf"
         # tools the response gives replace the session's, MCP tools included
-        mcp = McpTurn(self._listings) if params.tools is None else None
+        mcp = ResponseMcpTools(self._listings) if params.tools is None else None
         fields = self._request_fields(params, max_output_tokens, mcp)
         if isinstance(fields, RealtimeError):
             return fields
@@ -115,7 +115,7 @@ class Responder:
         )
 
     def _request_fields(
-        self, params: ResponseParams, max_output_tokens: int | str, mcp: McpTurn | None
+        self, params: ResponseParams, max_output_tokens: int | str, mcp: ResponseMcpTools | None
     ) -> dict[str, Any] | RealtimeError:
         """The LLM request's fields but its model and input: the response's own settings, else the session's, with
         the functions *mcp* offers; or why they can't be sent."""

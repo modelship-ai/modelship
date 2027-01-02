@@ -16,7 +16,7 @@ from typing import Any, Literal
 from modelship.infer.pipelines.realtime.calls import Answer
 from modelship.infer.pipelines.realtime.conversation import Conversation
 from modelship.infer.pipelines.realtime.mcp.calls import PendingCall
-from modelship.infer.pipelines.realtime.mcp.turn import McpTurn
+from modelship.infer.pipelines.realtime.mcp.response_tools import ResponseMcpTools
 from modelship.infer.pipelines.realtime.output.speech import Speech
 from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
 from modelship.logging import get_logger
@@ -243,7 +243,7 @@ class ActiveResponse:
         conversation: Conversation | None,
         send: Send,
         voice: TtsVoice | None = None,
-        mcp: McpTurn | None = None,
+        mcp: ResponseMcpTools | None = None,
         run_calls: RunCalls | None = None,
     ):
         self.response = response
