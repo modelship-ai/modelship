@@ -1,0 +1,106 @@
+name: CPU integration
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
+  pull_request:
+    paths: [".github/workflows/integration.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A merge during a run waits for it; of several waiting, only the newest runs.
+concurrency:
+  group: cpu-integration-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_HTTP_RETRIES: 10
+  UV_HTTP_TIMEOUT: 120
+  UV_CONCURRENT_DOWNLOADS: 4
+
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    outputs:
+      files: ${{ steps.list.outputs.files }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every test in the files left out needs a GPU or starts vLLM's engine (see "Run tests").
+      - name: List the test files
+        id: list
+        run: |
+          files=$(grep -lE '^\s*(@pytest\.mark\.integration|pytestmark.*mark\.integration)' tests/test_*.py \
+            | grep -vE 'test_(audio_integration|diffusers_integration|fractional_gpu_sharing|vllm_integration|vulkan_probe)\.py' \
+            | xargs -n1 basename -s .py | jq -Rnc '[inputs]')
+          echo "files=$files" | tee -a "$GITHUB_OUTPUT"
+
+  integration:
+    needs: files
+    name: ${{ matrix.file }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # leaves runners for the other workflows
+      max-parallel: 12
+      matrix:
+        file: ${{ fromJSON(needs.files.outputs.files) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+
+      # Tests that need a Redis server start their own.
+      - name: Install Redis
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq redis-server
+          sudo systemctl stop redis-server
+
+      - name: Install dependencies
+        run: make sync VARIANT=cpu ENV=base
+
+      - name: Bootstrap mship
+        run: make bootstrap VARIANT=cpu EXTRA_LOADERS="${{ startsWith(matrix.file, 'test_vllm_') && 'vllm' || '' }}"
+
+      # vLLM crashes loading Qwen3.5 on the runners without AVX-512, and GitHub hands those out at random, so the
+      # tests that start its engine are left out. The test_vllm_* files only use its parsers.
+      - name: Run tests
+        env:
+          UV_NO_SYNC: "1"
+          # The test models reserve up to 6 CPUs each; the runner has 4, and Ray only counts them.
+          MSHIP_NODE_NUM_CPUS: "10"
+          MARK: ${{ startsWith(matrix.file, 'test_vllm_') && 'vllm' || 'not vllm' }}
+        run: |
+          set -o pipefail
+          make integration VARIANT=cpu MARK="$MARK" ARGS="tests/${{ matrix.file }}.py --durations=15 --basetemp=$RUNNER_TEMP/pytest" \
+            | tee "$RUNNER_TEMP/output.txt"
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.file }}"
+            echo '```'
+            grep -E '^(FAILED|ERROR|SKIPPED) |^=+ .*(passed|failed|error|skipped).* in ' "$RUNNER_TEMP/output.txt" || echo "no result"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect logs
+        if: failure()
+        run: |
+          free -m; df -h /; sudo dmesg | grep -i 'out of memory' || true
+          cd "$RUNNER_TEMP" && find pytest -name '*.log' -size -20M -print0 | tar czf logs.tgz --null -T -
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ matrix.file }}
+          path: ${{ runner.temp }}/logs.tgz
+          retention-days: 7
