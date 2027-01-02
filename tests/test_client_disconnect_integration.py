@@ -8,12 +8,12 @@ import httpx
 import pytest
 from websockets.sync.client import connect
 
-from tests.conftest import GATEWAY_APP, MODEL_CONFIGS, OPENAI_API_BASE, VLLM_TEXT_ONLY, kill_replicas, wait_replaced
+from tests.conftest import GATEWAY_APP, MODEL_CONFIGS, OPENAI_API_BASE, kill_replicas, wait_replaced
 from tests.test_cluster_join import _poll
 from tests.test_dropped_request_integration import _replica
 from tests.test_llama_server_integration import _llama_server
 
-VLLM = {**MODEL_CONFIGS["chat-capable"], "vllm_engine_kwargs": {**VLLM_TEXT_ONLY, "max_model_len": 32768}}
+VLLM = {**MODEL_CONFIGS["chat-capable"], "vllm_engine_kwargs": {"max_model_len": 32768}}
 # Repeats PROMPT up to max_tokens; the 0.5B test model stops after a few tokens.
 LLAMA = {
     "name": "chat-llama-server-1b",

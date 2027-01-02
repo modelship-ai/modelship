@@ -441,22 +441,16 @@ def _vllm_num_gpus(share: float) -> float:
     return share if not MSHIP_BIN or bootstrapped_variant() == "cuda" else 0
 
 
-# For the tests that send no image: loading Qwen3.5, vLLM encodes the largest image it takes, ~6 min on a CPU.
-VLLM_TEXT_ONLY = {"limit_mm_per_prompt": {"image": 0, "video": 0}}
-
 MODEL_CONFIGS: dict[str, dict] = {
     "chat-capable": {
         "name": "chat-capable",
-        "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "usecase": "generate",
         "loader": "vllm",
         # num_gpus is also wired into vllm's gpu_memory_utilization; 0.1 leaves no room for KV cache
         "num_gpus": _vllm_num_gpus(0.5),
         "vllm_engine_kwargs": {
-            **VLLM_TEXT_ONLY,
             "max_model_len": 2048,
-            # Qwen3.5 thinks unless the template is told not to; chat-reasoning is the one that does.
-            "default_chat_template_kwargs": {"enable_thinking": False},
         },
     },
     "chat-prefix-cache": {
@@ -473,12 +467,11 @@ MODEL_CONFIGS: dict[str, dict] = {
     "chat-reasoning": {
         "name": "chat-reasoning",
         # Qwen3-0.6B natively emits <think>...</think>; max_model_len is bumped for reasoning headroom.
-        "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
+        "model": "Qwen/Qwen3-0.6B",
         "usecase": "generate",
         "loader": "vllm",
         "num_gpus": _vllm_num_gpus(0.5),
         "vllm_engine_kwargs": {
-            **VLLM_TEXT_ONLY,
             "max_model_len": 4096,
             # Qwen3.5 answers without thinking unless the template is told to.
             "default_chat_template_kwargs": {"enable_thinking": True},
@@ -488,13 +481,12 @@ MODEL_CONFIGS: dict[str, dict] = {
     },
     "chat-vlm": {
         "name": "chat-vlm",
-        "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
+        "model": "Qwen/Qwen3-VL-2B-Instruct",
         "usecase": "generate",
         "loader": "vllm",
         "num_gpus": _vllm_num_gpus(1),
         "vllm_engine_kwargs": {
             "max_model_len": 8192,
-            "default_chat_template_kwargs": {"enable_thinking": False},
             "limit_mm_per_prompt": {"image": 2},
             "mm_processor_kwargs": {"min_pixels": 50176, "max_pixels": 200704},
         },
