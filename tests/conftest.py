@@ -26,7 +26,7 @@ from modelship.deploy.serve_utils import local_ray_clusters
 from modelship.utils.loader_envs import OPTIONAL_LOADERS
 from modelship.utils.model_flags import GENERATED_MODEL_ARGS
 from openai import OpenAI
-from tests.bootstrapped_envs import ParserDetector, require_loader_env
+from tests.bootstrapped_envs import ParserDetector, bootstrapped_variant, require_loader_env
 from tests.cluster_record import ClusterRecord, stop_leftover_cluster
 from tests.environments import ignored_here
 from tests.model_downloads import ensure_models
@@ -435,6 +435,15 @@ RED_IMAGE_DATA_URI = (
     "AAAASUVORK5CYII="
 )
 
+
+def _vllm_num_gpus(share: float) -> float:
+    """A vLLM test model's `num_gpus`: *share* on a CUDA install, 0 on any other, whose vLLM runs on the CPU only."""
+    return share if not MSHIP_BIN or bootstrapped_variant() == "cuda" else 0
+
+
+# For the tests that send no image: loading Qwen3.5, vLLM encodes the largest image it takes, ~6 min on a CPU.
+VLLM_TEXT_ONLY = {"limit_mm_per_prompt": {"image": 0, "video": 0}}
+
 MODEL_CONFIGS: dict[str, dict] = {
     "chat-capable": {
         "name": "chat-capable",
@@ -442,8 +451,9 @@ MODEL_CONFIGS: dict[str, dict] = {
         "usecase": "generate",
         "loader": "vllm",
         # num_gpus is also wired into vllm's gpu_memory_utilization; 0.1 leaves no room for KV cache
-        "num_gpus": 0.5,
+        "num_gpus": _vllm_num_gpus(0.5),
         "vllm_engine_kwargs": {
+            **VLLM_TEXT_ONLY,
             "max_model_len": 2048,
             # Qwen3.5 thinks unless the template is told not to; chat-reasoning is the one that does.
             "default_chat_template_kwargs": {"enable_thinking": False},
@@ -456,7 +466,7 @@ MODEL_CONFIGS: dict[str, dict] = {
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "usecase": "generate",
         "loader": "vllm",
-        "num_gpus": 0.5,
+        "num_gpus": _vllm_num_gpus(0.5),
         "vllm_engine_kwargs": {
             "max_model_len": 2048,
         },
@@ -467,8 +477,9 @@ MODEL_CONFIGS: dict[str, dict] = {
         "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
         "usecase": "generate",
         "loader": "vllm",
-        "num_gpus": 0.5,
+        "num_gpus": _vllm_num_gpus(0.5),
         "vllm_engine_kwargs": {
+            **VLLM_TEXT_ONLY,
             "max_model_len": 4096,
             # Qwen3.5 answers without thinking unless the template is told to.
             "default_chat_template_kwargs": {"enable_thinking": True},
@@ -481,7 +492,7 @@ MODEL_CONFIGS: dict[str, dict] = {
         "model": "cyankiwi/Qwen3.5-4B-AWQ-4bit",
         "usecase": "generate",
         "loader": "vllm",
-        "num_gpus": 1,
+        "num_gpus": _vllm_num_gpus(1),
         "vllm_engine_kwargs": {
             "max_model_len": 8192,
             "default_chat_template_kwargs": {"enable_thinking": False},
@@ -607,7 +618,7 @@ MODEL_CONFIGS: dict[str, dict] = {
         "model": "nomic-ai/nomic-embed-text-v1.5",
         "usecase": "embed",
         "loader": "vllm",
-        "num_gpus": 0.15,
+        "num_gpus": _vllm_num_gpus(0.15),
         "vllm_engine_kwargs": {
             "trust_remote_code": True,
         },
@@ -649,7 +660,7 @@ MODEL_CONFIGS: dict[str, dict] = {
         "model": "openai/whisper-tiny",
         "usecase": "transcription",
         "loader": "vllm",
-        "num_gpus": 0.15,
+        "num_gpus": _vllm_num_gpus(0.15),
         "vllm_engine_kwargs": {
             "trust_remote_code": True,
         },

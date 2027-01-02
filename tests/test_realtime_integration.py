@@ -285,9 +285,7 @@ class TestAConversationPastTheContext:
         params=[
             pytest.param((FORCING_LLM, 4096), marks=pytest.mark.llama_server, id="llama_server"),
             # its prefix cache is on, which the ratio is for
-            pytest.param(
-                (MODEL_CONFIGS["chat-prefix-cache"], 2048), marks=[pytest.mark.vllm, pytest.mark.cuda], id="vllm"
-            ),
+            pytest.param((MODEL_CONFIGS["chat-prefix-cache"], 2048), marks=pytest.mark.vllm, id="vllm"),
         ],
     )
     def context(self, request, model_deployer, tmp_path_factory):
@@ -361,8 +359,8 @@ class TestAConversationPastTheContext:
         assert max(read) <= 1200 + 300, read
         for i in range(1, len(read)):
             if i not in shorter:
-                # vLLM caches whole blocks of 64 tokens
-                assert usages[i]["input_token_details"]["cached_tokens"] >= read[i - 1] - 80, (i, usages)
+                # vLLM caches whole blocks: 64 tokens on a GPU, 128 on the CPU
+                assert usages[i]["input_token_details"]["cached_tokens"] >= read[i - 1] - 128, (i, usages)
 
     def test_disabled_fails_the_response_and_the_session_goes_on(self, context):
         with connect(f"{REALTIME}?model=disabled", open_timeout=30) as ws:
