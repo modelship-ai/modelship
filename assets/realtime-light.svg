@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 545" width="1180" height="545" role="img" aria-label="Modelship realtime diagram" font-family="Helvetica, Arial, sans-serif">
+  <title>Modelship realtime sessions</title>
+  <desc>An app or device sends audio over a WebSocket to the gateway's /v1/realtime, which relays the session to a realtime pipeline. The pipeline finds each turn, transcribes it with a speech-to-text model, answers with a chat model and speaks the answer with a text-to-speech model, sending the audio back. Client functions run in the app; MCP tools run through the Responses app.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0B2545"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0E7C86"/>
+    </marker>
+  </defs>
+  <rect x="20" y="185" width="180" height="120" rx="10" fill="none" stroke="#0B2545" stroke-width="2"/>
+  <text x="110" y="222" text-anchor="middle" font-size="15" font-weight="700" fill="#0B2545">Your app or device</text>
+  <text x="110" y="250" text-anchor="middle" font-size="12" fill="#4A6B8A">OpenAI SDK · Agents SDK</text>
+  <text x="110" y="268" text-anchor="middle" font-size="12" fill="#4A6B8A">Pipecat · LiveKit</text>
+  <text x="110" y="286" text-anchor="middle" font-size="12" fill="#4A6B8A">or your own</text>
+  <rect x="300" y="185" width="130" height="120" rx="10" fill="none" stroke="#0B2545" stroke-width="2"/>
+  <text x="365" y="232" text-anchor="middle" font-size="17" font-weight="700" fill="#0B2545">Gateway</text>
+  <text x="365" y="254" text-anchor="middle" font-size="12" fill="#0B2545">/v1/realtime</text>
+  <text x="365" y="274" text-anchor="middle" font-size="11" fill="#4A6B8A">relays the session</text>
+  <line x1="200" y1="222" x2="298" y2="222" stroke="#0B2545" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="298" y1="268" x2="200" y2="268" stroke="#0E7C86" stroke-width="2" marker-end="url(#arrow-accent)"/>
+  <line x1="430" y1="222" x2="478" y2="222" stroke="#0B2545" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="478" y1="268" x2="430" y2="268" stroke="#0E7C86" stroke-width="2" marker-end="url(#arrow-accent)"/>
+  <text x="250" y="212" text-anchor="middle" font-size="11" fill="#4A6B8A">your voice</text>
+  <text x="250" y="286" text-anchor="middle" font-size="11" fill="#0E7C86">spoken answer</text>
+  <rect x="480" y="30" width="310" height="460" rx="14" fill="none" stroke="#0B2545" stroke-width="2"/>
+  <text x="635" y="60" text-anchor="middle" font-size="18" font-weight="700" fill="#0B2545">Realtime pipeline</text>
+  <text x="635" y="82" text-anchor="middle" font-size="11.5" fill="#4A6B8A">keeps the session and its conversation</text>
+  <text x="635" y="99" text-anchor="middle" font-size="11.5" fill="#4A6B8A">no CPU or GPU of its own</text>
+  <rect x="500" y="130" width="270" height="52" rx="6" fill="none" stroke="#4A6B8A" stroke-width="1.5"/>
+  <text x="635" y="152" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0B2545">1 · Find the turn</text>
+  <text x="635" y="170" text-anchor="middle" font-size="11" fill="#4A6B8A">wake word (optional) · server or semantic VAD</text>
+  <rect x="500" y="200" width="270" height="52" rx="6" fill="none" stroke="#4A6B8A" stroke-width="1.5"/>
+  <text x="635" y="222" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0B2545">2 · Transcribe</text>
+  <text x="635" y="240" text-anchor="middle" font-size="11" fill="#4A6B8A">as you speak, with a streaming model</text>
+  <rect x="500" y="270" width="270" height="52" rx="6" fill="none" stroke="#4A6B8A" stroke-width="1.5"/>
+  <text x="635" y="292" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0B2545">3 · Answer</text>
+  <text x="635" y="310" text-anchor="middle" font-size="11" fill="#4A6B8A">talk over it and it stops</text>
+  <rect x="500" y="340" width="270" height="52" rx="6" fill="none" stroke="#4A6B8A" stroke-width="1.5"/>
+  <text x="635" y="362" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0B2545">4 · Speak</text>
+  <text x="635" y="380" text-anchor="middle" font-size="11" fill="#4A6B8A">sentence by sentence, as the answer streams</text>
+  <rect x="500" y="420" width="270" height="52" rx="6" fill="none" stroke="#0E7C86" stroke-width="2"/>
+  <text x="635" y="442" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0E7C86">Tool calls</text>
+  <text x="635" y="460" text-anchor="middle" font-size="11" fill="#4A6B8A">your functions run in your app</text>
+  <rect x="880" y="160" width="290" height="250" rx="12" fill="none" stroke="#4A6B8A" stroke-width="1.75" stroke-dasharray="5 4"/>
+  <text x="1025" y="183" text-anchor="middle" font-size="13" font-weight="600" fill="#0B2545">Your models · GPU or CPU</text>
+  <rect x="900" y="200" width="250" height="52" rx="6" fill="none" stroke="#4A6B8A" stroke-width="1.5"/>
+  <text x="1025" y="222" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0B2545">Speech-to-text</text>
+  <text x="1025" y="240" text-anchor="middle" font-size="11" fill="#4A6B8A">Parakeet · Whisper</text>
+  <rect x="900" y="270" width="250" height="52" rx="6" fill="none" stroke="#4A6B8A" stroke-width="1.5"/>
+  <text x="1025" y="292" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0B2545">Chat model</text>
+  <text x="1025" y="310" text-anchor="middle" font-size="11" fill="#4A6B8A">llama.cpp · vLLM</text>
+  <rect x="900" y="340" width="250" height="52" rx="6" fill="none" stroke="#4A6B8A" stroke-width="1.5"/>
+  <text x="1025" y="362" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0B2545">Text-to-speech</text>
+  <text x="1025" y="380" text-anchor="middle" font-size="11" fill="#4A6B8A">Kokoro</text>
+  <line x1="770" y1="226" x2="898" y2="226" stroke="#0B2545" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="835" y="218" text-anchor="middle" font-size="11" fill="#4A6B8A">audio → text</text>
+  <line x1="770" y1="296" x2="898" y2="296" stroke="#0B2545" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="835" y="288" text-anchor="middle" font-size="11" fill="#4A6B8A">text → text</text>
+  <line x1="770" y1="366" x2="898" y2="366" stroke="#0B2545" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="835" y="358" text-anchor="middle" font-size="11" fill="#4A6B8A">text → audio</text>
+  <rect x="900" y="420" width="250" height="52" rx="6" fill="none" stroke="#0E7C86" stroke-width="2"/>
+  <text x="1025" y="442" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0E7C86">Responses app → MCP servers</text>
+  <text x="1025" y="460" text-anchor="middle" font-size="11" fill="#4A6B8A">with approval where you require it</text>
+  <line x1="770" y1="446" x2="898" y2="446" stroke="#0E7C86" stroke-width="2" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+  <text x="835" y="438" text-anchor="middle" font-size="11" fill="#0E7C86">MCP tools</text>
+  <text x="590" y="525" text-anchor="middle" font-size="13" fill="#4A6B8A">Speech to speech over OpenAI's Realtime API, on your own models.</text>
+</svg>
