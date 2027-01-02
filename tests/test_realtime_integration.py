@@ -285,7 +285,9 @@ class TestAConversationPastTheContext:
         params=[
             pytest.param((FORCING_LLM, 4096), marks=pytest.mark.llama_server, id="llama_server"),
             # its prefix cache is on, which the ratio is for
-            pytest.param((MODEL_CONFIGS["chat-prefix-cache"], 2048), marks=pytest.mark.vllm, id="vllm"),
+            pytest.param(
+                (MODEL_CONFIGS["chat-prefix-cache"], 2048), marks=[pytest.mark.vllm, pytest.mark.cuda], id="vllm"
+            ),
         ],
     )
     def context(self, request, model_deployer, tmp_path_factory):
