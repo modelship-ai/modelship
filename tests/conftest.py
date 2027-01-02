@@ -461,8 +461,7 @@ MODEL_CONFIGS: dict[str, dict] = {
     },
     "chat-prefix-cache": {
         "name": "chat-prefix-cache",
-        # Attention only: vLLM keeps the prefix cache off or unusable for a hybrid model (Qwen3.5), and the
-        # identity-scoped prefix cache test needs real hits.
+        # Attention only, so vLLM caches small blocks and short prompts get hits; a hybrid model's (Qwen3.5) are 640 tokens.
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "usecase": "generate",
         "loader": "vllm",
