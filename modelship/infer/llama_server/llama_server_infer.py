@@ -553,7 +553,7 @@ def _build_payload(
         {
             ("reasoning_content" if key == "reasoning" else key): value
             for key, value in message.items()
-            if key != "reasoning" or value is not None
+            if value is not None or key not in ("reasoning", "reasoning_content")
         }
         for message in messages
     ]
