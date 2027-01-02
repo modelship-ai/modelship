@@ -1,0 +1,31 @@
+name: vLLM small model probe (temporary)
+
+on:
+  push:
+    branches: [ci/vllm-small-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [crash_recovery_integration, responses_integration, vllm_integration, client_disconnect_integration]
+        n: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - run: |
+          echo "PROBE cpu $(lscpu | sed -n 's/^Model name: *//p') | avx512 $(grep -qm1 avx512f /proc/cpuinfo && echo yes || echo no)"
+          make sync VARIANT=cpu ENV=base
+          make bootstrap VARIANT=cpu EXTRA_LOADERS=vllm
+      - env:
+          UV_NO_SYNC: "1"
+          MSHIP_NODE_NUM_CPUS: "10"
+        run: make integration VARIANT=cpu MARK=vllm ARGS="tests/test_${{ matrix.file }}.py --durations=8 --basetemp=$RUNNER_TEMP/pytest"
