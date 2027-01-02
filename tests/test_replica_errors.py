@@ -59,6 +59,10 @@ class _FailingInfer:
     def __init__(self, exc: BaseException):
         self._exc = exc
 
+    def context_length(self):
+        # the one method replicas call that isn't async
+        raise self._exc
+
     def __getattr__(self, name):
         async def fail(*_args, **_kwargs):
             raise self._exc

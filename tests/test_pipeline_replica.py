@@ -228,6 +228,7 @@ class TestRefusals:
         assert [item async for item in base.generate(MagicMock(), MagicMock())] == [chat_not_allowed()]
         assert [item async for item in base.speak(MagicMock(), MagicMock())] == [action_not_supported()]
         assert await base.stt_capabilities() is None
+        assert await base.context_length() is None
 
     @pytest.mark.asyncio
     async def test_a_streamed_transcription_outside_the_usecase_is_refused(self):

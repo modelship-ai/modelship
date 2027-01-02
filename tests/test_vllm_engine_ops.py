@@ -22,6 +22,7 @@ from vllm.entrypoints.generate.base.protocol import DeltaToolCall as VllmDeltaTo
 from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionRequest as VllmChatCompletionRequest,
 )
+from vllm.exceptions import VLLMValidationError as VllmValidationError
 from vllm.parser import Parser as VllmParser
 from vllm.parser import ParserManager as VllmParserManager
 from vllm.renderers.online_renderer import OnlineRenderer as VllmOnlineRenderer
@@ -29,6 +30,7 @@ from vllm.tokenizers import TokenizerLike as VllmTokenizerLike
 
 from modelship.infer import engine_stats
 from modelship.infer.vllm import engine_ops
+from modelship.infer.vllm.vllm_infer import _to_error_response
 from modelship.openai.protocol import ChatCompletionRequest
 
 
@@ -712,6 +714,17 @@ class TestVllmParserAcceptsOurRequest:
             assert content is None
             assert tool_calls is not None and len(tool_calls) == 1
             assert tool_calls[0].name == "get_weather"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("words", [5_000, 200_000])
+    async def test_a_prompt_longer_than_the_context_is_marked(self, words):
+        """By its tokens, or by its characters alone when they are far too many."""
+        render, _ = self._build_render("Qwen/Qwen3-0.6B")
+        request = self._tool_request(messages=[{"role": "user", "content": "sea " * words}])
+        with pytest.raises(VllmValidationError) as refused:
+            await engine_ops.render_and_params(render, request)
+        assert _to_error_response(refused.value)._prompt_too_long
+        assert not _to_error_response(VllmValidationError("No.", parameter="tools"))._prompt_too_long
 
     @pytest.mark.asyncio
     async def test_a_message_reasoning_is_in_the_prompt_while_its_tool_call_is_answered(self):

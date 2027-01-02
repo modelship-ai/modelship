@@ -29,6 +29,8 @@ class ErrorResponse(OpenAIBaseModel):
     # outside `error` because OpenAI's spec has no HTTP status field on the
     # error object — the spec exposes status purely via the HTTP layer.
     _http_status: int = PrivateAttr(default=500)
+    # the engine refused a prompt longer than its context; for a realtime session, never sent to a client
+    _prompt_too_long: bool = PrivateAttr(default=False)
 
 
 def create_error_response(
@@ -37,6 +39,7 @@ def create_error_response(
     status_code: HTTPStatus | int = HTTPStatus.BAD_REQUEST,
     param: str | None = None,
     code: str | None = None,
+    prompt_too_long: bool = False,
 ) -> ErrorResponse:
     if isinstance(message, InvalidRequestError):
         message, param, code = message.message, message.param, message.code
@@ -65,6 +68,7 @@ def create_error_response(
         )
     )
     resp._http_status = int(status_code)
+    resp._prompt_too_long = prompt_too_long
     return resp
 
 

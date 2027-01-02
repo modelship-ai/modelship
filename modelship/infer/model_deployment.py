@@ -194,6 +194,11 @@ class ModelDeployment(DeploymentBase):
         async for item in self._serve(call, run, EMBEDDING_DURATION_SECONDS):
             yield item
 
+    async def context_length(self) -> int | None:
+        """Tokens one request's prompt and output share; None when unknown."""
+        with replica_errors():
+            return self.infer.context_length()
+
     async def stt_capabilities(self) -> SttCapabilities | None:
         """What this model can do as speech to text; None when it doesn't transcribe."""
         with replica_errors():

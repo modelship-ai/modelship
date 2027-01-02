@@ -71,9 +71,12 @@ USAGE = UsageInfo(
 )
 
 
-def _answer(*text: str, reasoning: str | None = None, finish: str | None = "stop", fail: bool = False):
+def _answer(
+    *text: str, reasoning: str | None = None, finish: str | None = "stop", fail: bool = False, tokens: int | None = None
+):
     """A script: the Responses events a loader streams for an answer of *text*. With *finish* None the answer
-    never ends, until the call is cancelled."""
+    never ends, until the call is cancelled. *tokens* is the total its usage counts."""
+    usage = USAGE if tokens is None else USAGE.model_copy(update={"total_tokens": tokens})
 
     def script(request: ResponsesRequest) -> list:
         translator = ResponsesStreamTranslator(request)
@@ -85,7 +88,7 @@ def _answer(*text: str, reasoning: str | None = None, finish: str | None = "stop
         if fail:
             return events + list(translator.fail("engine died", "server_error"))
         if finish is not None:
-            events += translator.process(_chunk(finish_reason=finish, usage=USAGE))
+            events += translator.process(_chunk(finish_reason=finish, usage=usage))
             events += translator.finish()
         return events
 
@@ -93,11 +96,18 @@ def _answer(*text: str, reasoning: str | None = None, finish: str | None = "stop
     return script
 
 
-class _Llm:
-    """The model "qwen", answering each call with the next script and recording the calls."""
+TOO_LONG = "The prompt is longer than the context."
 
-    def __init__(self, *scripts):
+
+class _Llm:
+    """The model "qwen", answering each call with the next script and recording the calls. It refuses a prompt of more
+    than *room* input items, and says its context is *context* tokens long."""
+
+    def __init__(self, *scripts, room: int = 1000, context: int | None = None):
         self.scripts = list(scripts)
+        self.room = room
+        self.context = context
+        self.refused = 0
         self.requests: list[ResponsesRequest] = []
         self.sessions: list[str] = []
         self.started = 0
@@ -107,6 +117,9 @@ class _Llm:
     def respond(self, model: str, request: ResponsesRequest, session_id: str):
         if model != "qwen":
             return None
+        if len(request.input) > self.room:
+            self.refused += 1
+            return self._answer([create_error_response(TOO_LONG, prompt_too_long=True)], endless=False)
         self.requests.append(request)
         self.sessions.append(session_id)
         script = self.scripts.pop(0)
@@ -253,6 +266,9 @@ class _Calls(PipelineCalls):
 
     def respond(self, model: str, request: ResponsesRequest, session_id: str):
         return self.llm.respond(model, request, session_id) if self.llm is not None else None
+
+    async def context_length(self, model: str) -> int | None:
+        return self.llm.context if self.llm is not None else None
 
     async def stt_capabilities(self, model: str) -> SttCapabilities | None:
         self.asked.append(model)
@@ -1047,6 +1063,159 @@ def _tool_call(name: str, *arguments: str):
     return script
 
 
+def _texts(request: ResponsesRequest) -> list[str]:
+    assert isinstance(request.input, list)
+    return ["".join(part["text"] for part in item["content"]) for item in request.input]
+
+
+class TestTruncation:
+    """A conversation too long for the LLM, whose context takes a prompt of `_Llm.room` input items."""
+
+    def _session(self, llm: _Llm, truncation: object = None):
+        defaults = {} if truncation is None else {"truncation": truncation}
+        pipeline = {**REALTIME, "session_defaults": defaults}
+        return _client(_route(pipeline), llm=llm).websocket_connect("/v1/realtime?model=assistant")
+
+    def _turns(self, ws, *questions: str) -> list[dict]:
+        """Each question's events."""
+        answers = []
+        for question in questions:
+            _say(ws, question)
+            ws.send_json({"type": "response.create"})
+            answers.append(_until(ws, "response.done"))
+        return answers
+
+    def test_auto_drops_the_oldest_turns_once_and_never_brings_them_back(self):
+        llm = _Llm(*(_answer(f"a{i}") for i in range(1, 5)), room=4)
+        with self._session(llm) as ws:
+            assert _open(ws)["truncation"] == "auto"
+            answers = self._turns(ws, "q1", "q2", "q3")
+            llm.room = 1000
+            self._turns(ws, "q4")
+        assert [_texts(request) for request in llm.requests] == [
+            ["q1"],
+            ["q1", "a1", "q2"],
+            ["q2", "a2", "q3"],
+            ["q2", "a2", "q3", "a3", "q4"],
+        ]
+        # the client hears nothing of the refusal
+        assert llm.refused == 1
+        assert answers[-1][-1]["response"]["status"] == "completed"
+        assert "error" not in [event["type"] for event in answers[-1]]
+
+    def test_auto_drops_before_the_answer_would_run_out_of_context(self):
+        # 875 of the 1000 tokens are the limit
+        llm = _Llm(_answer("a1", tokens=500), _answer("a2", tokens=900), _answer("a3"), context=1000)
+        with self._session(llm) as ws:
+            _open(ws)
+            self._turns(ws, "q1", "q2", "q3")
+        assert [_texts(request) for request in llm.requests] == [["q1"], ["q1", "a1", "q2"], ["q2", "a2", "q3"]]
+        assert llm.refused == 0
+
+    def test_a_ratio_drops_nothing_more_until_the_limit_is_reached_again(self):
+        llm = _Llm(*(_answer(f"a{i}", tokens=tokens) for i, tokens in enumerate((40, 80, 120, 40, 80), start=1)))
+        ratio = {"type": "retention_ratio", "retention_ratio": 0.2, "token_limits": {"post_instructions": 100}}
+        with self._session(llm, ratio) as ws:
+            assert _open(ws)["truncation"] == ratio
+            self._turns(ws, "q1", "q2", "q3", "q4", "q5")
+        assert [_texts(request) for request in llm.requests] == [
+            ["q1"],
+            ["q1", "a1", "q2"],
+            ["q1", "a1", "q2", "a2", "q3"],
+            ["q4"],
+            ["q4", "a4", "q5"],
+        ]
+
+    def test_disabled_fails_the_response_and_the_session_goes_on(self):
+        llm = _Llm(_answer("a1"), _answer("a2"), room=2)
+        with self._session(llm, "disabled") as ws:
+            _open(ws)
+            _, failed = self._turns(ws, "q1", "q2")
+            ws.send_json({"type": "session.update", "session": {"truncation": "auto"}})
+            assert ws.receive_json()["session"]["truncation"] == "auto"
+            self._turns(ws, "q3")
+        assert failed[-1]["response"]["status"] == "failed"
+        assert [event["error"]["message"] for event in failed if event["type"] == "error"] == [TOO_LONG]
+        # both unanswered questions go out while they fit
+        assert [_texts(request) for request in llm.requests] == [["q1"], ["q2", "q3"]]
+
+    def test_a_last_message_too_long_by_itself_fails_the_response(self):
+        llm = _Llm(_answer("a1"), _answer("a2"), room=1)
+        with self._session(llm) as ws:
+            _open(ws)
+            self._turns(ws, "q1")
+            llm.room = 0
+            (failed,) = self._turns(ws, "q2")
+            llm.room = 1000
+            self._turns(ws, "q3")
+        assert failed[-1]["response"]["status"] == "failed"
+        assert [_texts(request) for request in llm.requests] == [["q1"], ["q2", "q3"]]
+
+    @pytest.mark.parametrize("share", [0, 1])
+    def test_a_whole_number_is_a_ratio(self, share):
+        with self._session(_Llm()) as ws:
+            _open(ws)
+            ratio = {"type": "retention_ratio", "retention_ratio": share}
+            ws.send_json({"type": "session.update", "session": {"truncation": ratio}})
+            assert ws.receive_json()["session"]["truncation"]["retention_ratio"] == share
+
+    def test_a_dropped_item_can_still_be_retrieved_and_one_put_first_is_sent(self):
+        llm = _Llm(*(_answer(f"a{i}") for i in range(1, 4)), room=2)
+        with self._session(llm) as ws:
+            _open(ws)
+            first = _say(ws, "q1")["item"]
+            _say(ws, "a0", role="assistant")
+            self._turns(ws, "q2")
+            llm.room = 1000
+            ws.send_json({"type": "conversation.item.retrieve", "item_id": first["id"]})
+            retrieved = ws.receive_json()
+            _say(ws, "summary", role="system", previous_item_id="root")
+            self._turns(ws, "q3")
+        assert retrieved["item"] == first
+        assert [_texts(request) for request in llm.requests] == [["q2"], ["summary", "q2", "a1", "q3"]]
+
+    @pytest.mark.parametrize(
+        ("truncation", "code", "param"),
+        [
+            ("maybe", "invalid_value", "session.truncation"),
+            (None, "invalid_value", "session.truncation"),
+            ({}, "missing_required_parameter", "session.truncation.type"),
+            ({"type": "retention_ratio"}, "missing_required_parameter", "session.truncation.retention_ratio"),
+            (
+                {"type": "retention_ratio", "retention_ratio": 1.1},
+                "decimal_above_max_value",
+                "session.truncation.retention_ratio",
+            ),
+            (
+                {"type": "retention_ratio", "retention_ratio": -0.1},
+                "decimal_below_min_value",
+                "session.truncation.retention_ratio",
+            ),
+            (
+                {"type": "retention_ratio", "retention_ratio": "0.8"},
+                "invalid_type",
+                "session.truncation.retention_ratio",
+            ),
+            (
+                {"type": "retention_ratio", "retention_ratio": 1, "extra": 1},
+                "unknown_parameter",
+                "session.truncation.extra",
+            ),
+            (
+                {"type": "retention_ratio", "retention_ratio": 1, "token_limits": {"post_instructions": -1}},
+                "integer_below_min_value",
+                "session.truncation.token_limits.post_instructions",
+            ),
+        ],
+    )
+    def test_a_setting_openai_refuses_is_refused(self, truncation, code, param):
+        with self._session(_Llm()) as ws:
+            _open(ws)
+            ws.send_json({"type": "session.update", "session": {"truncation": truncation}})
+            error = ws.receive_json()["error"]
+        assert (error["code"], error["param"]) == (code, param)
+
+
 class TestTools:
     def _session(self, llm: _Llm):
         return _client(_route(REALTIME), llm=llm).websocket_connect("/v1/realtime?model=assistant")
@@ -1334,7 +1503,7 @@ class TestAudioInput:
             fast = {"type": "audio/pcm", "rate": 96000}
             ws.send_json({"type": "session.update", "session": {"audio": {"input": {"format": fast}}}})
             error = ws.receive_json()["error"]
-        assert (error["code"], error["param"]) == ("invalid_value", "session.audio.input.format.rate")
+        assert (error["code"], error["param"]) == ("integer_above_max_value", "session.audio.input.format.rate")
 
     def test_the_format_cannot_change_with_audio_in_the_buffer(self):
         with self._session(_Stt()) as ws:
@@ -1364,7 +1533,11 @@ class TestAudioInput:
                 "invalid_value",
                 "session.audio.input.turn_detection.idle_timeout_ms",
             ),
-            ({"type": "server_vad", "threshold": 2}, "invalid_value", "session.audio.input.turn_detection.threshold"),
+            (
+                {"type": "server_vad", "threshold": 2},
+                "decimal_above_max_value",
+                "session.audio.input.turn_detection.threshold",
+            ),
         ],
     )
     def test_turn_detection_it_cannot_do_is_refused(self, turn_detection, code, param):
@@ -1593,10 +1766,10 @@ class TestAudioOutput:
     @pytest.mark.parametrize(
         ("output", "code"),
         [
-            ({"speed": 2.0}, "invalid_value"),
-            ({"speed": 0.1}, "invalid_value"),
+            ({"speed": 2.0}, "decimal_above_max_value"),
+            ({"speed": 0.1}, "decimal_below_min_value"),
             ({"voice": 5}, "invalid_type"),
-            ({"format": {"type": "audio/pcm", "rate": 96000}}, "invalid_value"),
+            ({"format": {"type": "audio/pcm", "rate": 96000}}, "integer_above_max_value"),
         ],
     )
     def test_an_output_setting_out_of_range_is_refused(self, output, code):

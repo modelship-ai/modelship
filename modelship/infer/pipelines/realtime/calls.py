@@ -34,6 +34,10 @@ class PipelineCalls(ABC):
         """Starts *model* answering *request* for session *session_id*; None while nothing serves *model*."""
 
     @abstractmethod
+    async def context_length(self, model: str) -> int | None:
+        """Tokens *model*'s prompt and answer share; None when unknown or nothing serves it."""
+
+    @abstractmethod
     async def stt_capabilities(self, model: str) -> SttCapabilities | None:
         """What *model* can do as speech to text; None when it doesn't transcribe or nothing serves it."""
 

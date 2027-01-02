@@ -236,7 +236,7 @@ A `realtime` pipeline runs an OpenAI Realtime session over speech to text, a cha
 | `min_interruption_ms` | int | While an answer plays, how long speech lasts before it starts a turn and cuts the answer off. Default `500`, at most `5000` |
 | `wake` | object | Wake words: a server VAD turn starts only after one. Unset, every turn does. Needs an `stt`. See below |
 
-A realtime pipeline needs at least one of `stt` and `llm`. `session_defaults` holds `instructions` (the system prompt), `output_modalities` (`[audio]`, the default for a pipeline with `tts`, or `[text]`, the default without one; `[audio]` needs a `tts`), `max_output_tokens` (an integer or `inf`), `reasoning` (`{effort: low}`: `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; the model's chat template decides which it takes, and a value it doesn't fails the response) and `audio.input.turn_detection` (`server_vad` or `semantic_vad` with its settings, or `null` for turns the client commits; it needs an `stt`; a field of one kind given to the other, such as `silence_duration_ms` under `semantic_vad`, is an error); more of OpenAI's session fields arrive as the pipeline learns to use them.
+A realtime pipeline needs at least one of `stt` and `llm`. `session_defaults` holds `instructions` (the system prompt), `output_modalities` (`[audio]`, the default for a pipeline with `tts`, or `[text]`, the default without one; `[audio]` needs a `tts`), `max_output_tokens` (an integer or `inf`), `truncation` (what is dropped from a long conversation, below), `reasoning` (`{effort: low}`: `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; the model's chat template decides which it takes, and a value it doesn't fails the response) and `audio.input.turn_detection` (`server_vad` or `semantic_vad` with its settings, or `null` for turns the client commits; it needs an `stt`; a field of one kind given to the other, such as `silence_duration_ms` under `semantic_vad`, is an error); more of OpenAI's session fields arrive as the pipeline learns to use them.
 
 A session on a pipeline with an `llm`:
 
@@ -298,6 +298,25 @@ With `wake`, a realtime session's server VAD turns start only after a wake word,
 - While an answer plays, only the wake word cuts it off, as with `interrupt_response`, and the answer isn't given again; `min_interruption_ms` doesn't apply. With `follow_up.mode: always`, the user can also talk over it as without wake words. In `duplex: half`, the wake word is heard in the audio the client sent while VAD hears silence in its place.
 - Only server VAD turns of a realtime session are gated: turns the client commits, and a transcription session's turns, need no wake word. Speech heard asleep is never transcribed, and the buffer doesn't keep it.
 - On macOS, `mship bootstrap` supplies the TFLite library `pymicro-wakeword` runs on, since the package installed below macOS 15 ships only Linux's.
+
+A session keeps its whole conversation, and `truncation` says what its `llm` stops getting once that is too long:
+
+- `auto` (default) drops the oldest messages until about 80% of the limit is used: the same as `{type: retention_ratio, retention_ratio: 0.8}`. The limit is the model's context less the room for the answer: `max_output_tokens` when set, else an eighth of the context, at most 4096 tokens. OpenAI's `auto` drops just enough to fit, and so drops again on almost every turn; ours drops more at once, and the turns in between reuse the model's prompt cache.
+- `{type: retention_ratio, retention_ratio: 0.8, token_limits: {post_instructions: 8000}}` sets that share (0.0 to 1.0) and, with `post_instructions`, a lower limit in tokens, instructions and tools not counted.
+- `disabled` drops nothing: a response past the context fails with the model's own error, and the session stays open.
+
+```yaml
+      session_defaults:
+        truncation:
+          type: retention_ratio
+          retention_ratio: 0.7
+          token_limits:
+            post_instructions: 8000
+```
+
+The limit is checked before each response against the model's own token count of its last answer. A prompt the model still refuses as longer than its context, after a large tool result or a long history added at once, is sent again with the same share of it dropped, until it fits. How much to drop goes by the length of the messages' text, so what is left can be some way off the share: about 70% to 90% for 80% in our tests, with English, Romanian and Chinese text and JSON tool results.
+
+Messages are dropped up to a user message, so whole exchanges go, a tool call always with its output. System messages at the start of the conversation, and everything from the last user message on, always stay; when those alone are too long, the response fails with the model's own error. What was dropped stays out for the rest of the session, whatever `truncation` is set to later; the client is sent no event, and can still retrieve the items. A response with an `input` of its own is shortened only when the model refuses it, for that response alone.
 
 A session on a pipeline with `tts` speaks its answers:
 

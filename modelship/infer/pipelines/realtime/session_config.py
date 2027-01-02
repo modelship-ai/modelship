@@ -17,6 +17,7 @@ from modelship.openai.protocol.realtime import (
     SessionFields,
     server_vad,
 )
+from modelship.openai.protocol.realtime_truncation import DEFAULT_TRUNCATION
 from modelship.utils import random_uuid
 from modelship.utils.config_schema import RealtimePipelineConfig
 
@@ -29,6 +30,7 @@ UPDATABLE = (
     "tools",
     "tool_choice",
     "parallel_tool_calls",
+    "truncation",
 )
 _INPUT_FIELDS = ("format", "transcription", "turn_detection")
 _OUTPUT_FIELDS = ("format", "voice", "speed")
@@ -60,6 +62,7 @@ def new_session(config: RealtimePipelineConfig, lifetime_s: float) -> RealtimeSe
     audio = SessionAudio(input=AudioInput(turn_detection=_turn_detection(config)))
     if kind == "realtime":
         fields.setdefault("output_modalities", ["audio"] if realtime.tts is not None else ["text"])
+        fields.setdefault("truncation", DEFAULT_TRUNCATION)
         audio.output = AudioOutput()
     fields["audio"] = audio
     return RealtimeSession(

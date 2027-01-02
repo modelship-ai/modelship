@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import os
+import pickle
 import stat
 import sys
 import tempfile
@@ -1341,6 +1342,20 @@ class TestResponsesProjection:
 
         assert events[-1]["response"]["error"]["code"] == "server_error"
         assert "inline mid-stream error detail" not in events[-1]["response"]["error"]["message"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kind", "too_long"), [("exceed_context_size_error", True), ("invalid_request_error", False)]
+    )
+    async def test_a_prompt_longer_than_the_context_is_marked(self, kind, too_long):
+        error = {"code": 400, "message": "No.", "type": kind, "n_prompt_tokens": 909, "n_ctx": 512}
+        infer = _infer_with_client(lambda request: httpx.Response(400, json={"error": error}))
+        result = await infer.create_response(_responses_request(stream=True), RawRequestProxy({}))
+        assert isinstance(result, ErrorResponse)
+        assert result._prompt_too_long is too_long
+        # the mark is modelship's own: no client sees it
+        assert "prompt_too_long" not in result.model_dump_json()
+        assert pickle.loads(pickle.dumps(result))._prompt_too_long is too_long
 
     @pytest.mark.asyncio
     async def test_a_stream_llama_server_refuses_is_returned_as_its_error(self):
