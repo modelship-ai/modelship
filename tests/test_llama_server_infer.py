@@ -702,6 +702,16 @@ class TestNonStreamingProjection:
             "reasoning_content": "greet back",
         }
 
+    @pytest.mark.parametrize("key", ["reasoning", "reasoning_content"])
+    def test_leaves_out_a_message_reasoning_that_is_null(self, key):
+        message = {"role": "assistant", "content": "hello", "refusal": None, key: None}
+
+        payload = llama_server_infer._build_payload(
+            _request(), [message], model_name="test-model", reasoning_budget=None, reasoning_preserve=None
+        )
+
+        assert payload["messages"] == [{"role": "assistant", "content": "hello", "refusal": None}]
+
     @pytest.mark.asyncio
     async def test_tool_choice_none_drops_the_tools(self):
         captured = {}
