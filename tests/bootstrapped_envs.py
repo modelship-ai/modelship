@@ -13,12 +13,16 @@ from modelship.utils.loader_envs import launcher_name
 _DETECT_PARSERS = Path(__file__).with_name("detect_parsers.py")
 
 
+def bootstrapped_variant() -> str:
+    """The variant `make bootstrap` installed."""
+    stamp = (Path(os.environ["MSHIP_HOME"]) / "env").read_text()
+    return dict(line.split("=", 1) for line in stamp.splitlines() if not line.startswith("#"))["MSHIP_VARIANT"]
+
+
 def loader_launcher(loader: str) -> Path | None:
     """The launcher of *loader*'s environment, or None when `make bootstrap` didn't install it."""
-    home = Path(os.environ["MSHIP_HOME"])
-    stamp = dict(line.split("=", 1) for line in (home / "env").read_text().splitlines() if not line.startswith("#"))
-    envs = Path(os.environ.get("MSHIP_EXTRA_LOADERS_DIR") or home / "envs")
-    launcher = envs / stamp["MSHIP_VARIANT"] / loader / "bin" / launcher_name(loader)
+    envs = Path(os.environ.get("MSHIP_EXTRA_LOADERS_DIR") or Path(os.environ["MSHIP_HOME"]) / "envs")
+    launcher = envs / bootstrapped_variant() / loader / "bin" / launcher_name(loader)
     return launcher if launcher.exists() else None
 
 

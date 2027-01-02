@@ -146,7 +146,6 @@ _WEATHER_TOOL_RESPONSES = {
 
 @pytest.mark.integration
 @pytest.mark.vllm
-@pytest.mark.cuda
 class TestResponsesEndpoint:
     """End-to-end /v1/responses over the vLLM chat pipeline. Verifies the official
     OpenAI SDK parses our payload and unsupported features are rejected, not dropped."""
@@ -311,7 +310,6 @@ class TestResponsesEndpoint:
 
 @pytest.mark.integration
 @pytest.mark.vllm
-@pytest.mark.cuda
 class TestResponsesState:
     """Server-side conversation state on /v1/responses, end-to-end against the real
     store (``memory://`` — a detached Ray actor on the live cluster)."""
@@ -724,7 +722,6 @@ class _Background:
 
 @pytest.mark.integration
 @pytest.mark.vllm
-@pytest.mark.cuda
 class TestResponsesBackground(_Background):
     MODEL = "chat-capable"
     SHORT_ANSWER_TOKENS = 20
@@ -739,7 +736,6 @@ class TestResponsesBackgroundLlamaServer(_Background):
 
 @pytest.mark.integration
 @pytest.mark.vllm
-@pytest.mark.cuda
 class TestResponsesReasoning:
     """Reasoning surfaces as a first-class ``reasoning`` output item on
     /v1/responses, distinct from the off-spec ``message.reasoning`` field on chat completions."""
