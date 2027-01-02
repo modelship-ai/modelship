@@ -269,6 +269,113 @@ class TestTextConversation:
         assert _text(answered)
 
 
+# about 210 tokens
+FILLER = "The quick brown fox jumps over the lazy dog. " * 20
+RATIO = {"type": "retention_ratio", "retention_ratio": 0.5, "token_limits": {"post_instructions": 1200}}
+TRUNCATIONS = {"auto": "auto", "ratio": RATIO, "disabled": "disabled"}
+
+
+@pytest.mark.integration
+class TestAConversationPastTheContext:
+    """A session's oldest messages are dropped as its `truncation` says, on both loaders that answer with text."""
+
+    @pytest.fixture(
+        autouse=True,
+        scope="class",
+        params=[
+            pytest.param((FORCING_LLM, 4096), marks=pytest.mark.llama_server, id="llama_server"),
+            # its prefix cache is on, which the ratio is for
+            pytest.param(
+                (MODEL_CONFIGS["chat-prefix-cache"], 2048), marks=[pytest.mark.vllm, pytest.mark.cuda], id="vllm"
+            ),
+        ],
+    )
+    def context(self, request, model_deployer, tmp_path_factory):
+        """The LLM's context length."""
+        llm, context = request.param
+        pipelines = [
+            {
+                "name": name,
+                "type": "realtime",
+                "realtime_config": {
+                    "llm": llm["name"],
+                    "session_defaults": {"truncation": truncation, "max_output_tokens": 16},
+                },
+            }
+            for name, truncation in TRUNCATIONS.items()
+        ]
+        config = tmp_path_factory.mktemp("realtime-truncation") / "models.yaml"
+        config.write_text(yaml.dump({"models": [llm], "pipelines": pipelines}))
+        model_deployer.run("--config", str(config), "--reconcile", log_name="realtime-truncation")
+        model_deployer.forget()
+        yield context
+        model_deployer.deploy()
+
+    def _answer(self, ws, text: str) -> dict:
+        _say(ws, text)
+        _send(ws, {"type": "response.create"})
+        return _until(ws, "response.done")[-1]["response"]
+
+    def _overfill(self, ws, context: int) -> None:
+        for n in range(context // 200 + 2):
+            _say(ws, f"Note {n}: {FILLER}")
+
+    def test_auto_answers_within_the_context(self, context):
+        with connect(f"{REALTIME}?model=auto", open_timeout=30) as ws:
+            _until(ws, "session.created")
+            self._overfill(ws, context)
+            answers = [self._answer(ws, f"Name a colour. {FILLER}") for _ in range(2)]
+        assert all(answer["status"] in ("completed", "incomplete") for answer in answers), answers
+        first, second = (answer["usage"]["input_tokens"] for answer in answers)
+        # about a fifth goes, with room for the next question
+        assert context * 0.6 <= first < second <= context
+
+    def test_a_responses_own_input_is_shortened_and_the_conversation_isnt(self, context):
+        texts = [*(f"Note {n}: {FILLER}" for n in range(context // 200 + 2)), "Name a colour."]
+        own = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": t}]} for t in texts]
+        with connect(f"{REALTIME}?model=auto", open_timeout=30) as ws:
+            _until(ws, "session.created")
+            before = self._answer(ws, "Name a fruit.")
+            _send(ws, {"type": "response.create", "response": {"conversation": "none", "input": own}})
+            outside = _until(ws, "response.done")[-1]["response"]
+            after = self._answer(ws, "Name an animal.")
+        assert all(a["status"] in ("completed", "incomplete") for a in (before, outside, after)), (
+            before,
+            outside,
+            after,
+        )
+        assert context * 0.6 <= outside["usage"]["input_tokens"] <= context
+        # the first exchange is still there
+        assert after["usage"]["input_tokens"] > before["usage"]["input_tokens"]
+
+    def test_a_ratio_leaves_the_turns_between_two_truncations_cached(self, context):
+        with connect(f"{REALTIME}?model=ratio", open_timeout=30) as ws:
+            _until(ws, "session.created")
+            answers = [self._answer(ws, f"Question {n}: {FILLER}") for n in range(10)]
+        assert all(answer["status"] in ("completed", "incomplete") for answer in answers), answers
+        usages = [answer["usage"] for answer in answers]
+        read = [usage["input_tokens"] for usage in usages]
+        shorter = [i for i in range(1, len(read)) if read[i] < read[i - 1]]
+        assert shorter, read
+        # over the limit by the question that isn't counted before it is sent
+        assert max(read) <= 1200 + 300, read
+        for i in range(1, len(read)):
+            if i not in shorter:
+                # vLLM caches whole blocks of 64 tokens
+                assert usages[i]["input_token_details"]["cached_tokens"] >= read[i - 1] - 80, (i, usages)
+
+    def test_disabled_fails_the_response_and_the_session_goes_on(self, context):
+        with connect(f"{REALTIME}?model=disabled", open_timeout=30) as ws:
+            _until(ws, "session.created")
+            self._overfill(ws, context)
+            failed = self._answer(ws, "Name a colour.")
+            assert failed["status"] == "failed"
+            assert failed["status_details"]["error"]["type"] == "invalid_request_error"
+            _send(ws, {"type": "session.update", "session": {"truncation": "auto"}})
+            _until(ws, "session.updated")
+            assert self._answer(ws, "Name a fruit.")["status"] in ("completed", "incomplete")
+
+
 LONG = {"name": "long", "type": "realtime", "realtime_config": {"llm": LLAMA["name"]}}
 # a session that lost its client winds down for up to 5 s before it is cancelled
 _ANSWER_STOPS_S = 15

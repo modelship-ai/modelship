@@ -149,6 +149,18 @@ async def _stt_capabilities(
     return found
 
 
+async def _llm_context_length(config: RealtimePipelineConfig, calls: PipelineCalls) -> int | None:
+    """The tokens the llm's prompt and answer share, asked once for the session; None without one or when unknown."""
+    llm = config.realtime_config.llm
+    if llm is None:
+        return None
+    try:
+        return await calls.context_length(llm)
+    except Exception:
+        logger.exception("Pipeline %r: model %r didn't say how long its context is", config.name, llm)
+        return None
+
+
 async def refuse(channel: Channel, error: RealtimeError) -> None:
     """Tells the client why its session can't open, and closes its WebSocket."""
     await channel.send(json.dumps(error_event(error)))
@@ -175,7 +187,8 @@ async def serve_session(
     if isinstance(stt, RealtimeError):
         await refuse(channel, stt)
         return
-    session = Session(channel, config, calls, mcp, stt, vad, classifiers)
+    context_length = await _llm_context_length(config, calls)
+    session = Session(channel, config, calls, mcp, stt, context_length, vad, classifiers)
     detection = session.state.audio.input.turn_detection
     if isinstance(detection, SemanticVad) and (error := await session.load_classifier()) is not None:
         await refuse(channel, error)
@@ -193,6 +206,7 @@ class Session(TurnEvents):
         calls: PipelineCalls,
         mcp: McpCalls,
         stt: SttCapabilities | None,
+        llm_context_length: int | None,
         vad: VadStreamFactory | None = None,
         classifiers: TurnClassifierLoader | None = None,
     ):
@@ -226,6 +240,7 @@ class Session(TurnEvents):
         self.responder = Responder(
             config,
             calls,
+            llm_context_length,
             self.state,
             self.conversation,
             self.playback,

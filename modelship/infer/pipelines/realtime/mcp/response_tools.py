@@ -20,7 +20,7 @@ def no_such_tool(param: str) -> RealtimeError:
     return RealtimeError(message=_NO_TOOL, code="invalid_value", param=param)
 
 
-class McpTurn:
+class ResponseMcpTools:
     """What *listings* offer a response that starts now: its tools as the functions the model sees, and each call
     the model makes to one, which runs on the servers as they were offered."""
 

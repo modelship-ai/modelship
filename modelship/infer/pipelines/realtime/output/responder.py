@@ -2,19 +2,20 @@
 builds the response, the LLM call that answers it, and, for a spoken response, the voice that says it."""
 
 import asyncio
-from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
 
-from modelship.infer.pipelines.realtime.calls import Answer, PipelineCalls
-from modelship.infer.pipelines.realtime.conversation import Conversation, as_input
+from modelship.infer.pipelines.realtime.calls import PipelineCalls
+from modelship.infer.pipelines.realtime.conversation import Conversation
 from modelship.infer.pipelines.realtime.items import audio_in_item, missing_item
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
-from modelship.infer.pipelines.realtime.mcp.turn import McpTurn, no_such_tool
+from modelship.infer.pipelines.realtime.mcp.response_tools import ResponseMcpTools, no_such_tool
+from modelship.infer.pipelines.realtime.output.llm_call import LlmCall
 from modelship.infer.pipelines.realtime.output.playback import Playback
 from modelship.infer.pipelines.realtime.output.response import ActiveResponse, RunCalls, Send
 from modelship.infer.pipelines.realtime.output.speech import Spoken
+from modelship.infer.pipelines.realtime.output.truncation import ConversationTruncation, InputTruncation
 from modelship.infer.pipelines.realtime.output.tts_voice import TtsVoice
 from modelship.infer.pipelines.realtime.session_config import no_tts
 from modelship.logging import get_logger
@@ -32,46 +33,24 @@ from modelship.openai.protocol.realtime import (
     ToolChoiceMcp,
 )
 from modelship.openai.protocol.responses.adapter import mcp_function_name
-from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from modelship.utils import random_uuid
 from modelship.utils.config_schema import RealtimePipelineConfig
 
 logger = get_logger("realtime")
 
 
-@dataclass
-class _LlmCall:
-    """The LLM call a response answers with: once *pending*, the transcription of the turns committed before the
-    response, is done, it sends *model* the request *fields* with *items* as its input, so the turns' transcripts
-    are in it."""
-
-    calls: PipelineCalls
-    model: str
-    session_id: str
-    items: list[Item]
-    fields: dict[str, Any]
-    pending: asyncio.Task | None
-
-    async def start(self) -> Answer | RealtimeError:
-        if self.pending is not None:
-            await asyncio.wait([self.pending])
-        request = ResponsesRequest(model=self.model, input=as_input(self.items), **self.fields)
-        answer = self.calls.respond(self.model, request, self.session_id)
-        if answer is None:
-            return RealtimeError(message=f"Pipeline model {self.model!r} isn't ready.", type="server_error")
-        return answer
-
-
 class Responder:
     """Starts the responses of the session whose settings are *state*, on the pipeline *config*, with *calls*.
-    *conversation* is the session's, *send* sends its events, *playback* counts its spoken audio and *spoken* keeps
-    what each spoken message said. A response offers the tools of the MCP servers *listings* holds, and the calls the
-    model makes to them go to *run_calls*."""
+    *context_length* is the tokens the LLM's prompt and answer share, None when unknown. *conversation* is the
+    session's, *send* sends its events, *playback* counts its spoken audio and *spoken* keeps what each spoken message
+    said. A response offers the tools of the MCP servers *listings* holds, and the calls the model makes to them go to
+    *run_calls*."""
 
     def __init__(
         self,
         config: RealtimePipelineConfig,
         calls: PipelineCalls,
+        context_length: int | None,
         state: RealtimeSession,
         conversation: Conversation,
         playback: Playback,
@@ -84,6 +63,8 @@ class Responder:
         self._run_calls = run_calls
         self._config = config
         self._calls = calls
+        self._input_truncation = InputTruncation(state)
+        self._conversation_truncation = ConversationTruncation(state, conversation, context_length)
         self._state = state
         self._conversation = conversation
         self._playback = playback
@@ -98,19 +79,28 @@ class Responder:
             return error
         if ignored := sorted(params.model_extra or {}):
             logger.debug("Realtime session %s: ignoring response fields not used yet: %s", state.id, ignored)
-        items = self._conversation.items if params.input is None else self._input(params.input)
+        items = self._conversation.context_items if params.input is None else self._input(params.input)
         if isinstance(items, RealtimeError):
             return items
         llm = self._config.realtime_config.llm
         assert llm is not None
         max_output_tokens = params.max_output_tokens or state.max_output_tokens or "inf"
         # tools the response gives replace the session's, MCP tools included
-        mcp = McpTurn(self._listings) if params.tools is None else None
+        mcp = ResponseMcpTools(self._listings) if params.tools is None else None
         fields = self._request_fields(params, max_output_tokens, mcp)
         if isinstance(fields, RealtimeError):
             return fields
-        call = _LlmCall(self._calls, llm, state.id, items, fields, pending)
         in_conversation = params.conversation != "none"
+        call = LlmCall(
+            self._calls,
+            llm,
+            state.id,
+            items,
+            fields,
+            pending,
+            self._conversation_truncation if params.input is None else self._input_truncation,
+            joins_conversation=in_conversation,
+        )
         response = RealtimeResponse(
             id=f"resp_{random_uuid()[:20]}",
             conversation_id=self._conversation.id if in_conversation else None,
@@ -120,10 +110,12 @@ class Responder:
         )
         voice = self._voice(params, response) if "audio" in modalities else None
         conversation = self._conversation if in_conversation else None
-        return ActiveResponse(response, llm, call.start, conversation, self._send, voice, mcp, self._run_calls)
+        return ActiveResponse(
+            response, llm, call.start_once_transcribed, conversation, self._send, voice, mcp, self._run_calls
+        )
 
     def _request_fields(
-        self, params: ResponseParams, max_output_tokens: int | str, mcp: McpTurn | None
+        self, params: ResponseParams, max_output_tokens: int | str, mcp: ResponseMcpTools | None
     ) -> dict[str, Any] | RealtimeError:
         """The LLM request's fields but its model and input: the response's own settings, else the session's, with
         the functions *mcp* offers; or why they can't be sent."""

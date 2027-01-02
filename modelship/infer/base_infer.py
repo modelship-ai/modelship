@@ -388,7 +388,7 @@ class BaseInfer[Prepared](ABC):
         least one token, of the context. When the context or a count can't be had,
         the messages go out whole and the engine refuses a prompt that doesn't fit."""
         messages: list[dict] = request.messages
-        context = self._context_length()
+        context = self.context_length()
         if context is None:
             logger.warning("request %s: truncation skipped (context size unknown)", request_id)
             return messages
@@ -408,7 +408,7 @@ class BaseInfer[Prepared](ABC):
         """The content parts the model takes. Required once `_accepts_chat` is true."""
         raise NotImplementedError
 
-    def _context_length(self) -> int | None:
+    def context_length(self) -> int | None:
         """Tokens one request's prompt and output share, or None when unknown."""
         return None
 

@@ -73,6 +73,12 @@ class ModelCalls(PipelineCalls):
             return None
         return _respond_stream(handle, request, self._call(), session_id)
 
+    async def context_length(self, model: str) -> int | None:
+        handle = self._routes.handle(model)
+        if handle is None:
+            return None
+        return await handle.context_length.remote()
+
     async def stt_capabilities(self, model: str) -> SttCapabilities | None:
         handle = self._routes.handle(model)
         if handle is None:

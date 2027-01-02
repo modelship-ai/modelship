@@ -7,7 +7,7 @@ import pytest
 
 from modelship.infer.pipelines.realtime.conversation import Conversation
 from modelship.infer.pipelines.realtime.mcp.listings import McpListings
-from modelship.infer.pipelines.realtime.mcp.turn import McpTurn
+from modelship.infer.pipelines.realtime.mcp.response_tools import ResponseMcpTools
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.protocol.realtime import McpCall, McpTool
@@ -170,11 +170,11 @@ async def test_a_call_runs_on_the_server_its_response_was_offered_even_if_the_en
     rig = _Rig(FakeMcpApp({"home": TOOLS}))
     rig.listings.update([_entry()])
     await rig.settle()
-    turn = McpTurn(rig.listings)
+    tools = ResponseMcpTools(rig.listings)
     rig.listings.update([_entry(server_url="https://elsewhere.example/mcp")])
     await rig.settle()
     call = McpCall(type="mcp_call", server_label="home", name="turn_on", arguments="{}", status="completed")
-    pending = turn.pending(call, "resp_1", 0, response_failed=False, in_conversation=True)
+    pending = tools.pending(call, "resp_1", 0, response_failed=False, in_conversation=True)
     assert pending.failure is None
     assert pending.ref is not None and pending.ref.target.url == "https://ha.example/mcp"
 
@@ -195,7 +195,7 @@ async def test_a_client_servers_description_is_in_what_a_response_is_told():
     rig = _Rig(FakeMcpApp({"home": TOOLS}))
     rig.listings.update([_entry(server_description="Use for the home.")])
     await rig.settle()
-    told = McpTurn(rig.listings).instructions("Be brief.")
+    told = ResponseMcpTools(rig.listings).instructions("Be brief.")
     assert told is not None and told.startswith("Be brief.\n\n") and "[home] tools named mcp_home__*" in told
     assert told.endswith("Use for the home.")
 
@@ -206,11 +206,11 @@ async def test_an_entry_by_its_label_alone_sets_the_description_of_the_kept_list
     rig.listings.update([_entry(server_description="Use for the home.")])
     await rig.settle()
     rig.listings.update([McpTool.model_validate({"type": "mcp", "server_label": "home"})])
-    assert McpTurn(rig.listings).instructions(None) is not None
+    assert ResponseMcpTools(rig.listings).instructions(None) is not None
     rig.listings.update(
         [McpTool.model_validate({"type": "mcp", "server_label": "home", "server_description": "Lights only."})]
     )
-    told = McpTurn(rig.listings).instructions(None)
+    told = ResponseMcpTools(rig.listings).instructions(None)
     assert told is not None and told.endswith("Lights only.")
 
 
@@ -219,7 +219,7 @@ async def test_a_configured_servers_description_comes_with_its_listing():
     rig = _Rig(FakeMcpApp({"docs": TOOLS}, descriptions={"docs": "Use for the docs."}))
     rig.listings.open(["docs"])
     await rig.settle()
-    told = McpTurn(rig.listings).instructions(None)
+    told = ResponseMcpTools(rig.listings).instructions(None)
     assert told is not None and told.endswith("[docs] tools named mcp_docs__*\nUse for the docs.")
 
 
@@ -228,7 +228,7 @@ async def test_a_servers_own_instructions_come_with_its_listing():
     rig = _Rig(FakeMcpApp({"home": TOOLS}, instructions={"home": "Look up a name first."}))
     rig.listings.update([_entry(server_description="Use for the home.")])
     await rig.settle()
-    told = McpTurn(rig.listings).instructions(None)
+    told = ResponseMcpTools(rig.listings).instructions(None)
     assert told is not None and told.endswith(
         "[home] tools named mcp_home__*\nLook up a name first.\n\nUse for the home."
     )
@@ -242,14 +242,14 @@ async def test_a_failed_relisting_drops_the_servers_instructions():
     rig.mcp.servers["home"] = "unreachable"
     rig.listings.update(None)
     await rig.settle()
-    assert McpTurn(rig.listings).instructions(None) is None
+    assert ResponseMcpTools(rig.listings).instructions(None) is None
 
 
 @pytest.mark.asyncio
 async def test_a_server_that_isnt_listed_yet_says_nothing():
     rig = _Rig(FakeMcpApp({"home": TOOLS}))
     rig.listings.update([_entry(server_description="Use for the home.")])
-    assert McpTurn(rig.listings).instructions("Be brief.") == "Be brief."
+    assert ResponseMcpTools(rig.listings).instructions("Be brief.") == "Be brief."
 
 
 @pytest.mark.asyncio

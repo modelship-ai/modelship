@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 from modelship.openai.mcp.entry import McpEntry
 from modelship.openai.protocol.chat import ReasoningEffort
 from modelship.openai.protocol.error import ErrorResponse
+from modelship.openai.protocol.realtime_truncation import DEFAULT_TRUNCATION, Truncation
 from modelship.openai.utils.openai_errors import InvalidRequestError
 from modelship.utils import random_uuid
 
@@ -377,6 +378,8 @@ class RealtimeSession(BaseModel):
     tools: list[Tool] | None = None
     tool_choice: ToolChoice | None = None
     parallel_tool_calls: bool | None = None
+    # None in a transcription session
+    truncation: Truncation | None = None
     audio: SessionAudio = Field(default_factory=SessionAudio)
 
 
@@ -393,6 +396,8 @@ class SessionFields(BaseModel):
     tools: list[Tool] | None = None
     tool_choice: ToolChoice | None = None
     parallel_tool_calls: bool | None = None
+    # OpenAI refuses null here
+    truncation: Truncation = DEFAULT_TRUNCATION
     audio: SessionAudio | None = None
 
 
