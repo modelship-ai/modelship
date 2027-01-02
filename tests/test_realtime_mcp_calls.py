@@ -2,11 +2,15 @@
 response offers, a call's events and when it runs, what the model reads of it in the next response, and a forced
 `tool_choice`. The model and the Responses app are fakes."""
 
+from modelship.infer.pipelines.realtime.output.response import _Failure
+from modelship.openai.mcp import result_budget
 from modelship.openai.mcp.outcomes import CallOutcome, McpFailure
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.mcp.servers import ClientServerRef, ConfiguredServerRef
-from modelship.openai.protocol import DeltaFunctionCall, DeltaMessage, DeltaToolCall
+from modelship.openai.protocol import DeltaFunctionCall, DeltaMessage, DeltaToolCall, create_error_response
+from modelship.openai.protocol.realtime import RealtimeError
 from modelship.openai.protocol.responses.adapter import mcp_function_name
+from modelship.openai.protocol.responses.call_notices import IMAGE_DROPPED, tool_results_too_large
 from modelship.openai.protocol.responses.schemas import ResponsesRequest
 from tests.fake_mcp_app import FakeMcpApp
 from tests.test_realtime_mcp_listing import HOME, LIGHTS, _listing, _update
@@ -374,3 +378,90 @@ class TestToolChoice:
         assert (error["code"], error["param"]) == ("invalid_value", "response.tool_choice")
         assert error["message"] == "you cannot require a tool call for a tool that is not available"
         assert llm.requests == []
+
+
+IMAGE = {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+SHOWN = [{"type": "input_text", "text": "camera 7"}, IMAGE]
+DROPPED = [{"type": "input_text", "text": "camera 7"}, {"type": "input_text", "text": IMAGE_DROPPED}]
+
+
+def _read(request: ResponsesRequest):
+    """What the model read as the output of the one call in *request*."""
+    (output,) = [item["output"] for item in request.input if item.get("type") == "function_call_output"]
+    return output
+
+
+def _refuses(_request: ResponsesRequest) -> list:
+    return [create_error_response("Failed to load image or audio file")]
+
+
+def _breaks(_request: ResponsesRequest) -> list:
+    return [create_error_response("llama-server request failed", status_code=502)]
+
+
+class TestImages:
+    """A call whose tool returned an image: every later response reads it, until the LLM refuses one."""
+
+    def _outputs(self, *scripts) -> tuple[list, list[dict]]:
+        """What the model read as the call's output in each response after the call's own, and every event sent."""
+        llm = _Llm(_calls((TURN_ON, "{}")), *scripts)
+        mcp = FakeMcpApp(
+            {"home": LIGHTS}, results={"turn_on": CallOutcome(output="camera 7", attachments=[dict(IMAGE)])}
+        )
+        with _session(llm, mcp) as ws:
+            _with_home(ws)
+            events = [*_respond(ws), *_ran(ws)]
+            for _ in scripts:
+                events += _respond(ws)
+        return [_read(request) for request in llm.requests[1:]], events
+
+    def test_every_later_response_reads_it_and_the_client_never_gets_it(self):
+        llm_read, events = self._outputs(_answer("A garden."), _answer("Green."))
+        assert llm_read == [SHOWN, SHOWN]
+        assert "base64" not in str(events)
+
+    def test_the_calls_of_one_response_share_one_limit_and_the_next_has_its_own(self, monkeypatch):
+        monkeypatch.setattr(result_budget, "MAX_TURN_BYTES", 30)
+        twice = _calls((TURN_ON, "{}"), (TURN_ON, "{}"))
+        llm = _Llm(twice, _calls((TURN_ON, "{}")), _answer("Done."))
+        mcp = FakeMcpApp({"home": LIGHTS}, results={"turn_on": CallOutcome(attachments=[dict(IMAGE)])})
+        with _session(llm, mcp) as ws:
+            _with_home(ws)
+            _respond(ws)
+            _ran(ws)
+            _ran(ws)
+            _respond(ws)
+            _ran(ws)
+            _respond(ws)
+        read = [item["output"] for item in llm.requests[-1].input if item.get("type") == "function_call_output"]
+        too_large = {"type": "input_text", "text": tool_results_too_large(30)}
+        assert read == [[IMAGE], [too_large], [IMAGE]]
+
+    def test_a_notice_replaces_it_once_the_llm_refuses_a_response(self):
+        llm_read, _ = self._outputs(_answer("A garden."), _refuses, _answer("I can't see it any more."))
+        assert llm_read == [SHOWN, SHOWN, DROPPED]
+
+    def test_it_stays_when_the_llm_breaks(self):
+        llm_read, _ = self._outputs(_breaks, _answer("A garden."))
+        assert llm_read == [SHOWN, SHOWN]
+
+    def test_a_speech_model_that_refuses_its_text_refused_no_image(self):
+        refusal = RealtimeError(message="Input too long.")
+        assert _Failure(refusal, "inference_error").llm_refused_input
+        assert not _Failure(refusal, "tts_error").llm_refused_input
+
+    def test_an_interrupted_answer_keeps_it(self):
+        llm = _Llm(_calls((TURN_ON, "{}")), _answer("A gar", finish=None), _answer("A garden."))
+        mcp = FakeMcpApp(
+            {"home": LIGHTS}, results={"turn_on": CallOutcome(output="camera 7", attachments=[dict(IMAGE)])}
+        )
+        with _session(llm, mcp) as ws:
+            _with_home(ws)
+            _respond(ws)
+            _ran(ws)
+            ws.send_json({"type": "response.create"})
+            _until(ws, "response.output_text.delta")
+            ws.send_json({"type": "response.cancel"})
+            assert _until(ws, "response.done")[-1]["response"]["status"] == "cancelled"
+            _respond(ws)
+        assert [_read(request) for request in llm.requests[1:]] == [SHOWN, SHOWN]

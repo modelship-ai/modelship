@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from modelship.openai.mcp.approvals import Approval, McpState
+from modelship.openai.mcp.attachments import CallAttachments
 
 
 @dataclass
@@ -20,7 +21,9 @@ class McpLoopContext:
 
     The loop sets ``asked`` when the response ends with an approval request, and
     ``servers`` to the servers it had (label -> fingerprint), ``configured`` the labels of the operator's and
-    ``instructions`` to what the servers said about themselves (label -> text); :meth:`next_state` is then the approval state the gateway stores with it."""
+    ``instructions`` to what the servers said about themselves (label -> text); :meth:`next_state` is then the approval
+    state the gateway stores with it. ``attachments`` are those the response's own MCP calls returned, stored with
+    its items."""
 
     mcp_listings: dict[str, dict] = field(default_factory=dict)
     state: McpState = field(default_factory=McpState)
@@ -29,6 +32,7 @@ class McpLoopContext:
     servers: dict[str, str] = field(default_factory=dict)
     configured: list[str] = field(default_factory=list)
     instructions: dict[str, str] = field(default_factory=dict)
+    attachments: CallAttachments = field(default_factory=dict)
 
     def next_state(self) -> McpState:
         return self.state.after(self.approvals, self.asked, self.servers, self.configured, self.instructions)
@@ -38,13 +42,14 @@ class McpLoopContext:
 class McpOutcome:
     """What the gateway needs of a response the Responses app ran, streamed just before its terminal event and never
     sent to the client: the approval request it ended with, if any, and its servers, label -> fingerprint, with the
-    labels of the configured ones and what the servers said about themselves, which the gateway stores with the
-    response."""
+    labels of the configured ones, what the servers said about themselves and the attachments the calls returned,
+    which the gateway stores with the response."""
 
     asked: dict[str, Any] | None
     servers: dict[str, str] = field(default_factory=dict)
     configured: list[str] = field(default_factory=list)
     instructions: dict[str, str] = field(default_factory=dict)
+    attachments: CallAttachments = field(default_factory=dict)
 
 
 __all__ = ["McpLoopContext", "McpOutcome"]

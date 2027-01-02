@@ -57,7 +57,11 @@ Every change, not only a refactor, keeps the code readable:
 - **Design patterns where they remove a branch or a duplicate:** an explicit state machine for state that lives in several fields, a strategy for "the same step done two ways", a listener protocol in place of a bundle of callbacks, a policy object for a rule table. Not for their own sake.
 - **An interface we implement is an ABC.** Its implementations, test fakes included, inherit it and its methods are `@abstractmethod`, so the relationship shows on the class line and a missing method fails when the class is instantiated. `typing.Protocol` only where the implementation can't name the interface, such as a lower layer (`modelship.utils`) that doesn't import its caller; its docstring says so.
 - **Types over tuples.** A value with named parts is a dataclass or NamedTuple, not `tuple[float, float]` with a sentinel.
-- **Names say what a thing is or does.** One word means one thing across a package; no `feed` that means three operations, no `NewFinder`/`OpenFinder` for one concept.
+- **Names say what a thing is or does.** One word means one thing across a package; no `feed` that means three operations, no `NewFinder`/`OpenFinder` for one concept. A function's name:
+  - says everything the function does to its data: one that puts a notice in place of each image is `replace_images_with_notices`, not `drop_images`.
+  - says when it waits, changes or sends something: `wait_for_approval`, not `may_run`. `is_`, `has_`, `may_` and `fits` are for checks that change nothing.
+  - suggests every input it accepts: a function that takes any content block isn't `block_text`.
+  - is clear without its docstring. When the docstring has to explain the name, rename the function; when it repeats the name, delete the docstring.
 - **Comments a newcomer can follow.** A module or class docstring says what the unit is, what it is responsible for and who uses it; an inline comment names the invariant it protects in a full sentence. Still mechanical facts only: no history or rationale essays.
 
 ## Lint / format / typecheck rules

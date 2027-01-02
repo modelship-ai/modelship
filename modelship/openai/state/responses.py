@@ -28,6 +28,7 @@ from typing import cast
 
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import McpState
+from modelship.openai.mcp.attachments import without_attachments
 from modelship.openai.protocol.base import random_uuid
 from modelship.state import LogEntry, StateStore
 
@@ -144,7 +145,10 @@ async def read_async(store: StateStore, identity: str, response_id: str, *, with
     )
     if not entries or not _is_entry(entries[0]):
         return None
-    return {**record, "response": {**record["response"], "output": cast(dict, entries[0])["output"]}}
+    return {
+        **record,
+        "response": {**record["response"], "output": without_attachments(cast(dict, entries[0])["output"])},
+    }
 
 
 async def _refresh(store: StateStore, identity: str, log: str) -> None:
@@ -253,12 +257,12 @@ async def input_items_async(store: StateStore, identity: str, record: dict) -> l
     """The items that went into *record*'s turn, or ``None`` if part of them is gone."""
     if "log" in record:
         entries = await _entries(store, identity, record["log"], record["depth"])
-        return None if entries is None else [*_items(entries[:-1]), *entries[-1]["input"]]
+        return None if entries is None else without_attachments([*_items(entries[:-1]), *entries[-1]["input"]])
     parent = record["parent"]
     if parent is None:
-        return record["input"]
+        return without_attachments(record["input"])
     entries = await _entries(store, identity, parent["log"], parent["depth"])
-    return None if entries is None else [*_items(entries), *record["input"]]
+    return None if entries is None else without_attachments([*_items(entries), *record["input"]])
 
 
 def _with_ids(items: list[dict]) -> list[dict]:

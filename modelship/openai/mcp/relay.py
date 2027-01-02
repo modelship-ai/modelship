@@ -38,6 +38,7 @@ async def relay_events(
         if isinstance(item, McpOutcome):
             context.asked, context.servers = item.asked, item.servers
             context.configured, context.instructions = item.configured, item.instructions
+            context.attachments = item.attachments
         elif request.stream:
             yield item
         elif isinstance(item, ErrorResponse):

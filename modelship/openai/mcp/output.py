@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from modelship.openai.mcp.attachments import CallAttachments, with_attachments
 from modelship.openai.protocol.responses.adapter import build_response_object, parse_output_item
 from modelship.openai.protocol.responses.schemas import (
     ResponseInputTokensDetails,
@@ -77,6 +78,8 @@ class ResponseOutput:
         self._created_at = int(time.time())
         self._items: list[dict[str, Any] | None] = []
         self._refused: dict[int, list[dict[str, Any]]] = {}  # by the output_index the next item takes
+        # what the calls returned besides text, which the response objects leave out
+        self.attachments: CallAttachments = {}
         self.usage: ResponseUsage | None = None
 
     def claim(self) -> int:
@@ -107,7 +110,7 @@ class ResponseOutput:
             found.extend(self._refused.get(index, []))
             if item is not None:
                 found.append(item)
-        return found
+        return with_attachments(found, self.attachments)
 
     def items(self) -> list[dict[str, Any]]:
         """The finished items, in order."""

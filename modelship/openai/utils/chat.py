@@ -18,6 +18,7 @@ from modelship.openai.protocol import (
     ToolCall,
     UsageInfo,
 )
+from modelship.openai.protocol.responses.call_notices import file_not_supported
 from modelship.openai.utils.openai_errors import (
     InvalidRequestError,
     required,
@@ -80,7 +81,8 @@ def normalize_chat_messages(
           ``refusal`` / ``thinking``) are normalized to ``{"type": "text", "text": ...}``.
         - Image parts (``image_url`` / ``input_image``) require ``supports_image``;
           otherwise :class:`InvalidRequestError` is raised. Both are normalized
-          to ``{"type": "image_url", "image_url": {"url": ...}}``.
+          to ``{"type": "image_url", "image_url": {"url": ...}}``. In a ``role: tool`` message the
+          model reads a notice in place of an image it doesn't take.
         - Audio parts (``input_audio`` / ``audio_url``) require ``supports_audio``;
           otherwise :class:`InvalidRequestError` is raised.
         - Parts with empty / missing content are dropped with a warning
@@ -109,6 +111,8 @@ def normalize_chat_messages(
 
         validated: list[dict] = []
         all_text = True
+        if out.get("role") == "tool" and not supports_image:
+            content = _replace_images_with_notices(content)
         for part_idx, part in enumerate(content):
             where = f"messages[{idx}].content[{part_idx}]"
             v = _validate_part(part, where, supports_image=supports_image, supports_audio=supports_audio)
@@ -124,6 +128,11 @@ def normalize_chat_messages(
             out["content"] = validated
         normalized.append(out)
     return normalized
+
+
+def _replace_images_with_notices(content: list[Any]) -> list[Any]:
+    notice = {"type": "text", "text": file_not_supported("image")}
+    return [notice if isinstance(part, dict) and part.get("type") in _IMAGE_TYPES else part for part in content]
 
 
 def _validate_part(part: Any, where: str, *, supports_image: bool, supports_audio: bool) -> dict | None:

@@ -12,8 +12,8 @@ from modelship.openai.protocol.realtime import (
     UserMessage,
     server_event,
 )
-from modelship.openai.protocol.responses.adapter import mcp_function_name
-from modelship.openai.protocol.responses.call_notices import CALL_IN_PROGRESS, call_rejected
+from modelship.openai.protocol.responses.adapter import mcp_function_name, output_with_attachments
+from modelship.openai.protocol.responses.call_notices import CALL_IN_PROGRESS, IMAGE_DROPPED, call_rejected
 from modelship.utils import random_uuid
 
 # each audio part as the text part of its transcript
@@ -35,7 +35,7 @@ def _mcp_call_as_input(call: McpCall) -> list[dict[str, Any]]:
     if call.rejection is not None:
         output = call_rejected(call.rejection)
     elif call.output is not None:
-        output = call.output
+        output = output_with_attachments(call.output, call.attachments)
     elif call.error is not None:
         output = str(call.error.get("message", ""))
     else:
@@ -105,6 +105,12 @@ class Conversation:
             position = next(i for i, other in enumerate(self._items) if other.id == previous_item_id) + 1
         self._items.insert(position, item)
         return self._items[position - 1].id if position else None
+
+    def replace_tool_images_with_notices(self) -> None:
+        notice = {"type": "input_text", "text": IMAGE_DROPPED}
+        for item in self.items:
+            if isinstance(item, McpCall):
+                item.attachments = [notice if part["type"] == "input_image" else part for part in item.attachments]
 
     def replace(self, item: Item) -> None:
         """Puts *item* in place of the item with its id, which the conversation holds."""

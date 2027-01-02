@@ -18,6 +18,7 @@ from modelship.openai.mcp.limits import CallLimits
 from modelship.openai.mcp.offer import Ask, CutOff, ForClient, McpOffer, Run
 from modelship.openai.mcp.outcomes import CallOutcome
 from modelship.openai.mcp.output import EventStamper, ResponseOutput
+from modelship.openai.mcp.result_budget import ResultBudget
 from modelship.openai.mcp.servers import McpServer
 from modelship.openai.mcp.stitch import CallHandler, ModelCall
 from modelship.openai.protocol.base import random_uuid
@@ -48,8 +49,8 @@ class QueueOutcome:
 
 @dataclass
 class CallQueue(CallHandler):
-    """Handles calls in order, emitting each as it goes. ``outcome`` and
-    ``limits`` add up over the response."""
+    """Handles calls in order, emitting each as it goes. ``outcome``,
+    ``limits`` and ``budget`` add up over the response."""
 
     offer: McpOffer
     executor: McpExecutor
@@ -57,6 +58,7 @@ class CallQueue(CallHandler):
     output: ResponseOutput
     limits: CallLimits
     outcome: QueueOutcome = field(default_factory=QueueOutcome)
+    budget: ResultBudget = field(default_factory=ResultBudget)
 
     @property
     def turn_over(self) -> bool:
@@ -123,13 +125,15 @@ class CallQueue(CallHandler):
         yield stamp("response.output_item.added", oi, item=item.model_dump(mode="json"))
         yield stamp("response.mcp_call.in_progress", oi, item_id=item.id)
         yield stamp("response.mcp_call_arguments.delta", oi, item_id=item.id, delta=arguments)
-        result = await invoke()
+        result = self.budget.cut_to_fit(await invoke())
         if result.error is None:
             item = item.model_copy(update={"arguments": arguments, "output": result.output, "status": "completed"})
             ended = "response.mcp_call.completed"
         else:
             item = item.model_copy(update={"arguments": arguments, "error": result.error, "status": "failed"})
             ended = "response.mcp_call.failed"
+        if result.attachments:
+            self.output.attachments[item.id] = result.attachments
         self.limits.call_ran()
         done = item.model_dump(mode="json")
         self.output.put(oi, done)

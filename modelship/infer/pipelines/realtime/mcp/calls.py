@@ -12,6 +12,7 @@ from modelship.infer.pipelines.realtime.mcp.port import McpCalls
 from modelship.infer.pipelines.realtime.tasks import BackgroundTasks
 from modelship.logging import get_logger
 from modelship.openai.mcp.outcomes import CallOutcome, Handshake, McpFailure
+from modelship.openai.mcp.result_budget import ResultBudget
 from modelship.openai.mcp.servers import ServerRef
 from modelship.openai.protocol.realtime import McpApprovalRequest, McpCall, server_event
 
@@ -78,13 +79,20 @@ class McpCallRunner:
     async def _run(self, calls: list[PendingCall]) -> None:
         # every request goes out at once, so the client can answer them all; the calls still run in order
         # a call the client already deleted asks nothing; one deleted while its request goes out is dropped by `forget`
-        waiting = {
+        decisions = {
             call.item.id: await self._ask(call.request, call.item.id)
             for call in calls
             if call.request and call.item.id in self._queued
         }
+        budget = ResultBudget()
         for call in calls:
-            await self._one(call, waiting.get(call.item.id))
+            try:
+                decision = decisions.get(call.item.id)
+                approved = decision is None or await self._wait_for_approval(call, decision)
+                if approved and call.item.id in self._queued:
+                    await self._run_call(call, budget)
+            finally:
+                self._queued.discard(call.item.id)
 
     async def _ask(self, request: McpApprovalRequest | None, call_id: str) -> asyncio.Future[Decision | None]:
         assert request is not None
@@ -95,28 +103,22 @@ class McpCallRunner:
         await self._send(server_event("conversation.item.done", previous_item_id=before, item=request))
         return waiting
 
-    async def _one(self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None) -> None:
-        try:
-            await self._decide_and_run(call, waiting)
-        finally:
-            self._queued.discard(call.item.id)
+    async def _wait_for_approval(self, call: PendingCall, decision: asyncio.Future[Decision | None]) -> bool:
+        """False when the client rejects the call, or deletes it instead of answering."""
+        decided = await decision
+        self._requests.pop(call.item.id, None)
+        if decided is None:
+            return False
+        if not decided.approved:
+            call.item.rejection = decided.reason or ""
+        return decided.approved
 
-    async def _decide_and_run(self, call: PendingCall, waiting: asyncio.Future[Decision | None] | None) -> None:
-        if waiting is not None:
-            decision = await waiting
-            self._requests.pop(call.item.id, None)
-            if decision is None:
-                return
-            if not decision.approved:
-                call.item.rejection = decision.reason or ""
-                return
-        if call.item.id not in self._queued:
-            return
+    async def _run_call(self, call: PendingCall, budget: ResultBudget) -> None:
         where = {"response_id": call.response_id, "item_id": call.item.id, "output_index": call.output_index}
         await self._send(server_event("response.mcp_call.in_progress", **where))
-        outcome = await self._outcome(call)
+        outcome = budget.cut_to_fit(await self._outcome(call))
         if outcome.error is None:
-            call.item.output = outcome.output
+            call.item.output, call.item.attachments = outcome.output, outcome.attachments
             ended = "response.mcp_call.completed"
         else:
             failure = outcome.failure or McpFailure("tool_execution_error", outcome.error)

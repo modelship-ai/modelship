@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from modelship.openai.mcp.approvals import McpState
+from modelship.openai.mcp.attachments import with_attachments
 from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.protocol import ErrorResponse, ResponsesRequest
 from modelship.openai.protocol.responses.streaming import ending
@@ -65,14 +66,15 @@ class ResponsesTurn:
         """*events*, storing the turn as its end passes with *write*, by default creating its whole record."""
         if write is None:
             write = CreateRecord(self.parent.position if self.parent is not None else None, self.stored_input)
-        return persist_response(events, store, identity=identity, write=write, mcp_state=self.context.next_state)
+        return persist_response(events, store, identity=identity, write=write, context=self.context)
 
     def as_parent(self, response: dict[str, Any]) -> responses_state.History:
         """The conversation up to *response*, which this turn ended with, for a transport that keeps it itself."""
         fresh = mcp_listings_in(response, self.context.servers, self.context.instructions)
         listings = {**self.context.mcp_listings, **fresh}
+        output = with_attachments(response.get("output") or [], self.context.attachments)
         return responses_state.History(
-            items=[*as_input_items(self.request.input), *(response.get("output") or [])],
+            items=[*as_input_items(self.request.input), *output],
             position=None,
             mcp_listings={label: listing for label, listing in listings.items() if listing is not None},
             mcp=self.context.next_state(),

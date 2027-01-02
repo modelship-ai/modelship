@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from modelship.logging import get_logger
 from modelship.openai import compaction_crypto
 from modelship.openai.protocol.chat import ChatCompletionRequest, ReasoningEffort, StreamOptions
-from modelship.openai.protocol.responses.call_notices import call_rejected
+from modelship.openai.protocol.responses.call_notices import call_rejected, file_not_supported
 from modelship.openai.protocol.responses.schemas import (
     McpApprovalRequestItem,
     McpCallItem,
@@ -178,7 +178,12 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
                     **reasoning,
                 }
             )
-            content = _text_of(error if error is not None else item.get("output"))
+            if error is not None:
+                content = _text_of(error)
+            else:
+                content = _tool_result_to_chat(
+                    output_with_attachments(item.get("output") or "", item.get("attachments") or [])
+                )
             messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
         elif itype == "mcp_approval_request":
             # Prompt material only once answered: an approved call shows up as its own
@@ -202,7 +207,8 @@ def _messages_from_items(input_: str | list[dict[str, Any]], system_parts: list[
             if call_id not in seen_call_ids:
                 message = f"No tool call found for function call output with call_id {call_id}."
                 raise InvalidRequestError(message, param="input", code="validation_error")
-            messages.append({"role": "tool", "tool_call_id": call_id, "content": _text_of(item.get("output"))})
+            content = _tool_result_to_chat(item.get("output"))
+            messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
         elif itype == "reasoning":
             text = _text_of(item.get("content")) or _text_of(item.get("summary"))
             if text:
@@ -269,7 +275,7 @@ def _denied_call_messages(request: dict[str, Any], reason: Any, reasoning: dict[
 
 
 def _text_of(content: Any) -> str | None:
-    """Reduce a Responses content value to plain text (tool-result content, always text)."""
+    """Reduce a Responses content value to plain text."""
     if content is None or isinstance(content, str):
         return content
     parts = [p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str)]
@@ -302,6 +308,31 @@ def _content_to_chat(content: str | list[dict[str, Any]] | None) -> str | list[d
     if all(part["type"] == "text" for part in parts):
         return "".join(part["text"] or "" for part in parts)
     return parts
+
+
+def output_with_attachments(output: str, attachments: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """What the model is given for an MCP call."""
+    if not attachments:
+        return output
+    return [{"type": "input_text", "text": output}, *attachments] if output else attachments
+
+
+def _tool_result_to_chat(output: str | list[dict[str, Any]] | None) -> str | list[dict[str, Any]] | None:
+    """A tool result's text and images as chat content, with a notice for a file. Anything else is left out, since a
+    client may send back whatever its function returned."""
+    if output is None or isinstance(output, str):
+        return output
+    parts: list[dict[str, Any]] = []
+    for part in output:
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("text"), str):
+            parts.append({"type": "input_text", "text": part["text"]})
+        elif part.get("type") in IMAGE_PART_TYPES:
+            parts.append(part)
+        elif part.get("type") == "input_file":
+            parts.append({"type": "input_text", "text": file_not_supported("input_file")})
+    return _content_to_chat(parts) if parts else None
 
 
 def _tools_to_chat(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:

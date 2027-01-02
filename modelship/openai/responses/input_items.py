@@ -77,6 +77,10 @@ def _check_mcp_call(item: dict[str, Any], where: str) -> None:
     required(item, "name", where)
     if item.get("output") is None and item.get("error") is None:
         raise InvalidRequestError.missing(f"{where}.output")
+    # the key a stored call keeps its images under, which only the store sets
+    if "attachments" in item:
+        param = f"{where}.attachments"
+        raise InvalidRequestError(f"Unknown parameter: {param!r}.", param=param, code="unknown_parameter")
     for key in ("output", "error"):
         _check_text(item.get(key), f"{where}.{key}")
 

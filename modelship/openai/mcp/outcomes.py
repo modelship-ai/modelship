@@ -5,7 +5,7 @@ Kept apart from ``mcp/client.py`` so the gateway and pipeline replicas, which on
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from modelship.openai.mcp.policy import ToolPolicy
 from modelship.openai.protocol.responses.schemas import McpListToolsTool
@@ -56,11 +56,12 @@ class McpFailure:
 
 @dataclass
 class CallOutcome:
-    """A tool call's flattened output, or why it failed (``error`` as text, ``failure``
-    typed), whether the server refused the credentials, and the handshake the call
-    made when it was given none."""
+    """A tool call's output, the text of its result, with the ``attachments`` beside it (``mcp/attachments.py``), or why
+    it failed (``error`` as text, ``failure`` typed), whether the server refused the credentials, and the handshake the
+    call made when it was given none."""
 
     output: str = ""
+    attachments: list[dict[str, Any]] = field(default_factory=list)
     handshake: Handshake | None = None
     error: str | None = None
     failure: McpFailure | None = None

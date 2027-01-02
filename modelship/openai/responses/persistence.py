@@ -5,13 +5,14 @@ started with."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
 
 from modelship.logging import get_logger
 from modelship.openai.mcp.approvals import McpState
+from modelship.openai.mcp.attachments import with_attachments
+from modelship.openai.mcp.context import McpLoopContext
 from modelship.openai.protocol import ResponseObject, create_error_response
 from modelship.openai.protocol.responses.streaming import ending, store_failure_event
 from modelship.openai.state import responses as responses_state
@@ -64,12 +65,10 @@ class CompleteRecord(TerminalWrite):
         await responses_state.write_terminal_if_not_terminal(store, identity, response_id, response=response, mcp=mcp)
 
 
-async def persist_response(
-    gen, store: StateStore, *, identity: str, write: TerminalWrite, mcp_state: Callable[[], McpState]
-):
+async def persist_response(gen, store: StateStore, *, identity: str, write: TerminalWrite, context: McpLoopContext):
     """Tee `respond`'s output, writing the turn's record with *write* once its response ends: a response sent whole, or
-    the terminal event of a finished stream. *mcp_state*, read then, gives the response's approval state to store. A
-    store outage replaces the end with a refusal or a failed event."""
+    the terminal event of a finished stream. *context* then holds the response's approval state and what its MCP
+    calls returned besides text. A store outage replaces the end with a refusal or a failed event."""
     async for item in gen:
         if isinstance(item, ResponseObject):
             response_id, response = item.id, item.model_dump(mode="json")
@@ -85,7 +84,8 @@ async def persist_response(
             continue
 
         try:
-            await write.write(store, identity, response_id, response, mcp_state())
+            stored = {**response, "output": with_attachments(response.get("output") or [], context.attachments)}
+            await write.write(store, identity, response_id, stored, context.next_state())
         except StateStoreUnavailableError:
             logger.exception("State store unavailable persisting response %s", response_id)
             if isinstance(item, ResponseObject):
